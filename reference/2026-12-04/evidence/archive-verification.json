@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "observedDate": "2026-12-04",
+  "status": "passed",
+  "method": "Read every archive entry, decompress losslessly when needed, and compare original byte count and SHA-256; also verify every active client-manifest entry.",
+  "inventories": [
+    {
+      "inventory": "evidence/archive-inventory.json",
+      "verifiedFiles": 764,
+      "uncompressedBytes": 312916555,
+      "sha256": "e9b6c6c38a18ebc7eb8945eac4d88aff8b5291df4443f0d52b4b909e4b391b85",
+      "mismatches": 0
+    },
+    {
+      "inventory": "evidence/validation/archive-inventory.json",
+      "verifiedFiles": 1145,
+      "uncompressedBytes": 2106599369,
+      "sha256": "3a05c8bdc2deb2043a6fb1acaa5387a78ff71f1239a05b206cd1131d6a70b65d",
+      "mismatches": 0
+    }
+  ],
+  "activeReferenceFiles": 289,
+  "activeBuild": "367f7f58cf1d58cdab9c5375804f83d84adb471f",
+  "bytecodeCaches": []
+}
