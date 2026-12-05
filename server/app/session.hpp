@@ -144,6 +144,7 @@ class Sessions {
   bool commit_checkpoint(core::AccountId account, const world::CheckpointProgress& progress);
   bool commit_pickup(core::AccountId account, const world::DroppedItem& drop);
   bool commit_mob_defeat(const world::MobDefeat& defeat);
+  void refresh_admin_equipment(const std::string& identity);
 
  private:
   friend class Session;

@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Florr 私服管理</title>
+<style>
+  :root { color-scheme:dark; font:16px system-ui,sans-serif; background:#111817; color:#e4eee6; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { max-width:1050px; padding:24px 16px 56px; margin:auto; }
+  h1 { margin:0 0 18px; font-size:1.7rem; }
+  h2 { margin:0 0 16px; font-size:1.18rem; }
+  section { background:#1b2521; border:1px solid #394940; border-radius:14px; padding:18px; }
+  #workspace { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  form { margin:0; }
+  label { display:grid; gap:5px; margin:0 0 10px; color:#d2e0d5; }
+  input,select,button { font:inherit; border:1px solid #4b5f54; border-radius:7px; padding:9px 10px; min-height:44px; }
+  input,select { width:100%; min-width:0; color:inherit; background:#111a17; }
+  button { cursor:pointer; color:#e4eee6; background:#263830; }
+  button.primary { color:#112417; background:#b5e7a9; border-color:#b5e7a9; font-weight:650; }
+  button.danger { color:#ffc1b6; border-color:#774b44; }
+  button:disabled { cursor:wait; opacity:.6; }
+  button:focus-visible,input:focus-visible,select:focus-visible { outline:2px solid #b5e7a9; outline-offset:2px; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; }
+  .results { max-height:240px; overflow:auto; display:grid; gap:5px; }
+  .results button { text-align:left; }
+  .results button[aria-pressed=true] { border-color:#b5e7a9; }
+  #status { min-height:1.5em; color:#b5e7a9; }
+  #status[data-error=true] { color:#ffc1b6; }
+  details { margin:12px 0; }
+  summary { cursor:pointer; padding:7px 0; }
+  small { color:#b7c8bb; }
+  @media (max-width:730px) { #workspace { grid-template-columns:1fr; } }
+</style>
+<h1>Florr 私服管理</h1>
+<section id="login">
+  <form id="login-form">
+    <label>管理令牌<input id="token" type="password" autocomplete="off" spellcheck="false" required /></label>
+    <button class="primary">连接管理服务</button>
+  </form>
+</section>
+<p id="status" role="status" aria-live="polite"></p>
+<div id="workspace" hidden>
+  <section>
+    <h2>玩家装备</h2>
+    <form id="player-form">
+      <label>玩家编号<input id="player-id" inputmode="numeric" pattern="[1-9][0-9]*" required /></label>
+      <div class="actions"><button>读取玩家</button><button id="next-players" type="button">更多玩家</button></div>
+    </form>
+    <label>从玩家列表选择<select id="players"><option value="">选择玩家</option></select></label>
+    <form id="item-form" hidden>
+      <div class="row"><label>花瓣<select id="petal" required></select></label><label>稀有度<select id="petal-tier" required></select></label></div>
+      <div class="row"><label>新库存总数<input id="amount" type="number" min="0" max="4294967295" required /></label>
+        <label>同时装备到<select id="slot"></select></label></div>
+      <div class="actions"><button class="primary">保存库存</button><button id="clear-slot" type="button">卸下所选槽位</button></div>
+      <small>库存设为 0 会移除该稀有度的全部同类花瓣，并卸下已装备的副本。</small>
+      <details><summary>玩家库存</summary><div class="results" id="inventory"></div></details>
+    </form>
+  </section>
+  <section>
+    <h2>怪物</h2>
+    <form id="mob-form">
+      <label>地图<select id="map" required></select></label>
+      <div class="row"><label>种类<select id="mob" required></select></label><label>稀有度<select id="mob-tier" required></select></label></div>
+      <div class="row"><label>坐标 X<input id="x" type="number" step="any" placeholder="留空使用出生点附近" /></label>
+        <label>坐标 Y<input id="y" type="number" step="any" placeholder="留空使用出生点附近" /></label></div>
+      <div class="actions"><button class="primary">生成怪物</button><button id="refresh-mobs" type="button">刷新列表</button></div>
+    </form>
+    <label>筛选当前怪物<input id="mob-filter" type="search" placeholder="名称、稀有度或实体编号" /></label>
+    <div class="results" id="live-mobs"></div>
+    <div class="actions" style="margin-top:12px"><button class="danger" id="remove-mob" disabled>删除所选怪物</button></div>
+  </section>
+</div>
+<script>
+  'use strict';
+  const byId = (id) => document.getElementById(id);
+  const value = (id) => byId(id).value;
+  const option = (name, id) => new Option(name, id);
+  let token = '', catalog, playerId, player, mobs = [], selectedMob, after = '0';
+  let busy = false;
+  const errorText = {
+    'authentication-required':'管理令牌错误', 'reload-admin':'服务已重启，请刷新页面后重新连接',
+    'player-not-found':'找不到该玩家', 'locked-slot':'该玩家尚未解锁此槽位',
+    'mob-not-found':'怪物已离开或死亡，请刷新列表', 'unsafe-or-occupied-spawn':'附近没有可用的生成位置',
+    'invalid-admin-item':'请检查库存数量和槽位', 'invalid-request':'请核对输入值',
+  };
+  async function api(action, input = {}) {
+    const response = await fetch('/api', {
+      method:'POST', headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
+      body:JSON.stringify({action, epoch:catalog?.epoch, ...input}),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(errorText[data.error] || data.error);
+    return data;
+  }
+  function status(message, error) {
+    byId('status').textContent = message;
+    byId('status').dataset.error = Boolean(error);
+  }
+  function run(task) {
+    return async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      busy = true;
+      try { await task(); } catch (error) { status(error.message, true); }
+      finally { busy = false; }
+    };
+  }
+  const name = (items, id) => items.find((item) => item.id === id)?.name || `#${id}`;
+  const tier = (id) => catalog.rarities[id] || `#${id}`;
+  function fillTiers(kindId, tierId, definitions) {
+    const definition = definitions.find((item) => item.id === Number(value(kindId)));
+    const picker = byId(tierId);
+    const before = picker.value;
+    picker.replaceChildren(...(definition?.rarities ?? []).map((id) => option(tier(id), id)));
+    if ([...picker.options].some((item) => item.value === before)) picker.value = before;
+  }
+  function showAmount() {
+    if (!player) return;
+    const owned = player.inventory.find((item) =>
+      item.type === Number(value('petal')) && item.rarity === Number(value('petal-tier')));
+    byId('amount').value = owned?.count ?? 0;
+  }
+  async function loadPlayers() {
+    const list = await api('players', {after});
+    for (const {id,name: nickname} of list) {
+      byId('players').add(option(nickname ? `#${id} · ${nickname}` : `#${id}`, id));
+    }
+    if (list.length) after = list.at(-1).id;
+    byId('next-players').hidden = list.length < 100;
+  }
+  async function loadPlayer() {
+    const id = value('player-id');
+    byId('item-form').hidden = true;
+    player = await api('player', {player:id});
+    playerId = id;
+    const slots = [option('仅改库存', '')];
+    for (let index = 0; index < player.slots; ++index) {
+      const item = player.equipment.find((entry) => entry.slot === index);
+      const label = item ? `${name(catalog.petals,item.type)} · ${tier(item.rarity)}` : '空';
+      slots.push(option(`${index + 1} · ${label}`, index));
+    }
+    byId('slot').replaceChildren(...slots);
+    const inventory = byId('inventory');
+    inventory.replaceChildren();
+    for (const item of player.inventory) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = `${name(catalog.petals,item.type)} · ${tier(item.rarity)} × ${item.count}`;
+      button.onclick = () => {
+        byId('petal').value = item.type;
+        fillTiers('petal', 'petal-tier', catalog.petals);
+        byId('petal-tier').value = item.rarity;
+        showAmount();
+      };
+      inventory.append(button);
+    }
+    byId('item-form').hidden = false;
+    showAmount();
+  }
+  function renderMobs() {
+    const list = byId('live-mobs');
+    list.replaceChildren();
+    const filter = value('mob-filter').trim().toLowerCase();
+    for (const entity of mobs) {
+      const text = `${entity.name} · ${tier(entity.rarity)} · #${entity.slot}:${entity.generation}`;
+      if (!text.toLowerCase().includes(filter)) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = `${text} (${Math.round(entity.x)}, ${Math.round(entity.y)})`;
+      button.setAttribute('aria-pressed', entity === selectedMob);
+      button.onclick = () => { selectedMob = entity; renderMobs(); };
+      list.append(button);
+    }
+    byId('remove-mob').disabled = !selectedMob;
+  }
+  async function loadMobs() {
+    selectedMob = undefined;
+    mobs = await api('list-mobs', {map:value('map')});
+    renderMobs();
+  }
+  byId('login-form').onsubmit = run(async () => {
+    token = value('token').trim();
+    try { catalog = await api('catalog'); } catch (error) { token = ''; throw error; }
+    for (const [id, definitions] of [['petal',catalog.petals],['mob',catalog.mobs]]) {
+      byId(id).replaceChildren(...definitions.filter((item) => item.rarities.length)
+        .map((item) => option(item.name,item.id)));
+      fillTiers(id, `${id}-tier`, definitions);
+    }
+    byId('map').replaceChildren(...catalog.maps.map((id) => option(id,id)));
+    byId('map').value = 'garden';
+    await loadPlayers();
+    await loadMobs();
+    byId('token').value = '';
+    byId('login').hidden = true;
+    byId('workspace').hidden = false;
+    status('管理服务已连接');
+  });
+  byId('player-form').onsubmit = run(loadPlayer);
+  byId('player-id').oninput = () => { byId('item-form').hidden = value('player-id') !== playerId; };
+  byId('players').onchange = run(async () => {
+    if (!value('players')) return;
+    byId('player-id').value = value('players');
+    await loadPlayer();
+  });
+  byId('next-players').onclick = run(loadPlayers);
+  byId('petal').onchange = () => { fillTiers('petal','petal-tier',catalog.petals); showAmount(); };
+  byId('petal-tier').onchange = showAmount;
+  byId('item-form').onsubmit = run(async () => {
+    const count = Number(value('amount'));
+    if (count === 0 && !confirm(`清除玩家 #${playerId} 的这些花瓣？`)) return;
+    const slot = value('slot');
+    await api('set-item', {player:playerId, type:Number(value('petal')), rarity:Number(value('petal-tier')),
+      count, ...(slot && count ? {slot:Number(slot)} : {}), requestId:crypto.randomUUID()});
+    await loadPlayer();
+    status('玩家装备已更新');
+  });
+  byId('clear-slot').onclick = run(async () => {
+    const slot = value('slot');
+    if (!slot) { status('请先选择要卸下的槽位', true); return; }
+    await api('clear-slot', {player:playerId, slot:Number(slot), requestId:crypto.randomUUID()});
+    await loadPlayer();
+    status('已卸下花瓣，库存保留');
+  });
+  byId('mob').onchange = () => fillTiers('mob','mob-tier',catalog.mobs);
+  byId('map').onchange = run(loadMobs);
+  byId('refresh-mobs').onclick = run(loadMobs);
+  byId('mob-filter').oninput = renderMobs;
+  byId('mob-form').onsubmit = run(async () => {
+    if (Boolean(value('x')) !== Boolean(value('y'))) { status('请填写两个坐标，或都留空',true); return; }
+    const result = await api('spawn-mob', {map:value('map'), type:Number(value('mob')),
+      rarity:Number(value('mob-tier')), ...(value('x') ? {x:Number(value('x')),y:Number(value('y'))} : {})});
+    await loadMobs();
+    status(`已生成 ${result.name} · ${tier(result.rarity)} · #${result.slot}:${result.generation}`);
+  });
+  byId('remove-mob').onclick = run(async () => {
+    if (!selectedMob || !confirm(`删除 ${selectedMob.name} #${selectedMob.slot}:${selectedMob.generation}？`)) return;
+    const {slot,generation} = selectedMob;
+    await api('remove-mob', {map:value('map'), slot, generation});
+    await loadMobs();
+    status('怪物已删除');
+  });
+</script>
+</html>

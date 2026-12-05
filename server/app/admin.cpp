@@ -1,0 +1,244 @@
+#include "app/admin.hpp"
+
+#include "app/session.hpp"
+#include "app/world_router.hpp"
+#include "core/hash.hpp"
+#include "core/json.hpp"
+#include "store/guests.hpp"
+
+#include <openssl/rand.h>
+
+#include <array>
+#include <charconv>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+
+namespace florr::app {
+namespace {
+void quote(std::ostream& out, std::string_view value) {
+  constexpr std::string_view hex = "0123456789abcdef";
+  out << '"';
+  for (const unsigned char character : value) {
+    if (character < 32) {
+      out << "\\u00" << hex[character >> 4] << hex[character & 15];
+    } else {
+      if (character == '"' || character == '\\') out << '\\';
+      out << static_cast<char>(character);
+    }
+  }
+  out << '"';
+}
+
+AdminReply error(unsigned status, std::string_view message) {
+  std::ostringstream out;
+  out << "{\"error\":";
+  quote(out, message);
+  out << '}';
+  return {status, out.str()};
+}
+
+std::int64_t player_number(const core::JsonValue& value) {
+  const auto& text = value.as_string();
+  std::int64_t result{};
+  const auto [end, status] = std::from_chars(text.data(), text.data() + text.size(), result);
+  if (status != std::errc{} || end != text.data() + text.size() || result < 0) {
+    throw core::JsonError("Invalid player number");
+  }
+  return result;
+}
+
+std::uint32_t unsigned_field(const core::JsonValue& value) {
+  const auto number = value.as_integer();
+  if (number < 0 || number > std::numeric_limits<std::uint32_t>::max()) {
+    throw core::JsonError("Unsigned field out of range");
+  }
+  return static_cast<std::uint32_t>(number);
+}
+
+bool spawnable(const world::MobDefinition& mob) {
+  return mob.kind != world::Mob::none &&
+         (mob.role == world::MobRole::mob || mob.role == world::MobRole::boss) &&
+         mob.status != world::CatalogStatus::empty && mob.status != world::CatalogStatus::missing;
+}
+
+template <class Definitions, class Include, class Id>
+void definitions_json(std::ostream& out, const Definitions& definitions, Include include, Id id) {
+  out << '[';
+  bool first = true;
+  for (const auto& definition : definitions) {
+    if (!include(definition)) continue;
+    if (!first) out << ',';
+    first = false;
+    out << "{\"id\":" << id(definition.kind) << ",\"name\":";
+    quote(out, definition.name);
+    out << ",\"rarities\":[";
+    bool first_rarity = true;
+    for (const auto& rarity : world::rarity_registry) {
+      if (!definition.rarities[rarity.kind]) continue;
+      if (!first_rarity) out << ',';
+      first_rarity = false;
+      out << rarity.client_id;
+    }
+    out << "]}";
+  }
+  out << ']';
+}
+
+void mob_json(std::ostream& out, const world::WorldEntityView& entity) {
+  out << "{\"slot\":" << entity.id.slot << ",\"generation\":" << entity.id.generation
+      << ",\"type\":" << world::client_mob(entity.mob)
+      << ",\"rarity\":" << world::client_rarity(entity.rarity) << ",\"name\":";
+  quote(out, entity.name);
+  out << ",\"x\":" << entity.position.x << ",\"y\":" << entity.position.y << '}';
+}
+}  // namespace
+
+AdminActions::AdminActions(store::Guests& guests, Sessions& sessions, WorldRouter& router,
+                           const world::WorldCatalog& catalog)
+    : guests_(guests), sessions_(sessions), router_(router), catalog_(catalog) {
+  std::array<unsigned char, 24> entropy{};
+  if (RAND_bytes(entropy.data(), static_cast<int>(entropy.size())) != 1) {
+    throw std::runtime_error("World admin could not initialize its session");
+  }
+  epoch_ = core::sha256_hex(std::string_view(reinterpret_cast<const char*>(entropy.data()),
+                                            entropy.size()));
+}
+
+AdminReply AdminActions::execute(std::string_view payload) {
+  try {
+    const auto request = core::parse_json(payload);
+    const auto& action = request.at("action").as_string();
+    std::ostringstream out;
+    if (action == "catalog") {
+      out << "{\"epoch\":";
+      quote(out, epoch_);
+      out << ",\"maps\":[";
+      bool first = true;
+      for (const auto& [id, map] : router_.maps()) {
+        (void)map;
+        if (!first) out << ',';
+        first = false;
+        quote(out, id);
+      }
+      out << "],\"petals\":";
+      definitions_json(out, catalog_.petals(),
+                       [](const auto& petal) { return petal.kind != world::Petal::none; },
+                       world::client_petal);
+      out << ",\"mobs\":";
+      definitions_json(out, catalog_.mobs(), spawnable, world::client_mob);
+      out << ",\"rarities\":[";
+      for (std::size_t index = 0; index < world::rarity_registry.size(); ++index) {
+        if (index) out << ',';
+        quote(out, world::rarity_registry[index].sid);
+      }
+      out << "]}";
+      return {200, out.str()};
+    }
+    if (action == "players") {
+      const auto players = guests_.admin_players(player_number(request.at("after")));
+      out << '[';
+      bool first = true;
+      for (const auto& player : players) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"id\":\"" << player.id << "\",\"name\":";
+        quote(out, player.name);
+        out << '}';
+      }
+      out << ']';
+      return {200, out.str()};
+    }
+    if (request.at("epoch").as_string() != epoch_) return error(409, "reload-admin");
+    if (action == "player" || action == "set-item" || action == "clear-slot") {
+      const auto identity = guests_.admin_player_token(player_number(request.at("player")));
+      if (!identity) return error(404, "player-not-found");
+      if (action == "player") {
+        out << "{\"slots\":" << 2 * core::talent_effects(guests_.talents(*identity)).slots
+            << ",\"equipment\":[";
+        bool first = true;
+        for (const auto& item : guests_.equipment(*identity)) {
+          if (!first) out << ',';
+          first = false;
+          out << "{\"slot\":" << item.slot << ",\"type\":" << item.type
+              << ",\"rarity\":" << item.rarity << '}';
+        }
+        out << "],\"inventory\":[";
+        first = true;
+        for (const auto& item : guests_.inventory(*identity)) {
+          if (item.count == 0) continue;
+          if (!first) out << ',';
+          first = false;
+          out << "{\"type\":" << item.type << ",\"rarity\":" << item.rarity
+              << ",\"count\":" << item.count << '}';
+        }
+        out << "]}";
+        return {200, out.str()};
+      }
+      std::optional<std::uint32_t> slot;
+      if (const auto* value = request.find("slot")) slot = unsigned_field(*value);
+      std::uint32_t type{}, rarity_id{}, count{};
+      if (action == "set-item") {
+        type = unsigned_field(request.at("type"));
+        rarity_id = unsigned_field(request.at("rarity"));
+        count = unsigned_field(request.at("count"));
+        const auto kind = world::petal_from_client(type);
+        const auto rarity = world::rarity_from_client(rarity_id);
+        const auto* petal = kind ? catalog_.find_petal(*kind) : nullptr;
+        if (!petal || !rarity || !petal->rarities[*rarity]) return error(400, "unknown-petal-tier");
+      }
+      if (!guests_.ensure_starter(*identity)) return error(409, "player-unavailable");
+      const auto result = guests_.admin_set_item(*identity, request.at("requestId").as_string(),
+                                                 type, static_cast<int>(rarity_id), count, slot);
+      if (!result.success) return error(409, result.error);
+      sessions_.refresh_admin_equipment(*identity);
+      return {200, "{\"ok\":true}"};
+    }
+    if (action != "list-mobs" && action != "spawn-mob" && action != "remove-mob") {
+      return error(400, "unknown-action");
+    }
+    const auto& map = request.at("map").as_string();
+    auto* instance = action == "spawn-mob" ? router_.open_admin_world(map) : router_.find_world(map);
+    if (action == "list-mobs") {
+      if (!instance) {
+        return router_.maps().contains(map) ? AdminReply{200, "[]"} : error(404, "map-not-found");
+      }
+      out << '[';
+      bool first = true;
+      for (const auto& entity : instance->visible_entities()) {
+        if (!entity.alive || entity.kind != world::EntityKind::mob || entity.segmented) continue;
+        if (!first) out << ',';
+        first = false;
+        mob_json(out, entity);
+      }
+      out << ']';
+      return {200, out.str()};
+    }
+    if (!instance) return error(404, "map-not-loaded");
+    if (action == "remove-mob") {
+      const core::EntityId entity{instance->id(), unsigned_field(request.at("slot")),
+                                  unsigned_field(request.at("generation"))};
+      if (!instance->admin_remove_mob(entity)) return error(404, "mob-not-found");
+      return {200, "{\"ok\":true}"};
+    }
+    const auto kind = world::mob_from_client(unsigned_field(request.at("type")));
+    const auto rarity = world::rarity_from_client(unsigned_field(request.at("rarity")));
+    const auto* mob = kind ? catalog_.find_mob(*kind) : nullptr;
+    if (!mob || !rarity || !spawnable(*mob) || !mob->rarities[*rarity]) {
+      return error(400, "unknown-mob-tier");
+    }
+    auto position = instance->spawn_point();
+    if (const auto* x = request.find("x")) {
+      position = {x->as_number(), request.at("y").as_number()};
+    } else if (request.find("y")) {
+      return error(400, "both-coordinates-required");
+    }
+    const auto entity = instance->view(instance->admin_spawn_mob(*kind, *rarity, position));
+    if (!entity) return error(409, "unsafe-or-occupied-spawn");
+    mob_json(out, *entity);
+    return {201, out.str()};
+  } catch (const core::JsonError&) {
+    return error(400, "invalid-request");
+  }
+}
+}  // namespace florr::app

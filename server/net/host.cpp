@@ -1,15 +1,19 @@
+#include "app/admin.hpp"
 #include "app/session.hpp"
 #include "app/world_router.hpp"
 #include "app/startup.hpp"
 #include "catalog/build_info.hpp"
 #include "core/hash.hpp"
+#include "core/json.hpp"
 #include "net/dev_routes.hpp"
 
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
+#include <openssl/crypto.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -72,6 +76,7 @@ struct Host {
   std::int64_t publish_elapsed{};
   std::uint64_t queue_overflows{}, projection_failures{};
   std::size_t maximum_queued_bytes{}, maximum_queued_frames{};
+  std::size_t ecology_budget{};
   Host(unsigned short port, std::filesystem::path database, std::string origin,
        const florr::app::StartupIdentity& startup)
       : listener(io, {asio::ip::address_v4::loopback(), port}), guests(database),
@@ -82,6 +87,15 @@ struct Host {
         world_timer(io), startup(startup), intervals(startup.intervals), origin(std::move(origin)) {
     if (!startup.garden) {
       throw std::runtime_error("The host requires a compiled Garden map");
+    }
+    if (const auto* value = std::getenv("WORLD_ECOLOGY_BUDGET")) {
+      std::size_t consumed{};
+      ecology_budget = std::stoul(value, &consumed);
+      if (consumed != std::string_view(value).size() || ecology_budget < 512 ||
+          ecology_budget > 4096) {
+        throw std::runtime_error("WORLD_ECOLOGY_BUDGET must be between 512 and 4096");
+      }
+      std::cout << "{\"event\":\"ecology-budget\",\"perMap\":" << ecology_budget << "}" << std::endl;
     }
     florr::world::CombatRules combat_rules;
     combat_rules.orbit_speed = startup.rules.numeric_parameter("combat.orbit_speed");
@@ -114,6 +128,7 @@ struct Host {
   void configure_instance(florr::world::WorldInstance& instance,
                           const florr::world::CombatRules& combat_rules) {
     instance.set_combat_rules(combat_rules);
+    if (ecology_budget) instance.set_ecology_budget(ecology_budget);
     std::random_device entropy;
     std::ostringstream epoch;
     for (int i = 0; i < 4; ++i) {
@@ -618,6 +633,91 @@ void Connection::stop() {
   }
   host.connections.erase(shared_from_this());
 }
+
+class AdminListener {
+ public:
+  AdminListener(Host& host, unsigned short port, std::string token)
+      : acceptor_(host.io, {asio::ip::address_v4::loopback(), port}),
+        actions_(host.guests, host.sessions, host.router, *host.startup.content),
+        bearer_("Bearer " + std::move(token)), html_(florr::core::read_text_file("web/admin.html")),
+        localhost_("localhost:" + std::to_string(acceptor_.local_endpoint().port())),
+        loopback_("127.0.0.1:" + std::to_string(acceptor_.local_endpoint().port())) {
+    accept();
+    std::cout << "{\"event\":\"admin-listening\",\"port\":"
+              << acceptor_.local_endpoint().port() << "}" << std::endl;
+  }
+
+ private:
+  struct Request {
+    beast::tcp_stream stream;
+    beast::flat_buffer buffer;
+    http::request_parser<http::string_body> parser;
+    http::response<http::string_body> response;
+
+    explicit Request(tcp::socket socket) : stream(std::move(socket)) {
+      parser.body_limit(8192);
+    }
+  };
+
+  void accept() {
+    acceptor_.async_accept([this](beast::error_code error, tcp::socket socket) {
+      if (!error) read(std::make_shared<Request>(std::move(socket)));
+      if (acceptor_.is_open()) accept();
+    });
+  }
+
+  void read(std::shared_ptr<Request> client) {
+    client->stream.expires_after(std::chrono::seconds(5));
+    http::async_read(client->stream, client->buffer, client->parser,
+      [this, client](beast::error_code error, std::size_t) {
+        if (error) return;
+        const auto& request = client->parser.get();
+        const auto host = request[http::field::host];
+        const auto origin = request[http::field::origin];
+        auto reply = florr::app::AdminReply{404, "{\"error\":\"not-found\"}"};
+        bool html{};
+        if ((host == localhost_ || host == loopback_) &&
+            (origin.empty() || origin == "http://" + std::string(host))) {
+          if (request.method() == http::verb::get && request.target() == "/") {
+            reply = {200, html_};
+            html = true;
+          } else if (request.method() == http::verb::post && request.target() == "/api") {
+            const auto supplied = request[http::field::authorization];
+            if (supplied.size() != bearer_.size() ||
+                CRYPTO_memcmp(supplied.data(), bearer_.data(), bearer_.size()) != 0) {
+              reply = {401, "{\"error\":\"authentication-required\"}"};
+            } else if (request[http::field::content_type] != "application/json") {
+              reply = {415, "{\"error\":\"json-required\"}"};
+            } else {
+              try {
+                reply = actions_.execute(request.body());
+              } catch (const std::exception&) {
+                reply = {500, "{\"error\":\"admin-operation-failed\"}"};
+              }
+            }
+          }
+        }
+        auto& response = client->response;
+        response.version(request.version());
+        response.result(reply.status);
+        response.keep_alive(false);
+        response.set(http::field::cache_control, "no-store");
+        response.set(http::field::content_type, html ? "text/html; charset=utf-8" : "application/json");
+        response.set("X-Content-Type-Options", "nosniff");
+        response.set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; "
+                     "script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+                     "base-uri 'none'; form-action 'none'");
+        response.body() = std::move(reply.body);
+        response.prepare_payload();
+        http::async_write(client->stream, response, [client](beast::error_code, std::size_t) {});
+      });
+  }
+
+  tcp::acceptor acceptor_;
+  florr::app::AdminActions actions_;
+  const std::string bearer_, html_, localhost_, loopback_;
+};
+
 int main(int argc, char** argv) {
   try {
     unsigned port = 8491;
@@ -655,6 +755,18 @@ int main(int argc, char** argv) {
     }
     std::cout << florr::app::startup_record(identity) << std::endl;
     Host host(static_cast<unsigned short>(port), database, origin, identity);
+    std::optional<AdminListener> admin;
+    if (const auto* admin_port = std::getenv("WORLD_ADMIN_PORT")) {
+      std::size_t consumed{};
+      const auto selected = std::stoul(admin_port, &consumed);
+      const auto* secret = std::getenv("WORLD_ADMIN_TOKEN");
+      const std::string token = secret ? secret : "";
+      if (consumed != std::string_view(admin_port).size() || selected > 65535 || token.size() != 64 ||
+          token.find_first_not_of("0123456789abcdef") != std::string::npos) {
+        throw std::runtime_error("World admin requires a valid port and a 64-character hex token");
+      }
+      admin.emplace(host, static_cast<unsigned short>(selected), token);
+    }
     asio::signal_set signals(host.io, SIGINT, SIGTERM);
     signals.async_wait([&host](beast::error_code, int) { host.io.stop(); });
     host.accept();

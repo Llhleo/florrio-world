@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 
 #include "core/talents.hpp"
+#include "core/player_options.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,11 @@ struct InventoryEntry {
   std::int64_t count{};
 };
 
+struct AdminPlayer {
+  std::int64_t id{};
+  std::string name;
+};
+
 struct MobDefeatCount {
   std::uint32_t type{};
   std::uint8_t rarity{};
@@ -71,6 +77,7 @@ struct PlayerSettings {
   std::vector<SavedLoadout> loadouts;
   bool auto_save{true};
   std::optional<std::uint32_t> selected_loadout;
+  core::PlayerOptions options;
 };
 
 struct EconomyResult {
@@ -135,7 +142,8 @@ class Guests {
   // A saved descriptor can outlive ownership; applying it still validates inventory.
   EconomyResult save_settings(const std::string& token, const std::string& key,
                               const std::vector<SavedLoadout>& loadouts,
-                              std::optional<bool> auto_save = std::nullopt);
+                              std::optional<bool> auto_save = std::nullopt,
+                              const core::PlayerOptions& options = {});
   EconomyResult craft(const std::string& token, const std::string& key, std::uint32_t type,
                       int rarity, std::uint32_t selected, std::uint32_t observed_count,
                       const std::function<CraftRoll()>& next_roll);
@@ -146,6 +154,11 @@ class Guests {
                       int rarity, std::int64_t count = 1,
                       const std::string& rules_version = "w2-local-pickup/1");
   [[nodiscard]] std::vector<InventoryEntry> inventory(const std::string& token) const;
+  [[nodiscard]] std::vector<AdminPlayer> admin_players(std::int64_t after) const;
+  [[nodiscard]] std::optional<std::string> admin_player_token(std::int64_t id) const;
+  EconomyResult admin_set_item(const std::string& token, const std::string& operation,
+                               std::uint32_t type, int rarity, std::uint32_t count,
+                               std::optional<std::uint32_t> slot);
   void record_mob_defeat(const std::string& token, const std::string& key, std::uint32_t type,
                          std::uint8_t rarity, std::uint32_t experience);
   [[nodiscard]] std::vector<MobDefeatCount> mob_defeats(const std::string& token) const;

@@ -45,6 +45,7 @@ class WorldRouter {
   void register_map(std::shared_ptr<const world::GardenMap> map);
   void set_initializer(std::function<void(world::WorldInstance&)> initializer);
   [[nodiscard]] world::WorldInstance* find_world(std::string_view map) const;
+  world::WorldInstance* open_admin_world(const std::string& map) { return ensure_world(map); }
   [[nodiscard]] world::WorldInstance* world_for(core::AccountId account) const;
   [[nodiscard]] const auto& worlds() const { return worlds_; }
   [[nodiscard]] const auto& maps() const { return maps_; }

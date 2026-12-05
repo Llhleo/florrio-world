@@ -1573,7 +1573,7 @@ void saved_loadout_switches(const std::filesystem::path& path) {
   desired.equipment[0] = {5, 2};
   desired.equipment[5] = {1, 0};
   desired.zoom = 0.75f;
-  wire::PlayerSettings saved{{basic, desired}, false};
+  wire::PlayerSettings saved{{basic, desired}, false, {{3, true}, {19, false}, {25, true}}};
   const auto settings_command = wire::player_settings_command(saved);
   const Bytes settings_payload(settings_command.begin() + 1, settings_command.end());
   client.send(
@@ -1625,6 +1625,9 @@ void saved_loadout_switches(const std::filesystem::path& path) {
   require(guests.equipment(identity).empty() && guests.settings(identity).selected_loadout == 2 &&
               client.entities.at(handle).equipment == wire::Equipment{},
           "Selecting an empty saved slot must clear the whole native loadout");
+  const auto toggle = wire::player_settings_command({{}, std::nullopt, {{19, true}}});
+  client.send(requests({{8, client_command::settings, Bytes(toggle.begin() + 1, toggle.end())}}));
+  advance(world, client);
   Client restored(sessions);
   restored.identify(identity);
   require(restored.settings.loadouts.size() == 2 && restored.settings.auto_save == false &&
@@ -1632,6 +1635,8 @@ void saved_loadout_switches(const std::filesystem::path& path) {
               restored.settings.loadouts.back().equipment == desired.equipment &&
               restored.settings.loadouts.back().zoom == 0.75f,
           "A fresh document must restore native saved presets, desired rarity and zoom");
+  require(restored.settings.options == core::PlayerOptions{{3, true}, {19, true}, {25, true}},
+          "A fresh document must restore merged native preference toggles");
 }
 
 void antennae_visibility(const std::filesystem::path& path) {

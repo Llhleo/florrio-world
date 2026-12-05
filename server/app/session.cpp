@@ -82,6 +82,12 @@ world::Loadout world_loadout(const wire::Equipment& equipment) {
   }
   return result;
 }
+void load_equipment(store::Guests& guests, LogicalSession& state) {
+  state.equipment = {};
+  for (const auto& item : guests.equipment(state.identity)) {
+    state.equipment.at(item.slot) = {item.type, static_cast<std::uint8_t>(item.rarity)};
+  }
+}
 wire::Equipment projected_equipment(const LogicalSession& state,
                                     const world::WorldEntityView& entity) {
   if (entity.owner == state.account) {
@@ -173,6 +179,7 @@ wire::PlayerSettings stored_settings(store::Guests& guests, const LogicalSession
   const auto saved = guests.settings(state.identity);
   wire::PlayerSettings result;
   result.auto_save = saved.auto_save;
+  result.options = saved.options;
   for (const auto& preset : saved.loadouts) {
     wire::SavedLoadout loadout;
     loadout.index = preset.index;
@@ -768,13 +775,7 @@ void Sessions::bind_identity(LogicalSession& state, const std::string& identity)
   state.identity = identity;
   state.name = guests_.name(identity);
   state.account = account_from_token(identity);
-  state.equipment = {};
-  for (const auto& item : guests_.equipment(identity)) {
-    if (item.slot < state.equipment.size()) {
-      state.equipment[item.slot] = {static_cast<std::uint32_t>(item.type),
-                                    static_cast<std::uint8_t>(item.rarity)};
-    }
-  }
+  load_equipment(guests_, state);
   const auto saved_world = guests_.world_progress(identity);
   if (router_ && saved_world) {
     router_->restore_map(state.account, saved_world->map_id);
@@ -831,6 +832,17 @@ std::shared_ptr<LogicalSession> Sessions::create(const std::string& account_toke
 bool Sessions::current(const std::shared_ptr<LogicalSession>& state) const {
   const auto found = by_identity_.find(state->identity);
   return found != by_identity_.end() && found->second.lock() == state;
+}
+void Sessions::refresh_admin_equipment(const std::string& identity) {
+  const auto found = by_identity_.find(identity);
+  if (found == by_identity_.end()) return;
+  const auto state = found->second.lock();
+  if (!state) return;
+  load_equipment(guests_, *state);
+  state->last_equipment.erase(state->body);
+  if (state->world && state->world->catalog()) {
+    state->world->enqueue_loadout(state->account, world_loadout(state->equipment));
+  }
 }
 bool Sessions::commit_checkpoint(core::AccountId account,
                                  const world::CheckpointProgress& progress) {
@@ -997,10 +1009,7 @@ void Session::leave_world() {
 void Session::refresh_equipment() {
   state_->last_equipment.erase(state_->body);
   state_->last_talents.erase(state_->body);
-  state_->equipment = {};
-  for (const auto& item : sessions_.guests_.equipment(state_->identity)) {
-    state_->equipment.at(item.slot) = {item.type, static_cast<std::uint8_t>(item.rarity)};
-  }
+  load_equipment(sessions_.guests_, *state_);
   if (state_->world && state_->world->catalog()) {
     state_->world->enqueue_loadout(state_->account, world_loadout(state_->equipment));
   }
@@ -1315,12 +1324,12 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
               }
               loadouts.push_back(std::move(loadout));
             }
-            if (!loadouts.empty() || settings.auto_save) {
+            if (!loadouts.empty() || settings.auto_save || !settings.options.empty()) {
               store::EconomyResult outcome;
               if (valid) {
                 const auto key = state_->connection_token + ":" + std::to_string(request.sequence);
                 outcome = sessions_.guests_.save_settings(state_->identity, key, loadouts,
-                                                         settings.auto_save);
+                                                         settings.auto_save, settings.options);
               } else {
                 outcome.error = "invalid-loadout";
               }

@@ -206,6 +206,12 @@ constexpr char migration_11[] =
     "sign_count INTEGER NOT NULL DEFAULT 0 CHECK(sign_count BETWEEN 0 AND 4294967295));"
     "CREATE INDEX passkeys_account ON passkeys(account);";
 
+constexpr char migration_12[] =
+    "CREATE TABLE player_options("
+    "account TEXT NOT NULL REFERENCES profiles(account),"
+    "tag INTEGER NOT NULL CHECK(tag=3 OR (tag BETWEEN 5 AND 25 AND tag<>18)),"
+    "enabled INTEGER NOT NULL CHECK(enabled IN(0,1)), PRIMARY KEY(account,tag));";
+
 core::TalentSet read_talents(sqlite3* db, const std::string& token) {
   Statement query(db, "SELECT id FROM talents WHERE account=?1 ORDER BY id");
   query.text(db, 1, token);
@@ -333,7 +339,7 @@ Guests::Guests(const std::filesystem::path& path) {
       version.step(db_);
       schema = sqlite3_column_int(version.value, 0);
     }
-    if (schema > 11) {
+    if (schema > 12) {
       throw std::runtime_error("Unsupported guest database schema");
     }
     execute(db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
@@ -345,7 +351,7 @@ Guests::Guests(const std::filesystem::path& path) {
       version.step(db_);
       schema = sqlite3_column_int(version.value, 0);
     }
-    if (schema > 11) {
+    if (schema > 12) {
       throw std::runtime_error("Unsupported guest database schema");
     }
     if (schema < 1) {
@@ -401,6 +407,11 @@ Guests::Guests(const std::filesystem::path& path) {
       execute(db_, migration_11);
       record_migration(db_, 11, migration_11);
       execute(db_, "PRAGMA user_version=11");
+    }
+    if (schema < 12) {
+      execute(db_, migration_12);
+      record_migration(db_, 12, migration_12);
+      execute(db_, "PRAGMA user_version=12");
     }
     migration.commit();
   } catch (...) {
@@ -574,6 +585,85 @@ bool Guests::ensure_starter_locked(const std::string& token) {
 std::vector<EquipmentEntry> Guests::equipment(const std::string& token) const {
   std::lock_guard lock(mutex_);
   return read_equipment(db_, token);
+}
+
+std::vector<AdminPlayer> Guests::admin_players(std::int64_t after) const {
+  std::lock_guard lock(mutex_);
+  Statement query(db_, "SELECT g.rowid,coalesce(p.name,'') FROM guests g "
+                       "JOIN profiles p ON p.account=g.token WHERE g.rowid>?1 "
+                       "ORDER BY g.rowid LIMIT 100");
+  query.integer(db_, 1, after);
+  std::vector<AdminPlayer> players;
+  while (query.step(db_) == SQLITE_ROW) {
+    players.push_back({sqlite3_column_int64(query.value, 0), column_text(query.value, 1)});
+  }
+  return players;
+}
+
+std::optional<std::string> Guests::admin_player_token(std::int64_t id) const {
+  std::lock_guard lock(mutex_);
+  Statement query(db_, "SELECT g.token FROM guests g JOIN profiles p ON p.account=g.token "
+                       "WHERE g.rowid=?1");
+  query.integer(db_, 1, id);
+  if (query.step(db_) != SQLITE_ROW) return std::nullopt;
+  return column_text(query.value, 0);
+}
+
+EconomyResult Guests::admin_set_item(const std::string& token, const std::string& operation,
+                                    std::uint32_t type, int rarity, std::uint32_t count,
+                                    std::optional<std::uint32_t> slot) {
+  if (!bounded_text(operation, 100) || rarity < 0 || rarity > 9 || type > 118 ||
+      (type == 0 && (!slot || count != 0)) || (type != 0 && count == 0 && slot)) {
+    return {false, false, false, 0, 0, 0, "invalid-admin-item"};
+  }
+  const auto key = "admin:" + operation;
+  const auto fingerprint = "admin-item/1:" + std::to_string(type) + ":" + std::to_string(rarity) +
+                           ":" + std::to_string(count) + ":" +
+                           (slot ? std::to_string(*slot) : "none");
+  std::lock_guard lock(mutex_);
+  Transaction transaction(db_);
+  if (const auto replay = replay_economy(db_, token, key, fingerprint)) return *replay;
+  if (slot && *slot >= 2 * core::talent_effects(read_talents(db_, token)).slots) {
+    return {false, false, false, 0, 0, 0, "locked-slot"};
+  }
+  if (slot) {
+    Statement remove(db_, "DELETE FROM equipment WHERE account=?1 AND slot=?2");
+    remove.text(db_, 1, token);
+    remove.integer(db_, 2, *slot);
+    remove.step(db_);
+  }
+  if (type != 0) {
+    // Remaining equipped copies must fit the new balance, reserving one for an
+    // explicitly selected slot. Keep the lowest existing slot indices first.
+    Statement trim(db_, "DELETE FROM equipment WHERE account=?1 AND slot IN ("
+                         "SELECT slot FROM equipment WHERE account=?1 AND type=?2 AND rarity=?3 "
+                         "ORDER BY slot LIMIT -1 OFFSET ?4)");
+    trim.text(db_, 1, token);
+    trim.integer(db_, 2, type);
+    trim.integer(db_, 3, rarity);
+    trim.integer(db_, 4, count - (slot ? 1 : 0));
+    trim.step(db_);
+    Statement balance(db_, "INSERT INTO inventory(account,type,rarity,count) VALUES(?1,?2,?3,?4) "
+                            "ON CONFLICT(account,type,rarity) DO UPDATE SET count=excluded.count");
+    balance.text(db_, 1, token);
+    balance.integer(db_, 2, type);
+    balance.integer(db_, 3, rarity);
+    balance.integer(db_, 4, count);
+    balance.step(db_);
+    if (slot) {
+      Statement equip(db_, "INSERT INTO equipment(account,slot,type,rarity) VALUES(?1,?2,?3,?4)");
+      equip.text(db_, 1, token);
+      equip.integer(db_, 2, *slot);
+      equip.integer(db_, 3, type);
+      equip.integer(db_, 4, rarity);
+      equip.step(db_);
+    }
+  }
+  EconomyResult result;
+  result.success = true;
+  finish_economy(db_, token, key, fingerprint, result);
+  transaction.commit();
+  return result;
 }
 
 core::TalentSet Guests::talents(const std::string& token) const {
@@ -795,13 +885,21 @@ PlayerSettings Guests::settings(const std::string& token) const {
     }
     result.loadouts.push_back(std::move(loadout));
   }
+  Statement options(db_, "SELECT tag,enabled FROM player_options WHERE account=?1");
+  options.text(db_, 1, token);
+  while (options.step(db_) == SQLITE_ROW) {
+    result.options.emplace(static_cast<std::uint32_t>(sqlite3_column_int(options.value, 0)),
+                           sqlite3_column_int(options.value, 1) != 0);
+  }
   return result;
 }
 
 EconomyResult Guests::save_settings(const std::string& token, const std::string& key,
                                     const std::vector<SavedLoadout>& loadouts,
-                                    std::optional<bool> auto_save) {
-  if (!bounded_text(key, 256) || loadouts.size() > 20 || (loadouts.empty() && !auto_save)) {
+                                    std::optional<bool> auto_save,
+                                    const core::PlayerOptions& options) {
+  if (!bounded_text(key, 256) || loadouts.size() > 20 ||
+      (loadouts.empty() && !auto_save && options.empty())) {
     return {false, false, false, 0, 0, 0, "invalid-settings"};
   }
   auto normalized = loadouts;
@@ -809,6 +907,12 @@ EconomyResult Guests::save_settings(const std::string& token, const std::string&
             [](const auto& left, const auto& right) { return left.index < right.index; });
   std::string fingerprint = "settings/1:auto=" +
                             (auto_save ? std::to_string(*auto_save) : std::string("unchanged"));
+  for (const auto& [tag, enabled] : options) {
+    if (!core::player_option_tag(tag)) {
+      return {false, false, false, 0, 0, 0, "invalid-settings"};
+    }
+    fingerprint += ":option=" + std::to_string(tag) + "," + std::to_string(enabled);
+  }
   std::optional<std::uint32_t> previous;
   for (auto& loadout : normalized) {
     if (loadout.index >= 20 || previous == loadout.index || !std::isfinite(loadout.zoom) ||
@@ -849,6 +953,14 @@ EconomyResult Guests::save_settings(const std::string& token, const std::string&
                           "ON CONFLICT(account) DO UPDATE SET auto_save=excluded.auto_save");
     update.text(db_, 1, token);
     update.integer(db_, 2, *auto_save);
+    update.step(db_);
+  }
+  for (const auto& [tag, enabled] : options) {
+    Statement update(db_, "INSERT INTO player_options(account,tag,enabled) VALUES(?1,?2,?3) "
+                          "ON CONFLICT(account,tag) DO UPDATE SET enabled=excluded.enabled");
+    update.text(db_, 1, token);
+    update.integer(db_, 2, tag);
+    update.integer(db_, 3, enabled);
     update.step(db_);
   }
   for (const auto& loadout : normalized) {

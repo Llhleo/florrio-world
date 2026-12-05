@@ -3,6 +3,7 @@
 #include "equipment_projection.hpp"
 #include "reader.hpp"
 #include "writer.hpp"
+#include "core/player_options.hpp"
 
 #include <cmath>
 #include <limits>
@@ -19,6 +20,7 @@ struct SavedLoadout {
 struct PlayerSettings {
   std::vector<SavedLoadout> loadouts;
   std::optional<bool> auto_save;
+  core::PlayerOptions options{};
 };
 
 // Frozen original settings command uses length-prefixed fields with cumulative XOR-1
@@ -59,10 +61,14 @@ inline PlayerSettings parse_player_settings(std::span<const std::uint8_t> payloa
         result.loadouts.push_back(loadout);
       }
       if (!value.empty()) throw std::runtime_error("Trailing saved loadouts");
-    } else if (tag == 18) {
+    } else if (tag == 18 || core::player_option_tag(tag)) {
       const auto enabled = value.u8();
-      if (enabled > 1 || !value.empty()) throw std::runtime_error("Invalid loadout auto-save");
-      result.auto_save = enabled != 0;
+      if (enabled > 1 || !value.empty()) throw std::runtime_error("Invalid player toggle");
+      if (tag == 18) {
+        result.auto_save = enabled != 0;
+      } else {
+        result.options.emplace(tag, enabled != 0);
+      }
     }
   }
   if (!fields.empty()) throw std::runtime_error("Trailing player settings fields");
@@ -93,8 +99,16 @@ inline std::vector<std::uint8_t> player_settings_command(const PlayerSettings& s
         .append(loadouts.bytes);
     tag = 2;
   }
-  if (settings.auto_save) {
-    fields.varuint((18u - tag) xor protocol::tags::xor_mask).varuint(1).u8(*settings.auto_save ? 1 : 0);
+  auto options = settings.options;
+  if (settings.auto_save.has_value()) {
+    options.insert_or_assign(18, *settings.auto_save);
+  }
+  for (const auto& [next, enabled] : options) {
+    if (next != 18 && !core::player_option_tag(next)) {
+      throw std::runtime_error("Invalid player option tag");
+    }
+    fields.varuint((next - tag) xor protocol::tags::xor_mask).varuint(1).u8(enabled ? 1 : 0);
+    tag = next;
   }
   fields.varuint(protocol::tags::end);
   return Writer{}.varuint(protocol::server_command::settings).varuint(static_cast<std::uint32_t>(fields.bytes.size()))

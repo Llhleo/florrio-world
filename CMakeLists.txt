@@ -55,6 +55,7 @@ endif()
 add_library(
   world_server STATIC
   server/auth/passkey.cpp
+  server/app/admin.cpp
   server/app/session.cpp
   server/app/world_router.cpp
   server/app/startup.cpp

@@ -23,6 +23,7 @@ npm start
 - [原版资源与提取结果](reference/2026-12-04/README.md)：客户端快照和研究材料。
 - [协议说明](docs/protocol/transport.md)：传输、消息与客户端对接。
 - [内容目录](docs/catalog.md)、[世界地图](docs/world-maps.md)、[经济与配装](docs/economy.md)：主要玩法说明。
+- [私服管理面板](docs/admin.md)：部署、玩家装备、怪物与存档维护。
 - [编码规范](docs/conventions.md)：开发约定。
 - [录像分析工具](tools/recording/README.md)：录制数据与 WebSocket 分析。
 
