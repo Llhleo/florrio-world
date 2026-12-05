@@ -138,6 +138,11 @@ try {
   await hold(188, 843);
   await expectTalents([], 'refund removes reverse dependencies');
   await until(labels, values => values.includes('322'), 'refunded TP');
+  await hold(188, 675);
+  await expectTalents(reload, 'refunded talent can be purchased again');
+  await until(labels, values => values.includes('172'), 'repurchased Reload TP cost');
+  await hold(188, 843);
+  await expectTalents([], 'repurchased talents can be refunded again');
 
   const health = [12, 13, 14, 15, 16, 69, 70, 71, 99];
   await hold(607, 485);

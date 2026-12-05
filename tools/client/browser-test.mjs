@@ -197,6 +197,43 @@ const cases = {
       await observed.context.close();
     }
   },
+  async 'W1-touch-surface'() {
+    host = await startWorldHost({ staticOnly: true });
+    const context = await browser.newContext({
+      viewport: { width: 428, height: 926 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    try {
+      // Exercise the page's gesture policy independently of the runtime handlers.
+      await context.route('**/client.js', (route) => route.abort());
+      const page = await context.newPage();
+      await page.goto(host.url);
+      await page.evaluate(() => {
+        window.touchPointerEvents = [];
+        for (const type of ['pointercancel', 'pointerup']) {
+          document.getElementById('canvas').addEventListener(type, (event) => {
+            if (event.pointerType === 'touch') window.touchPointerEvents.push(type);
+          });
+        }
+      });
+      const input = await context.newCDPSession(page);
+      const dispatch = (type, touchPoints) =>
+        input.send('Input.dispatchTouchEvent', { type, touchPoints });
+      await dispatch('touchStart', [{ x: 165, y: 460, id: 1 }, { x: 250, y: 460, id: 2 }]);
+      for (const shift of [15, 30, 45, 60, 75, 90]) {
+        await dispatch('touchMove', [
+          { x: 165 - shift, y: 460, id: 1 },
+          { x: 250 + shift, y: 460, id: 2 },
+        ]);
+      }
+      await dispatch('touchEnd', []);
+      const events = await page.evaluate(() => window.touchPointerEvents);
+      assert.deepEqual(events, ['pointerup', 'pointerup'], 'Browser took over a canvas gesture');
+    } finally {
+      await context.close();
+    }
+  },
   async 'W1-start'() {
     host = await startWorldHost({
       nativeBinary: devBinary,

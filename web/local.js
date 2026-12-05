@@ -4,8 +4,8 @@
   'use strict';
   if (window.__worldLocal) throw new Error('World local adapter already installed');
   const local = new URL(window.location.href);
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(local.hostname)) {
-    throw new Error('World local adapter requires a loopback host');
+  if (local.protocol !== 'http:' && local.protocol !== 'https:') {
+    throw new Error('World local adapter requires an HTTP(S) origin');
   }
   // Apply before the frozen runtime reads its tutorial state.
   window.localStorage?.setItem('florrio_tutorial', 'complete');

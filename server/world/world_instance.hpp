@@ -87,6 +87,7 @@ struct EntityProfile {
   double max_health{1};
   core::AccountId owner;
   core::LifeId owner_life;
+  std::optional<std::size_t> summon_loadout_slot;
   bool orbit{};
   double orbit_radius{};
   double orbit_phase{};
@@ -461,6 +462,7 @@ class WorldInstance {
   petal_slot_status(core::LifeId life) const;
   [[nodiscard]] const CombatRules& combat_rules() const { return combat_rules_; }
   [[nodiscard]] const WorldCatalog* catalog() const { return catalog_.get(); }
+  void set_ecology_budget(std::size_t population);
   [[nodiscard]] std::optional<TransferPlayer> transfer_snapshot(core::AccountId account) const;
   [[nodiscard]] bool can_receive_transfer(core::AccountId account, core::Vec2 position) const;
   [[nodiscard]] std::optional<core::Vec2> available_transfer_point(core::AccountId account,
@@ -524,6 +526,8 @@ class WorldInstance {
                               core::LifeId owner_life = {});
   core::EntityId spawn_mob(Mob kind, core::Vec2 position, double radius, double health);
   core::EntityId spawn_mob_from_catalog(Mob kind, Rarity rarity, core::Vec2 position);
+  core::EntityId admin_spawn_mob(Mob kind, Rarity rarity, core::Vec2 position);
+  bool admin_remove_mob(core::EntityId entity);
   core::EntityId spawn_petal(core::LifeId owner_life, Petal kind, core::Vec2 position,
                              double radius, double health, double orbit_radius, double orbit_phase);
   core::EntityId spawn_petal_from_catalog(core::LifeId owner_life, Petal kind, Rarity rarity,
@@ -592,6 +596,7 @@ class WorldInstance {
   void space_equipped_petals(core::LifeId life, double phase);
   core::EntityId materialize_petal(PetalSlot& slot);
   void break_petal(core::EntityId entity, std::string cause, core::QuadTree* placement = nullptr);
+  void remove_slot_summons(core::LifeId life, std::size_t slot);
   void remove_owned_entities(core::LifeId life);
   void remove_orphans();
   void update_petals(double dt);
@@ -742,6 +747,7 @@ class WorldInstance {
     std::uint64_t blocked_attempts{}, unsupported_spawns{}, rare_spawns{};
   };
   std::vector<SpawnSlot> spawn_slots_;
+  std::size_t ecology_budget_;
   std::uint64_t tick_{};
   bool fixture_spawned_{};
   bool ecology_started_{};

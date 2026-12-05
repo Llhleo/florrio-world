@@ -414,6 +414,50 @@ void ant_hell_summon_radii() {
   }
 }
 
+void unequipping_a_summoning_petal() {
+  w::WorldInstance instance(core::WorldInstanceId(62), garden(), 7, content_catalog());
+  const core::AccountId account(1);
+  w::Loadout equipment{};
+  equipment[0] = {w::Petal::ant_egg, w::Rarity::ultra};
+  equipment[1] = {w::Petal::beetle_egg, w::Rarity::ultra};
+  instance.enqueue_fixture("empty");
+  instance.step(0.05);
+  instance.enqueue_loadout(account, equipment);
+  instance.enqueue_join(account, core::ConnectionId(1));
+  instance.step(0.05);
+
+  const auto slots = instance.petal_states();
+  for (std::size_t index = 0; index < 2; ++index) {
+    const auto slot = std::ranges::find(slots, index, &w::PetalStateView::loadout_slot);
+    if (slot == slots.end() || !instance.profile(slot->entity)) {
+      check(false, "both summoning slots are equipped");
+      return;
+    }
+    instance.profile(slot->entity)->health = 0;
+  }
+  instance.step(0.05);
+  core::EntityId ant;
+  core::EntityId beetle;
+  for (const auto& event : instance.events()) {
+    if (event.type != "petal-summon") continue;
+    if (event.cause == "ant_soldier") ant = event.entity;
+    if (event.cause == "beetle") beetle = event.entity;
+  }
+  check(ant.valid() && beetle.valid(), "both equipped eggs produced a summon");
+  check(instance.profile(ant) && instance.profile(beetle),
+        "summons survive the normal break and reload cycle");
+
+  equipment[0] = {};
+  instance.enqueue_loadout(account, equipment);
+  instance.step(0.05);
+  check(!instance.profile(ant) && instance.profile(beetle),
+        "clearing one slot removes only the summon from that slot");
+  equipment[1] = {w::Petal::beetle_egg, w::Rarity::legendary};
+  instance.enqueue_loadout(account, equipment);
+  instance.step(0.05);
+  check(!instance.profile(beetle), "changing egg rarity also dismisses its summon");
+}
+
 void join_move_and_duplicate() {
   w::WorldInstance instance(core::WorldInstanceId(1), garden(), 7, content_catalog());
   check(instance.spawn_area_count() == 41, "world retains all Garden spawn containers");
@@ -529,6 +573,23 @@ void death_respawn_and_leave() {
   check(rejoined != nullptr && rejoined->phase == sim::PlayerPhase::alive &&
             rejoined->life != old_life,
         "joining a departed account creates a fresh life");
+}
+
+void limited_ecology() {
+  constexpr std::size_t limit = 1536;
+  w::WorldInstance world(core::WorldInstanceId(14), garden(), 99, content_catalog());
+  world.set_ecology_budget(limit);
+  std::size_t capacity{};
+  for (const auto& slot : world.spawn_area_status()) {
+    check(slot.capacity > 0, "A constrained world retains all map spawn areas");
+    capacity += slot.capacity;
+  }
+  check(capacity == limit, "A constrained map distributes its full ecology budget");
+  world.enqueue_join(core::AccountId(1), core::ConnectionId(1));
+  world.step(0.05);
+  std::size_t population{};
+  for (const auto& slot : world.spawn_area_status()) population += slot.population;
+  check(population > 0 && population <= limit, "Natural population follows the configured budget");
 }
 
 void garden_ecology() {
@@ -661,9 +722,11 @@ int main() {
     mob_radii_follow_rarity();
     ant_hell_recorded_radii();
     ant_hell_summon_radii();
+    unequipping_a_summoning_petal();
     join_move_and_duplicate();
     death_respawn_and_leave();
     garden_ecology();
+    limited_ecology();
     deterministic_world();
     attack_defend_and_stop();
   } catch (const std::exception& error) {

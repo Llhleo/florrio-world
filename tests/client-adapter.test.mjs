@@ -81,6 +81,18 @@ test('HTTP IP transport and region probes reach the same configured local servic
   }
 });
 
+test('public HTTP and HTTPS origins use their own discovery and game sockets', () => {
+  for (const scheme of ['http', 'https']) {
+    const origin = `${scheme}://198.51.100.15`;
+    const socketScheme = scheme === 'https' ? 'wss' : 'ws';
+    const { window } = environment(`${origin}/`);
+    assert.equal(window.__worldLocal.http('https://api.n.m28.io/server/world-map-0'),
+                 `${origin}/world/discovery/server/world-map-0`);
+    assert.equal(window.__worldLocal.socket('wss://world-map-0.s.m28n.net'),
+                 `${socketScheme}://198.51.100.15/world/socket/world-map-0`);
+  }
+});
+
 test('the actual adapted socket bridge retains hostname validation and message queue semantics', () => {
   const { window } = environment();
   const original = adaptClient().source;

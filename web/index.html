@@ -17,6 +17,8 @@
       html,body,#canvas { border:0; margin:0; padding:0; overflow:hidden; }
       body { background:#181818; position:fixed; width:100%; height:100%; }
       #canvas,#canvasOverlay { position:fixed; inset:0; width:100%; height:100%; width:100dvw; height:100dvh; }
+      /* Keep browser pan and pinch gestures from interrupting the game's touch controls. */
+      #canvas { touch-action:none; }
       #canvasOverlay { pointer-events:none; }
       #canvas[data-fake-landscape="true"],#textInputContainer[data-fake-landscape="true"] { width:100dvh; height:100dvw; transform:translate(100dvw,0) rotate(90deg); transform-origin:left top; }
       #textInputContainer { position:fixed; pointer-events:none; }

@@ -748,6 +748,9 @@ void WorldInstance::update_petals(double dt) {
             auto& summoned_profile = profiles_.at(summoned);
             summoned_profile.owner = player->account;
             summoned_profile.owner_life = slot.owner_life;
+            if (slot.loadout_slot < active_loadout_slots) {
+              summoned_profile.summon_loadout_slot = slot.loadout_slot;
+            }
             summoned_profile.max_health *= talents.summoner;
             summoned_profile.health = summoned_profile.max_health;
             record("petal-summon", summoned, slot.owner_life, spawn_position, 1,

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <numeric>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -78,7 +79,8 @@ WorldInstance::WorldInstance(core::WorldInstanceId id, std::shared_ptr<const Gar
     : id_(id), map_(std::move(map)), catalog_(std::move(catalog)), lives_(first_life(id)),
       store_(id), authority_(store_, 4096), players_(store_, authority_, id_, lives_), rng_(seed),
       drop_epoch_("replay-" + std::to_string(id.value()) + "-" + std::to_string(seed)),
-      entity_index_(map_ ? map_->bounds() : core::Aabb{}, 16, 8) {
+      entity_index_(map_ ? map_->bounds() : core::Aabb{}, 16, 8),
+      ecology_budget_(maximum_ecology_mobs) {
   if (!id_.valid() || !map_) {
     throw std::invalid_argument("WorldInstance requires a valid identity");
   }
@@ -100,6 +102,30 @@ WorldInstance::WorldInstance(core::WorldInstanceId id, std::shared_ptr<const Gar
     const double radius = profile_value ? profile_value->radius : player_radius;
     return map_->resolve_move(from, target - from, radius);
   });
+}
+
+void WorldInstance::set_ecology_budget(std::size_t population) {
+  if (tick_ != 0 || population < spawn_slots_.size() || population == 0 ||
+      population > maximum_ecology_mobs) {
+    throw std::invalid_argument("Invalid or late ecology population budget");
+  }
+  ecology_budget_ = population;
+  const auto capacity = std::accumulate(spawn_slots_.begin(), spawn_slots_.end(), std::size_t{},
+      [](auto total, const auto& slot) { return total + slot.capacity; });
+  if (capacity <= population) return;
+
+  // Give each area one slot first, then distribute the rest in proportion to
+  // the map's original capacities. The budget must not empty later areas.
+  const auto reserved = spawn_slots_.size();
+  const auto available = population - reserved;
+  const auto weight_total = capacity - reserved;
+  std::size_t weight{}, assigned{};
+  for (auto& slot : spawn_slots_) {
+    weight += slot.capacity - 1;
+    const auto next = weight * available / weight_total;
+    slot.capacity = 1 + next - assigned;
+    assigned = next;
+  }
 }
 
 void WorldInstance::set_catalog(std::shared_ptr<const WorldCatalog> catalog) {
@@ -1062,6 +1088,7 @@ void WorldInstance::break_petal(core::EntityId entity, std::string cause,
     return;
   }
   record("petal-broken", entity, body->life, body->position, 0, std::move(cause));
+  const auto slot = std::ranges::find(petal_slots_, entity, &PetalSlot::entity);
   const auto& ability = petal_behavior(value->petal);
   if (ability.ability == PetalAbility::web && !value->native_web) {
     // Both a completed flight and destruction of the unlaunched petal deploy
@@ -1096,6 +1123,9 @@ void WorldInstance::break_petal(core::EntityId entity, std::string cause,
       auto& minion = profiles_.at(summoned);
       minion.owner = owner;
       minion.owner_life = life;
+      if (slot != petal_slots_.end() && slot->loadout_slot < active_loadout_slots) {
+        minion.summon_loadout_slot = slot->loadout_slot;
+      }
       if (const auto* rules = definition_for_rarity(value->petal, rarity)) {
         if (const auto health = rules->attributes.find("mob_health");
             health != rules->attributes.end()) {
@@ -1113,19 +1143,25 @@ void WorldInstance::break_petal(core::EntityId entity, std::string cause,
              std::string(mob_sid(ability.summon_kind)));
     }
   }
-  for (auto& slot : petal_slots_) {
-    if (slot.entity == entity) {
-      slot.entity = {};
-      const auto* player = players_.find_life(slot.owner_life);
-      const double reload = player ? player_stats(player->life).reload_multiplier : 1;
-      slot.reload_duration = slot.reload_seconds * reload;
-      slot.reload_remaining = slot.reload_duration;
-      slot.swapped_reload = false;
-      slot.active_seconds = 0;
-      break;
-    }
+  if (slot != petal_slots_.end()) {
+    slot->entity = {};
+    const auto* player = players_.find_life(slot->owner_life);
+    const double reload = player ? player_stats(player->life).reload_multiplier : 1;
+    slot->reload_duration = slot->reload_seconds * reload;
+    slot->reload_remaining = slot->reload_duration;
+    slot->swapped_reload = false;
+    slot->active_seconds = 0;
   }
   erase_entity(entity);
+}
+void WorldInstance::remove_slot_summons(core::LifeId life, std::size_t slot) {
+  std::vector<core::EntityId> removed;
+  for (const auto& [entity, value] : profiles_) {
+    if (value.summon_loadout_slot == slot && value.owner_life == life) {
+      removed.push_back(entity);
+    }
+  }
+  for (const auto entity : removed) erase_entity(entity);
 }
 void WorldInstance::update_knockback(double dt) {
   // Legacy stores velocity per millisecond and integrates 0.992^dt damping.
@@ -1255,7 +1291,7 @@ void WorldInstance::update_spawn_areas() {
       continue;
     }
 
-    while (slot.population < slot.capacity && population < maximum_ecology_mobs &&
+    while (slot.population < slot.capacity && population < ecology_budget_ &&
            store_.size() < maximum_entities - maximum_drops) {
       double roll = rng_.unit(core::RngStream::ecology) * total;
       const auto choice = std::ranges::find_if(area.mobs, [&roll](const auto& mob) {
@@ -1399,6 +1435,9 @@ void WorldInstance::step(double dt) {
         player && player->phase == sim::PlayerPhase::alive) {
       const auto life = player->life;
       const auto effects = talent_stats(account);
+      for (std::size_t index = effects.slots; index < previous_effects.slots; ++index) {
+        remove_slot_summons(life, index);
+      }
       const double next_reload = player_stats(life).reload_multiplier * effects.reload / previous_effects.reload;
       for (auto& [entity, value] : profiles_) {
         (void)entity;
@@ -1476,6 +1515,7 @@ void WorldInstance::step(double dt) {
     const auto* player = players_.find_account(account);
     const auto* body = player ? store_.find(player->body) : nullptr;
     if (player && body && player->phase == sim::PlayerPhase::alive) {
+      const auto* previous = loadout(account);
       const auto position = body->position;
       std::optional<double> phase;
       for (std::size_t index = 0; index < talent_stats(account).slots; ++index) {
@@ -1486,9 +1526,10 @@ void WorldInstance::step(double dt) {
         if (!phase && found != petal_slots_.end()) {
           phase = found->phase;
         }
-        if (found != petal_slots_.end() && found->kind == next[index].kind &&
-            found->rarity == next[index].rarity) {
-          continue;
+        if (found != petal_slots_.end()) {
+          const auto equipped = previous ? (*previous)[index] : LoadoutPetal{found->kind, found->rarity};
+          if (equipped == next[index]) continue;
+          remove_slot_summons(player->life, index);
         }
         std::vector<core::EntityId> removed;
         for (const auto& slot : petal_slots_) {
@@ -1802,6 +1843,37 @@ core::EntityId WorldInstance::spawn_mob(Mob kind, core::Vec2 position, double ra
 }
 core::EntityId WorldInstance::spawn_mob_from_catalog(Mob kind, Rarity rarity, core::Vec2 position) {
   return spawn_mob_with_radius(kind, rarity, position, sample_mob_radius(kind, rarity));
+}
+core::EntityId WorldInstance::admin_spawn_mob(Mob kind, Rarity rarity, core::Vec2 position) {
+  if (!catalog_ || !position.finite() || !map_->bounds().contains(core::aabb_around(position, 0)) ||
+      map_->shortcut(position)) {
+    return {};
+  }
+  const auto segments = std::max(1, catalog_->mob_behavior(kind).segment_count);
+  if (store_.size() + static_cast<std::size_t>(segments) > maximum_entities) return {};
+  return spawn_mob_near(kind, rarity, position, 1);
+}
+
+bool WorldInstance::admin_remove_mob(core::EntityId entity) {
+  const auto target = view(entity);
+  if (!target || !target->alive || target->kind != EntityKind::mob) return false;
+  std::set<core::EntityId> chain{entity};
+  auto leader = target->segment_leader;
+  while (leader.valid() && chain.insert(leader).second) {
+    const auto found = mob_brains_.find(leader);
+    leader = found == mob_brains_.end() ? core::EntityId{} : found->second.leader;
+  }
+  bool expanded;
+  do {
+    expanded = false;
+    for (const auto& [id, brain] : mob_brains_) {
+      if (chain.contains(brain.leader) && chain.insert(id).second) expanded = true;
+    }
+  } while (expanded);
+  for (const auto id : chain) {
+    erase_entity(id);
+  }
+  return true;
 }
 double WorldInstance::sample_mob_radius(Mob kind, Rarity rarity, double scale) {
   const auto& definition = mob_definition(kind);
