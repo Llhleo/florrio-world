@@ -1904,7 +1904,7 @@ double WorldInstance::sample_mob_radius(Mob kind, Rarity rarity, double scale) {
           ? definition.simulation_radius
           : std::lerp(definition.simulation_radius_min, definition.simulation_radius_max,
                       rng_.unit(core::RngStream::ecology));
-  return radius_for_rarity(common_radius, rarity) * scale;
+  return mob_radius_for_rarity(kind, common_radius, rarity) * scale;
 }
 core::EntityId WorldInstance::spawn_mob_with_radius(Mob kind, Rarity rarity, core::Vec2 position,
                                                     double radius, core::QuadTree* index) {

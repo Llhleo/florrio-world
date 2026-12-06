@@ -386,6 +386,16 @@ void ant_hell_recorded_radii() {
     rock_radii.insert(entity->radius);
   }
   check(rock_radii.size() > 1, "same-rarity Rocks retain individual sizes");
+  for (const auto kind : {w::Mob::rock, w::Mob::bubble, w::Mob::sponge, w::Mob::bush}) {
+    const auto& definition = first.catalog()->mob(kind);
+    if (!definition.rarities[w::Rarity::super]) continue;
+    const auto id = first.spawn_mob_from_catalog(kind, w::Rarity::super, first.spawn_point());
+    const auto entity = first.view(id);
+    check(entity && entity->radius >= definition.simulation_radius_min * 9 &&
+              entity->radius <= definition.simulation_radius_max * 9 &&
+              entity->collision_radius == entity->radius,
+          "Large random-size mobs use damped Super radius for both render and collision");
+  }
 }
 
 void ant_hell_summon_radii() {

@@ -25,10 +25,24 @@ inline constexpr std::array<double, 8> recorded_radius_multipliers{1.0, 1.2, 1.5
   return common_radius * (1.0 + 0.15 * tier);
 }
 
+// Random-size species use a separate conservative high-tier growth curve.
+// The low-tier recorded range remains unchanged; above Mythic the dummy's
+// much steeper radius growth is damped rather than multiplying the entire
+// random size spread into enormous collision discs. This is local tuning,
+// not a claimed original-server measurement.
+[[nodiscard]] inline double mob_radius_for_rarity(Mob kind, double common_radius, Rarity rarity) {
+  const double base = radius_for_rarity(common_radius, rarity);
+  if (kind != Mob::rock && kind != Mob::bubble && kind != Mob::sponge && kind != Mob::bush) return base;
+  const double mythic = common_radius * 5.0;
+  return base > mythic ? mythic + (base - mythic) * 0.5 : base;
+}
+
 // Ant-Hell records Ultra allied Soldier Ants at radius 40 and Beetles at 80.
-// Other summon species were not measured by this capture.
+// Apply the allied family scale to termite and beetle variants provisionally;
+// their exact original radii have not yet been captured.
 [[nodiscard]] inline double summoned_mob_radius_scale(Mob kind) {
-  return kind == Mob::ant_soldier || kind == Mob::beetle ? 0.25 : 1.0;
+  return kind == Mob::ant_soldier || kind == Mob::termite_soldier ||
+         kind == Mob::beetle || kind == Mob::beetle_hel || kind == Mob::beetle_mummy ? 0.25 : 1.0;
 }
 
 }  // namespace florr::world
