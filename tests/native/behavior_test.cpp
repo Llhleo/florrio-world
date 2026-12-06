@@ -1832,21 +1832,24 @@ void recorded_ant_hell_motion() {
 
   auto summons = calibration_world();
   const auto beetle = summons->spawn_mob_from_catalog(w::Mob::beetle, w::Rarity::ultra,
-                                                       {3600, 3000});
+                                                       {3400, 3000});
   summons->profile(beetle)->radius = 80;
   summons->profile(beetle)->display_radius = 80;
   summons->profile(beetle)->owner = player(*summons).account;
   summons->profile(beetle)->owner_life = player(*summons).life;
-  summons->spawn_mob_from_catalog(w::Mob::digger, w::Rarity::common, {3400, 3000});
-  const auto rock = summons->spawn_mob_from_catalog(w::Mob::rock, w::Rarity::common, {4000, 3000});
+  summons->spawn_mob_from_catalog(w::Mob::digger, w::Rarity::common, {3230, 3000});
+  const auto rock = summons->spawn_mob_from_catalog(w::Mob::rock, w::Rarity::common, {3600, 3000});
   step(*summons, 4);
-  check(summons->bodies().find(beetle)->position.x > 3600,
+  check(summons->bodies().find(beetle)->position.x > 3400,
         "a summoned Beetle chases hostile mobs while ignoring its owner and a closer NPC");
   summons->erase_entity(rock);
+  // An open line to a hostile outside the owner's leash does not override
+  // following the owner. Let the beetle finish its deliberately slow turn.
+  summons->spawn_mob_from_catalog(w::Mob::rock, w::Rarity::common, {4000, 3000});
   const auto before_follow = summons->bodies().find(beetle)->position;
-  step(*summons, 12);
+  step(*summons, 36);
   check(summons->bodies().find(beetle)->position.x < before_follow.x,
-        "a summoned Beetle follows its owner after its hostile target disappears");
+        "a summoned Beetle follows its owner once only a hostile beyond its owner leash remains");
 
   auto bait = calibration_world();
   const auto soldier = bait->spawn_mob_from_catalog(w::Mob::ant_soldier, w::Rarity::common,

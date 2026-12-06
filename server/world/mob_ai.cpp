@@ -1367,20 +1367,25 @@ void WorldInstance::update_mobs(double dt) {
           ? goal : (brain.summon_route.empty() ? goal : brain.summon_route.front());
       const auto delta = waypoint-body->position;
       const double drive = chasing || owner_distance > follow ? speed : speed * (ant_summon ? 0.42 : 0.35);
-      auto desired = core::normalized_or(delta, {}, 1e-9) * std::min(drive, delta.length()/dt);
-      // Beetles turn more slowly and lose forward speed while turning, unlike
-      // the responsive straight-line Soldier Ant. Exact turn rates are local fits.
-      if (beetle_summon && delta.length() > 12 && brain.movement_velocity.length() > 10) {
+      const double distance = delta.length();
+      const auto desired = core::normalized_or(delta, {}, 1e-9) * std::min(drive, distance/dt);
+      const double response = value.mechanic("movementResponse", ant_summon ? 10.0 : 6.0);
+      const double decay = std::exp(-std::max(1.0,response)*dt);
+      const double previous_speed = brain.movement_velocity.length();
+      // Smooth speed, but do not re-blend the old heading into a turn that
+      // has already been rate-limited. That suppressed U-turns on the leash.
+      if (beetle_summon && distance > 12 && previous_speed > 10) {
         const auto heading = core::normalized_or(brain.movement_velocity, body->facing, 1e-9);
         const auto target_heading = core::normalized_or(delta, heading, 1e-9);
         const double angle = std::atan2(heading.x * target_heading.y - heading.y * target_heading.x,
                                         heading.x * target_heading.x + heading.y * target_heading.y);
         const auto steered = rotate(heading, std::clamp(angle, -3.5 * dt, 3.5 * dt));
-        desired = steered * (desired.length() * std::max(0.2, std::cos(angle)));
+        const double target_speed = desired.length() * std::max(0.2, std::cos(angle));
+        brain.movement_velocity = steered * std::min(distance / dt,
+            target_speed + (previous_speed - target_speed) * decay);
+      } else {
+        brain.movement_velocity = desired + (brain.movement_velocity-desired)*decay;
       }
-      const double response = value.mechanic("movementResponse", ant_summon ? 10.0 : 6.0);
-      const double decay = std::exp(-std::max(1.0,response)*dt);
-      brain.movement_velocity = desired + (brain.movement_velocity-desired)*decay;
       set_position(map_->resolve_mob_move(body->position, brain.movement_velocity*dt, mob.radius));
       if (brain.movement_velocity.squared_length() > 1e-9) {
         body->facing = core::normalized_or(brain.movement_velocity, body->facing, 1e-9);

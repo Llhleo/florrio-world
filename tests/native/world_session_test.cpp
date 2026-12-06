@@ -112,6 +112,7 @@ struct Client {
   std::map<std::uint32_t, std::vector<std::uint8_t>> hit_flash_amounts;
   std::map<std::uint32_t, double> damage_numbers;
   std::map<std::uint32_t, std::vector<double>> damage_hits;
+  std::map<std::uint32_t, std::vector<std::uint8_t>> damage_kinds;
   std::map<std::uint32_t, double> healing_numbers;
   bool damage_before_entity{};
   std::map<std::uint32_t, EntityRecord> entities;
@@ -128,12 +129,12 @@ struct Client {
     } else if (command == server_command::combat_number) {
       const auto handle = reader.u32();
       const auto kind = reader.u8();
-      require(handle != 0 && (kind == 0 || kind == 3),
-              "Damage must use kind 0 and healing must use native pink kind 3");
+      require(handle != 0 && kind <= 3, "Invalid native combat number kind");
       const auto amount = reader.f32();
       require(amount > 0, "Invalid native combat amount");
-      (kind == 0 ? damage_numbers : healing_numbers)[handle] += amount;
-      if (kind == 0) {
+      (kind == 3 ? healing_numbers : damage_numbers)[handle] += amount;
+      if (kind != 3) {
+        damage_kinds[handle].push_back(kind);
         damage_hits[handle].push_back(amount);
         damage_before_entity = damage_before_entity || !entities.contains(handle);
       }
@@ -804,6 +805,26 @@ void petal_damage_feedback(const std::filesystem::path& path) {
   client.publish();
   require(client.hit_flashes.empty() && client.damage_numbers.empty(),
           "Publishing the same combat state must not replay damage feedback");
+  require(client.damage_kinds.at(mob_handle) == std::vector<std::uint8_t>{0, 0},
+          "Physical petal contact must use native red kind 0");
+  client.damage_kinds.clear();
+  auto& poison = world.profile(mob)->status;
+  poison.poison_dps = 20;
+  poison.poison_until = world.elapsed() + 0.05;
+  advance(world, client);
+  require(client.damage_kinds.at(mob_handle) == std::vector<std::uint8_t>{1},
+          "Poison ticks must use native purple kind 1");
+  client.damage_kinds.clear();
+  const auto contact = world.bodies().find(mob)->position;
+  const auto hammer = world.spawn_entity(w::EntityKind::petal, "Mjolnir", contact, 3, 20,
+                                        player.account, player.life);
+  auto* lightning = world.profile(hammer);
+  lightning->petal = w::Petal::mjolnir;
+  lightning->orbit = true;
+  lightning->damage = 20;
+  advance(world, client);
+  require(client.damage_kinds.at(mob_handle) == std::vector<std::uint8_t>{2},
+          "Mjolnir contact must use native blue kind 2");
 }
 
 void recorded_damage_feedback(const std::filesystem::path& directory) {
