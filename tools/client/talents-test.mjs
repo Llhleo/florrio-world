@@ -127,15 +127,6 @@ try {
   assert.ok((await labels()).includes(' 11.6k'));
   assert.ok((await labels()).includes(' 1.5k'));
 
-  // The active client must update the original menu and its buy gate without a page reload.
-  // This fixture writes the same setting used by the admin API (covered in admin-http.test).
-  sql('UPDATE server_settings SET talent_limit=45 WHERE id=1');
-  await until(labels, values => values.includes('Talents') && values.includes('45'), 'updated TP cap');
-  await hold(188, 675); // Full Reload chain costs 150 TP.
-  await expectTalents([], 'native purchase gate rejects a chain priced above the new cap');
-  sql('UPDATE server_settings SET talent_limit=650 WHERE id=1');
-  await until(labels, values => values.includes('Talents') && values.includes('322'), 'level earned cap restored');
-
   await click(188, 675);
   await page.waitForTimeout(400);
   assert.deepEqual(talents(), [], 'short click must not purchase a talent');
@@ -196,16 +187,30 @@ try {
   await expectTalents([], 'Reset after reload');
   assert.deepEqual(equipment().at(-1), [5, 5, 0], 'reserve item follows reset main slots');
   await until(labels, value => value.includes('[5]') && !value.includes('[0]'), 'five slots after Reset');
+  // The same setting is exposed by the admin API (covered in admin-http.test).
+  sql('UPDATE server_settings SET talent_limit=650 WHERE id=1');
   sql('UPDATE profiles SET experience=43191237795805,version=version+1 WHERE account=?', [token]);
   await page.reload();
   await enter();
   await click(33, 804);
   await until(labels, values => values.includes('Talents') && values.includes('650'), 'level-200 cap on native menu');
+  await page.waitForTimeout(550);
   await hold(188, 675);
   await expectTalents(reload, 'purchase under the increased level-200 cap');
   await until(labels, values => values.includes('500'), 'native counter subtracts committed talent costs');
+  sql('UPDATE server_settings SET talent_limit=45 WHERE id=1');
+  await until(labels, values => values.includes('Talents') && values.includes('0'), 'lower cap reaches the same active tab');
   await click(581, 864);
-  await expectTalents([], 'reset with a custom level-200 cap');
+  await expectTalents([], 'reset under the lowered cap');
+  await until(labels, values => values.includes('Talents') && values.includes('45'), 'updated TP remains after reset');
+  await page.waitForTimeout(550);
+  await hold(188, 675); // Full Reload chain costs 150 TP and is unaffordable.
+  await expectTalents([], 'native gate rejects the unaffordable chain');
+  await hold(188, 843); // The first Reload node costs 2 TP.
+  await expectTalents([32], 'native menu still allows an affordable purchase');
+  await until(labels, values => values.includes('43'), 'lowered cap reflects the 2 TP purchase');
+  await click(581, 864);
+  await expectTalents([], 'reset after the capped purchase');
   const sessions = await state();
   assert.ok(sessions.every(s => s.unsupportedTypes === 0));
   assert.deepEqual(observed.errors, []);
