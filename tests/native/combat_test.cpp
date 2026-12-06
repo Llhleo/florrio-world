@@ -508,6 +508,56 @@ void continuous_contacts_knockback_and_death_life() {
         "queued old-life controls cannot act on the respawn");
 }
 
+void summon_pursuit_and_mjolnir() {
+  auto instance = make_world();
+  const auto owner = player(*instance).account;
+  const auto life = player(*instance).life;
+  const auto origin = instance->bodies().find(player(*instance).body)->position;
+  // Find open terrain rather than assuming an arbitrary coordinate is outside
+  // a Garden shortcut or wall.
+  bool open = false;
+  core::Vec2 start{}, goal{};
+  for (unsigned i = 0; i < 32 && !open; ++i) {
+    const double angle = 2 * std::numbers::pi * i / 32;
+    const core::Vec2 dir{std::cos(angle), std::sin(angle)};
+    start = origin + dir * 180;
+    goal = origin + dir * 420;
+    open = !instance->map().mob_blocked(start, 20) &&
+           !instance->map().mob_blocked(goal, 30) &&
+           (instance->map().resolve_mob_move(start, goal-start, 20)-goal).length() < 0.5;
+  }
+  check(open, "summon regression fixture has open terrain");
+  if (open) {
+    const auto summon = instance->spawn_mob(w::Mob::ant_soldier, start, 20, 10000);
+    auto* ally = instance->profile(summon);
+    ally->owner = owner;
+    ally->owner_life = life;
+    ally->damage = 15;
+    const auto enemy = instance->spawn_mob(w::Mob::ant_worker, goal, 30, 10000);
+    instance->profile(enemy)->damage = 0;
+    instance->profile(enemy)->armor = 0;
+    instance->profile(enemy)->status.shock_until = instance->elapsed() + 4;
+    step(*instance, 40);
+    check(instance->profile(enemy) && instance->profile(enemy)->health < 10000,
+          "an allied Soldier Ant actively reaches and damages a distant hostile mob");
+    check(std::ranges::any_of(instance->events(), [&](const auto& e) {
+      return e.type == "health-change" && e.entity == enemy && e.attacker == summon &&
+             e.owner == owner && e.damage_kind == w::DamageKind::physical;
+    }), "summon damage preserves owner and physical damage kind");
+  }
+  auto hammer = make_world();
+  const auto account = player(*hammer).account;
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::mjolnir, w::Rarity::unique};
+  hammer->enqueue_talents(account, {7, 8, 9, 10, 85, 90, 91, 92});
+  hammer->enqueue_loadout(account, loadout);
+  step(*hammer, 1);
+  const auto slots = hammer->petal_states();
+  check(std::ranges::count_if(slots, [](const auto& slot) {
+          return slot.kind == w::Petal::mjolnir && slot.loadout_slot == 0;
+        }) == 1, "maximum Duplicator still produces exactly one Mjolnir per slot");
+}
+
 void summon_body_contacts() {
   auto instance = make_world();
   const auto owner = player(*instance).account;
@@ -728,6 +778,7 @@ int main() {
     sparse_equipment_orbit();
     continuous_contacts_knockback_and_death_life();
     summon_body_contacts();
+    summon_pursuit_and_mjolnir();
     retaliation_targets_current_owner();
     pursuit_determinism_and_event_bounds();
   } catch (const std::exception& error) {

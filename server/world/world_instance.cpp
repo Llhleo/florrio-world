@@ -1061,6 +1061,9 @@ core::EntityId WorldInstance::materialize_petal(PetalSlot& slot) {
     case PetalAbility::lightning:
       value.chain_bounces = static_cast<int>(attribute("bounces", 0));
       value.chain_damage = attribute("lightning", 0);
+      if (slot.kind == Petal::mjolnir) {
+        value.damage = attribute("damage_lightning", slot.damage);
+      }
       break;
     case PetalAbility::knockback:
       value.knockback_amount = attribute("knockback", behavior_value.param("knockback", 300));

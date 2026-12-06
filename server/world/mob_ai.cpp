@@ -1149,6 +1149,8 @@ void WorldInstance::update_mobs(double dt) {
   };
   std::vector<core::EntityId> summoned_targets;
   std::vector<core::EntityId> summon_enemies;
+  // Bound expensive searches across the whole world, not just per summon.
+  unsigned summon_path_budget = 4;
   std::vector<core::EntityId> honey_targets;
   for (const auto& [entity, candidate] : profiles_) {
     if (candidate.kind == EntityKind::mob && candidate.owner.valid()) {
@@ -1300,7 +1302,7 @@ void WorldInstance::update_mobs(double dt) {
       };
       if (brain.returning_home || !valid(brain.target)) brain.target = {};
       if (!brain.returning_home && elapsed_ >= brain.summon_search_at) {
-        brain.summon_search_at = elapsed_ + 0.25;
+        brain.summon_search_at = elapsed_ + 0.25 + 0.01 * (entity.slot % 11);
         int best_priority = 4;
         double best_distance = std::numeric_limits<double>::infinity();
         core::EntityId best{};
@@ -1341,18 +1343,41 @@ void WorldInstance::update_mobs(double dt) {
         const double angle = brain.phase + (ant_summon ? 0.9 : 0.35) * std::sin(elapsed_ * (ant_summon ? 3.0 : 1.5));
         goal = flower->position + core::Vec2{std::cos(angle), std::sin(angle)} * (follow * 0.65);
       }
-      if (elapsed_ >= brain.summon_route_at || (brain.summon_route_goal-goal).length() > 100) {
-        brain.summon_route_goal = goal;
-        brain.summon_route = summon_route(*map_, body->position, goal, mob.radius);
-        brain.summon_route_at = elapsed_ + 0.65;
+      if (elapsed_ >= brain.summon_route_at) {
+        // Open terrain needs no graph search. Stagger blocked-route work so
+        // that a group of Egg/Crown summons cannot all search in one tick.
+        const bool direct = (map_->resolve_mob_move(body->position, goal-body->position,
+            mob.radius) - goal).length() < 0.5;
+        if (direct || summon_path_budget > 0) {
+          brain.summon_route_goal = goal;
+          if (direct) {
+            brain.summon_route = {goal};
+          } else {
+            --summon_path_budget;
+            brain.summon_route = summon_route(*map_, body->position, goal, mob.radius);
+          }
+          brain.summon_route_at = elapsed_ + 0.50 + 0.02 * (entity.slot % 11);
+        }
       }
       while (!brain.summon_route.empty() && (brain.summon_route.front()-body->position).length() < 12) {
         brain.summon_route.pop_front();
       }
-      const auto waypoint = brain.summon_route.empty() ? goal : brain.summon_route.front();
+      const auto waypoint = brain.summon_route.size() <= 1 &&
+          (map_->resolve_mob_move(body->position, goal-body->position, mob.radius)-goal).length() < 0.5
+          ? goal : (brain.summon_route.empty() ? goal : brain.summon_route.front());
       const auto delta = waypoint-body->position;
       const double drive = chasing || owner_distance > follow ? speed : speed * (ant_summon ? 0.42 : 0.35);
-      const auto desired = core::normalized_or(delta, {}, 1e-9) * std::min(drive, delta.length()/dt);
+      auto desired = core::normalized_or(delta, {}, 1e-9) * std::min(drive, delta.length()/dt);
+      // Beetles turn more slowly and lose forward speed while turning, unlike
+      // the responsive straight-line Soldier Ant. Exact turn rates are local fits.
+      if (beetle_summon && delta.length() > 12 && brain.movement_velocity.length() > 10) {
+        const auto heading = core::normalized_or(brain.movement_velocity, body->facing, 1e-9);
+        const auto target_heading = core::normalized_or(delta, heading, 1e-9);
+        const double angle = std::atan2(heading.x * target_heading.y - heading.y * target_heading.x,
+                                        heading.x * target_heading.x + heading.y * target_heading.y);
+        const auto steered = rotate(heading, std::clamp(angle, -3.5 * dt, 3.5 * dt));
+        desired = steered * (desired.length() * std::max(0.2, std::cos(angle)));
+      }
       const double response = value.mechanic("movementResponse", ant_summon ? 10.0 : 6.0);
       const double decay = std::exp(-std::max(1.0,response)*dt);
       brain.movement_velocity = desired + (brain.movement_velocity-desired)*decay;
