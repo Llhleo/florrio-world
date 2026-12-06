@@ -300,35 +300,57 @@ void mimic_copy() {
   check(events(*instance, "mimic") >= 1, "Mimic announces its copied identity");
 }
 
-// Moon anchors the orbit away from the flower.
+// Golden Leaf multiplies the primary reload of active slots, including
+// a petal that already started recharging before the loadout changed.
+void golden_leaf_reload() {
+  auto instance = make_world();
+  const auto life = player(*instance).life;
+  const auto account = player(*instance).account;
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::moon, w::Rarity::ultra};
+  instance->enqueue_loadout(account, loadout);
+  step(*instance, 20);
+  const auto progress = [&] { return instance->petal_slot_status(life)[0].recharge_progress; };
+  const auto base = progress();
+  check(std::abs(base - 0.01) < 1e-6, "Moon starts a 100-second primary reload");
+
+  loadout[1] = {w::Petal::golden_leaf, w::Rarity::ultra};
+  loadout[2] = {w::Petal::golden_leaf, w::Rarity::ultra};
+  instance->enqueue_loadout(account, loadout);
+  step(*instance, 20);
+  const auto boosted = progress();
+  check(std::abs(boosted - base - 1.0 / (100 * .825 * .825)) < 1e-6,
+        "Two Ultra Golden Leaves immediately multiply an existing reload");
+
+  loadout[1] = {};
+  loadout[2] = {};
+  instance->enqueue_loadout(account, loadout);
+  step(*instance, 20);
+  check(std::abs(progress() - boosted - 0.01) < 1e-6,
+        "Unequipping Golden Leaf restores the rate and preserves progress");
+}
+
+// Moon has its own slow displacement and keeps ordinary petals outside
+// its body while their angles advance around it.
 void moon_anchor() {
   auto instance = make_world();
+  const auto life = player(*instance).life;
   const auto start = instance->bodies().find(player(*instance).body)->position;
-  instance->spawn_petal_from_catalog(player(*instance).life, w::Petal::moon, w::Rarity::common,
-                                     start, 65, 0);
-  instance->spawn_petal_from_catalog(player(*instance).life, w::Petal::basic, w::Rarity::common,
-                                     start, 65, 3.14);
-  step(*instance, 10);
-  core::Vec2 moon_position{};
-  core::EntityId petal;
-  for (const auto& entity : instance->visible_entities()) {
-    const auto* value = instance->profile(entity.id);
-    if (!value || value->kind != w::EntityKind::petal) continue;
-    if (value->petal == w::Petal::moon) moon_position = entity.position;
-    else petal = entity.id;
-  }
-  check(moon_position.finite() && moon_position.squared_length() > 0, "the Moon is placed");
-  if (!petal.valid()) return;
-  // Move the flower away: petals stay with the anchored Moon.
-  instance->enqueue_input(core::ConnectionId(1), player(*instance).life,
-                          {6, sim::input_baseline_bit, 120.0, 0, 0, 1});
-  step(*instance, 10);
-  const auto petal_position = instance->bodies().find(petal)->position;
-  const auto player_position = instance->bodies().find(player(*instance).body)->position;
-  check((petal_position - moon_position).length() < 120,
-        "the anchored petal stays near the Moon");
-  check((petal_position - player_position).length() > 40,
-        "the anchored petal does not follow the flower");
+  const auto moon = instance->spawn_petal_from_catalog(
+      life, w::Petal::moon, w::Rarity::eternal, start, 65, 0);
+  const auto petal = instance->spawn_petal_from_catalog(
+      life, w::Petal::basic, w::Rarity::common, start, 65, 3.14);
+  step(*instance, 25);
+  const auto anchor = instance->view(moon).value();
+  const auto before = instance->view(petal)->position - anchor.position;
+  check(anchor.radius == 225, "Eternal Moon uses its rarity-sized body");
+  check((anchor.position - start).length() > 1 && (anchor.position - start).length() < 50,
+        "Moon drifts even while the flower is stationary");
+  check(before.length() > anchor.radius, "Orbit must clear the Moon's body");
+  step(*instance, 8);
+  const auto after = instance->view(petal)->position - instance->view(moon)->position;
+  check(after.length() > anchor.radius && (after - before).length() > 80,
+        "Petals rotate around the moving Moon");
 }
 
 // Nazar keeps three absorbing charges.
@@ -1984,6 +2006,7 @@ int main() {
     mob_defenses();
     mana_loop();
     mimic_copy();
+    golden_leaf_reload();
     moon_anchor();
     nazar_charges();
     sacrifice_on_death();

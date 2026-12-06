@@ -55,6 +55,19 @@ bool selectable_main_map(const WorldRouter* router, const world::WorldInstance* 
   return router ? router->maps().contains(std::string(map)) || router->find_world(map)
                 : world && world->map().map_id() == map;
 }
+std::uint16_t home_map_mask(store::Guests& guests, const LogicalSession& state,
+                            const WorldRouter* router) {
+  const auto visited = guests.visited_maps(state.identity);
+  std::uint16_t mask{};
+  for (std::size_t index = 0; index < main_maps.size(); ++index) {
+    const auto map = main_maps[index];
+    if (selectable_main_map(router, state.world, map) &&
+        (state.quick_start_maps || std::ranges::find(visited, map) != visited.end())) {
+      mask |= std::uint16_t(1u << index);
+    }
+  }
+  return mask;
+}
 core::AccountId account_from_token(std::string_view token) {
   // Visitor tokens are opaque credentials; the account identity is a stable
   // non-reversible projection so the world never stores the credential itself.
@@ -168,12 +181,9 @@ wire::GuestProfile stored_profile(store::Guests& guests, const LogicalSession& s
       result.mob_defeats[entry.type * rarities + entry.rarity] = entry.count;
     }
   }
-  for (const auto& map : guests.visited_maps(state.identity)) {
-    if (!selectable_main_map(router, state.world, map)) continue;
-    for (std::size_t index = 0; index < main_maps.size(); ++index) {
-      if (map == main_maps[index]) result.visited_main_maps |= std::uint16_t(1u << index);
-    }
-  }
+  // The client consumes this mask as the native home selector's available
+  // choices. The private-server setting does not write discovered-map rows.
+  result.visited_main_maps = home_map_mask(guests, state, router);
   return result;
 }
 wire::PlayerSettings stored_settings(store::Guests& guests, const LogicalSession& state) {
@@ -774,6 +784,7 @@ void Sessions::prune() {
 }
 void Sessions::bind_identity(LogicalSession& state, const std::string& identity) {
   state.identity = identity;
+  state.quick_start_maps = quick_start_maps_;
   state.name = guests_.name(identity);
   state.account = account_from_token(identity);
   load_equipment(guests_, state);
@@ -1024,12 +1035,11 @@ std::string Session::select_start_map(std::uint32_t selector) {
   if (state_->playing) return "map-selection-requires-home";
   if (!sessions_.router_ || selector >= main_maps.size()) return "map-unavailable";
   const std::string map(main_maps[selector]);
-  const auto visited = sessions_.guests_.visited_maps(state_->identity);
-  if (std::find(visited.begin(), visited.end(), map) == visited.end()) return "map-not-visited";
-  if (!selectable_main_map(sessions_.router_, state_->world, map) ||
-      !sessions_.router_->select_start_map(state_->account, map)) {
-    return "map-unavailable";
+  if (!selectable_main_map(sessions_.router_, state_->world, map)) return "map-unavailable";
+  if (!(home_map_mask(sessions_.guests_, *state_, sessions_.router_) & (1u << selector))) {
+    return "map-not-visited";
   }
+  if (!sessions_.router_->select_start_map(state_->account, map)) return "map-unavailable";
   sync_world();
   return {};
 }
@@ -1277,7 +1287,10 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
           if (entering && sessions_.require_player_id_ && state_->name.empty()) {
             if (name_error.empty()) name_error = "name-required";
             name_rejected = true;
-          } else if (entering) {
+          } else if (entering && !(state_->quick_start_maps && name_changed)) {
+            // The nickname dialog can queue Ready with its submission. In
+            // quick-start mode leave that player on the map picker until
+            // they click Ready on the title itself.
             // The native Ready button queues its request with a single 1.
             // Entering the world is the authoritative session transition; it
             // is never inferred from a client-side gate or written into the

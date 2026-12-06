@@ -18,6 +18,7 @@ export async function startWorldHost({
   database = path.join(root, 'data/local/guests.sqlite'),
   discovery = 'normal',
   guestEntry = process.env.WORLD_REQUIRE_PLAYER_ID === '1',
+  quickStartMaps = process.env.WORLD_QUICK_START_MAPS === '1',
   transport,
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid World port');
@@ -215,7 +216,14 @@ export async function startWorldHost({
       child = spawn(
         nativeBinary,
         ['--port', '0', '--database', database, '--origin', new URL(url).origin],
-        { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, WORLD_REQUIRE_PLAYER_ID: guestEntry ? '1' : '0' } },
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: {
+            ...process.env,
+            WORLD_REQUIRE_PLAYER_ID: guestEntry ? '1' : '0',
+            WORLD_QUICK_START_MAPS: quickStartMaps ? '1' : '0',
+          },
+        },
       );
       childExit = new Promise((resolve) => {
         child.once('exit', resolve);
@@ -291,7 +299,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const port = Number(process.env.WORLD_PREVIEW_PORT || 8490);
   if (!Number.isInteger(port) || port < 0 || port > 65535)
     throw new Error('Invalid WORLD_PREVIEW_PORT');
-  const host = await startWorldHost({ port, guestEntry: true, staticOnly: process.argv.includes('--static') });
+  const host = await startWorldHost({
+    port, guestEntry: true, quickStartMaps: true, staticOnly: process.argv.includes('--static'),
+  });
   console.log(`World original client: ${host.url}`);
   console.log(
     host.adaptation

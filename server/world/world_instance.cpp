@@ -14,6 +14,11 @@
 
 namespace florr::world {
 namespace {
+// Wiki evidence lists 25 units per tier, with Unique sharing Eternal's size.
+double moon_radius(Rarity rarity) {
+  return 25.0 * (1 + std::min(8u, static_cast<unsigned>(client_rarity(rarity))));
+}
+
 std::uint64_t first_life(core::WorldInstanceId id) {
   if (!id.valid() || id.value() > 0xffff'ffffULL) {
     throw std::invalid_argument("World identity exceeds life namespace");
@@ -972,7 +977,7 @@ void WorldInstance::space_equipped_petals(core::LifeId life, double phase) {
   std::map<std::size_t, std::vector<PetalSlot*>> equipped;
   for (auto& slot : petal_slots_) {
     if (slot.owner_life == life && slot.loadout_slot < active_loadout_slots &&
-        !petal_definition(slot.kind).passive) {
+        slot.kind != Petal::moon && !petal_definition(slot.kind).passive) {
       equipped[slot.loadout_slot].push_back(&slot);
     }
   }
@@ -1012,9 +1017,12 @@ core::EntityId WorldInstance::materialize_petal(PetalSlot& slot) {
     return {};
   }
   const auto position = owner->position;
+  const auto facing = owner->facing;
   const double health = slot.health * talent_stats(player->account).petal_health;
-  const auto entity = spawn_entity(EntityKind::petal, slot.name, position, slot.radius, health,
+  const auto radius = slot.kind == Petal::moon ? moon_radius(slot.rarity) : slot.radius;
+  const auto entity = spawn_entity(EntityKind::petal, slot.name, position, radius, health,
                                    player->account, slot.owner_life);
+  if (slot.kind == Petal::moon) store_.find(entity)->facing = facing;
   auto& value = profiles_.at(entity);
   value.orbit = !petal_definition(slot.kind).passive;
   value.orbit_radius = value.orbit ? combat_rules_.neutral_radius : 0;
@@ -1438,7 +1446,6 @@ void WorldInstance::step(double dt) {
       for (std::size_t index = effects.slots; index < previous_effects.slots; ++index) {
         remove_slot_summons(life, index);
       }
-      const double next_reload = player_stats(life).reload_multiplier * effects.reload / previous_effects.reload;
       for (auto& [entity, value] : profiles_) {
         (void)entity;
         if (value.kind == EntityKind::mob && value.owner_life == life) {
@@ -1458,13 +1465,6 @@ void WorldInstance::step(double dt) {
           continue;
         }
         slot.copies = copies;
-        if (slot.reload_remaining > 0 && slot.reload_duration > 0) {
-          const double remaining = slot.reload_remaining / slot.reload_duration;
-          slot.reload_duration = slot.reload_seconds * next_reload;
-          if (slot.swapped_reload)
-            slot.reload_duration = std::max(effects.swap_reload_seconds, slot.reload_duration);
-          slot.reload_remaining = slot.reload_duration * remaining;
-        }
         // Root uses this clock for fixed two-second armor growth, independently
         // of its sprite reload and Reload talent.
         if (slot.kind != Petal::root && slot.attack_timer > elapsed_)
@@ -2032,8 +2032,10 @@ core::EntityId WorldInstance::spawn_petal_from_catalog(core::LifeId owner_life, 
   slot.heal = rules.heal.value_or(0.0);
   slot.activation_seconds = rules.activation_seconds.value_or(0.0);
   slot.reload_seconds = rules.reload_seconds.value_or(0.0);
-  profiles_.at(entity).damage = slot.damage;
-  profiles_.at(entity).rarity = rarity;
+  auto& spawned = profiles_.at(entity);
+  spawned.damage = slot.damage;
+  spawned.rarity = rarity;
+  if (kind == Petal::moon) spawned.display_radius = spawned.radius = moon_radius(rarity);
   if (!rules.health) {
     profiles_.at(entity).orbit = false;
     profiles_.at(entity).orbit_radius = 0;

@@ -97,6 +97,7 @@ struct LogicalSession {
   TransferAnimation transfer_animation{};
   std::chrono::steady_clock::time_point transfer_animation_started;
   bool world_progress_pending{};
+  bool quick_start_maps{};
   std::uint32_t receipt_floor{};
   bool fixture_mode{};
   std::optional<sim::PlayerInput> pending_input;
@@ -135,9 +136,11 @@ class Sessions {
  public:
   explicit Sessions(store::Guests& guests, world::WorldInstance* world = nullptr,
                     std::string rules_version = "w2-local-pickup/1", WorldRouter* router = nullptr,
-                    auth::PasskeyConfig passkeys = {}, bool require_player_id = false)
+                    auth::PasskeyConfig passkeys = {}, bool require_player_id = false,
+                    bool quick_start_maps = false)
       : guests_(guests), rules_version_(std::move(rules_version)), world_(world), router_(router),
-        passkeys_(std::move(passkeys)), require_player_id_(require_player_id) {}
+        passkeys_(std::move(passkeys)), require_player_id_(require_player_id),
+        quick_start_maps_(quick_start_maps) {}
   [[nodiscard]] world::WorldInstance* world() const { return world_; }
   // Called by the world's pickup phase. SQLite commits before the world removes
   // a drop or emits its pickup event.
@@ -154,6 +157,7 @@ class Sessions {
   WorldRouter* router_{};
   auth::PasskeyConfig passkeys_;
   bool require_player_id_{};
+  bool quick_start_maps_{};
   std::map<std::string, std::shared_ptr<LogicalSession>> sessions_;
   std::map<std::string, std::weak_ptr<LogicalSession>> by_identity_;
   // A queued defeat can still commit after its logical session expires.

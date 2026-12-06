@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { startWorldHost } from './serve.mjs';
 import { launchBrowser, observedPage } from './browser.mjs';
 import { readNativeUi } from './native-ui.mjs';
+import { readWorld } from './world-observation.mjs';
 
 // Exercise the actual first-entry dialog at starting XP, then reopen the same
 // browser identity and verify the server rejects a duplicate on a second one.
@@ -69,6 +70,7 @@ async function submitName(observed, nickname) {
 try {
   host = await startWorldHost({
     guestEntry: true,
+    quickStartMaps: true,
     database,
   });
   browser = await launchBrowser();
@@ -76,8 +78,22 @@ try {
   const first = await createAccount();
   let observed = first.observed;
   await submitName(observed, 'Petal_1');
-  await until(() => labels(observed), value => value.includes('Ready') ||
-    value.some(label => /^Lvl /.test(label)), 'named player can continue');
+  const mainMaps = ['Garden', 'Desert', 'Ocean', 'Jungle'];
+  await until(() => labels(observed), value => value.includes('Ready') &&
+    mainMaps.every(map => value.includes(map)), 'native home map shortcuts');
+  const visited = withDatabase(db => db.prepare(
+    'SELECT map_id FROM visited_maps WHERE account=? ORDER BY map_id').all(first.token));
+  assert.ok(visited.every(row => row.map_id === 'garden'), 'a shortcut does not mark a map visited');
+  // The native profile-to-title transition animates these hit targets.
+  await observed.page.waitForTimeout(500);
+  const ocean = (await readNativeUi(observed.page)).find(label => label.text === 'Ocean');
+  await observed.page.mouse.move(ocean.x, ocean.y);
+  await observed.page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await observed.page.mouse.click(ocean.x, ocean.y, { delay: 60 });
+  await until(() => readWorld(observed.page), world => world.mapType === 3 && world.viewFlags === 4,
+    'Ocean shortcut sets the destination before Ready');
+  await until(() => labels(observed), value => value.includes('Ready'), 'named player can continue');
   const ready = (await readNativeUi(observed.page)).find(label => label.text === 'Ready');
   if (ready) {
     await observed.page.mouse.move(ready.x, ready.y);

@@ -115,7 +115,11 @@ void WorldInstance::update_petals(double dt) {
     }
   }
 
-  std::map<core::LifeId, core::Vec2> orbit_centers;
+  struct MoonOrbit {
+    core::Vec2 position;
+    double radius;
+  };
+  std::map<core::LifeId, MoonOrbit> moon_orbits;
   std::map<core::LifeId, int> yin_yang_counts;
   std::map<core::LifeId, double> cog_advances;
   std::map<core::LifeId, double> pending_burrows;
@@ -170,10 +174,22 @@ void WorldInstance::update_petals(double dt) {
     if (slot.kind != Petal::moon) {
       continue;
     }
-    const auto* moon = store_.find(slot.entity);
-    if (moon != nullptr) {
-      orbit_centers[slot.owner_life] = moon->position;
-    }
+    auto* moon = store_.find(slot.entity);
+    auto* value = profile(slot.entity);
+    const auto* player = players_.find_life(slot.owner_life);
+    const auto* owner = player ? store_.find(player->body) : nullptr;
+    if (!moon || !moon->alive || !value || value->health <= 0 || !owner) continue;
+    // The Moon drifts away from its flower and keeps its own facing. The
+    // recordings do not establish a speed or steering curve. Use a modest
+    // local speed, with Faster's reported effect on drift.
+    constexpr double drift_units_per_second = 12.5;
+    const auto heading = core::normalized_or(moon->position - owner->position, moon->facing, 1e-3);
+    const auto movement = heading * (drift_units_per_second *
+        stats(slot.owner_life).orbit_speed_multiplier * dt);
+    value->previous_position = moon->position;
+    moon->position = map_->resolve_move(moon->position, movement, value->radius);
+    moon->facing = heading;
+    moon_orbits.emplace(slot.owner_life, MoonOrbit{moon->position, value->radius});
   }
 
   for (auto& slot : petal_slots_) {
@@ -230,7 +246,7 @@ void WorldInstance::update_petals(double dt) {
         yin_yang_counts.count(slot.owner_life) > 0 ? yin_yang_counts[slot.owner_life] : 0;
     const double orbit_direction = (yin_yang % 2 == 0) ? 1.0 : -1.0;
     const bool wearable = petal_definition(slot.kind).passive;
-    if (!wearable) {
+    if (!wearable && slot.kind != Petal::moon) {
       const double advance = cog_advances.count(slot.owner_life) > 0
           ? cog_advances[slot.owner_life]
           : dt * (combat_rules_.orbit_speed + talents.rotation - 2.5 +
@@ -251,6 +267,16 @@ void WorldInstance::update_petals(double dt) {
         continue;
       }
       slot.placed = {};
+      if (slot.reload_remaining > 0 && slot.reload_duration > 0) {
+        // A loadout change can add or remove Golden Leaf while another slot
+        // is charging. Keep its completed fraction and update the remaining
+        // time using the current buff. The separate swap floor is a talent.
+        const double reload = slot.reload_seconds * life_stats.reload_multiplier;
+        const double duration = slot.swapped_reload
+            ? std::max(talents.swap_reload_seconds, reload) : reload;
+        slot.reload_remaining *= duration / slot.reload_duration;
+        slot.reload_duration = duration;
+      }
       slot.reload_remaining = std::max(0.0, slot.reload_remaining - dt);
       if (slot.reload_remaining > 1e-9) {
         continue;
@@ -344,10 +370,12 @@ void WorldInstance::update_petals(double dt) {
       value->orbit_radius += behavior_value.param("oscillationRange", 400.0) * wave;
     }
     value->orbit_phase = slot.phase;
-    const auto center =
-        orbit_centers.count(slot.owner_life) > 0 ? orbit_centers[slot.owner_life] : owner->position;
+    const auto moon = moon_orbits.find(slot.owner_life);
+    const bool around_moon = !wearable && slot.kind != Petal::moon && moon != moon_orbits.end();
+    const auto center = around_moon ? moon->second.position : owner->position;
+    const double clearance = around_moon ? std::max(0.0, moon->second.radius - player_radius) : 0;
     auto orbit_target = center + core::Vec2{std::cos(slot.phase), std::sin(slot.phase)} *
-                                     value->orbit_radius * behavior_value.param("orbitScale", 1.0);
+        (clearance + value->orbit_radius * behavior_value.param("orbitScale", 1.0));
     if (slot.kind == Petal::faster) {
       // LOCAL-CHOICE: Faster makes small irregular movements within its orbit.
       // Randomize only a bounded target offset; the orbit spring keeps motion
@@ -1053,10 +1081,7 @@ void WorldInstance::update_petals(double dt) {
       case PetalAbility::transform:
       case PetalAbility::passive:
       case PetalAbility::explode_on_break:
-        if (slot.kind == Petal::moon) {
-          // The Moon is an orbit anchor: it stays where it was placed.
-          break;
-        }
+        if (slot.kind == Petal::moon) break;  // Its position is advanced before the orbit pass.
         body->position =
             advance_orbit_spring(body->position, orbit_target, value->orbit_velocity, dt);
         if (slot.kind == Petal::compass) {

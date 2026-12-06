@@ -81,6 +81,10 @@ struct Host {
   std::uint64_t queue_overflows{}, projection_failures{};
   std::size_t maximum_queued_bytes{}, maximum_queued_frames{};
   std::size_t ecology_budget{};
+  static bool env_enabled(const char* key) {
+    const auto* value = std::getenv(key);
+    return value && std::string_view(value) == "1";
+  }
   Host(unsigned short port, std::filesystem::path database, std::string origin,
        const florr::app::StartupIdentity& startup)
       : listener(io, {asio::ip::address_v4::loopback(), port}), guests(database),
@@ -88,8 +92,7 @@ struct Host {
         router(world, startup.content),
         sessions(guests, &world, "w2-local-pickup/1:" + startup.rules.identity().sha256, &router,
                  florr::auth::PasskeyConfig::for_origin(origin),
-                 std::string_view(std::getenv("WORLD_REQUIRE_PLAYER_ID") ?
-                                      std::getenv("WORLD_REQUIRE_PLAYER_ID") : "") == "1"),
+                 env_enabled("WORLD_REQUIRE_PLAYER_ID"), env_enabled("WORLD_QUICK_START_MAPS")),
         world_timer(io), startup(startup), intervals(startup.intervals), origin(std::move(origin)) {
     if (!startup.garden) {
       throw std::runtime_error("The host requires a compiled Garden map");
