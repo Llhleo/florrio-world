@@ -590,7 +590,13 @@ void ready_input_death_continue(w::WorldInstance& world, Client& client) {
   advance(world, client);
   require(world.bodies().find(entity)->position.x > before.x && sole_player(world).attack &&
               client.request_ack == 2,
-          "Command 65 did not affect only the authoritative controlled body");
+          "Command 2 did not affect only the authoritative controlled body");
+  const auto after_packet = world.bodies().find(entity)->position;
+  advance(world, client);
+  const auto held = world.bodies().find(entity)->position;
+  require(held.x - after_packet.x == after_packet.x - before.x && held.y == before.y &&
+              client.request_ack == 2,
+          "One missing input frame must not stall movement or mint a reliable receipt");
 
   world.enqueue_kill(life);
   advance(world, client);

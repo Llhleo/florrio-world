@@ -76,12 +76,17 @@ class PlayerRegistry {
 
   [[nodiscard]] JoinResult join(core::AccountId account, core::ConnectionId connection,
                                 core::Vec2 spawn);
-  // Applies the latest command-65 snapshot. Only the controller of the named
+  // Applies the latest command-2 snapshot. Only the controller of the named
   // life may change attack/defend or movement. `dt` is bounded by the caller.
   [[nodiscard]] InputApplyStatus apply_input(core::ConnectionId connection, core::LifeId life,
                                              const PlayerInput& input, double dt,
                                              double max_speed, double full_scale,
                                              double stop_threshold);
+  // Advance an already accepted control sample without accepting/replaying
+  // a wire sequence. The world owns the bounded lifetime of a held sample.
+  [[nodiscard]] InputApplyStatus advance_movement(core::ConnectionId connection, core::LifeId life,
+                                                   double dt, double max_speed,
+                                                   double full_scale, double stop_threshold);
   [[nodiscard]] DeathResult kill(core::LifeId life);
   [[nodiscard]] RespawnResult respawn(core::ConnectionId connection, core::LifeId life,
                                       core::Vec2 spawn);

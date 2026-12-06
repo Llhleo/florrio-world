@@ -97,22 +97,26 @@ InputApplyStatus PlayerRegistry::apply_input(core::ConnectionId connection, core
   record->defend = input.defend();
   record->aimAngle = input.angle;
   record->aimDistance = input.distance;
-  const auto direction = input.direction();
-  if (!direction) {
+  return advance_movement(connection, life, dt, max_speed, full_scale, stop_threshold);
+}
+
+InputApplyStatus PlayerRegistry::advance_movement(core::ConnectionId connection,
+                                                   core::LifeId life, double dt,
+                                                   double max_speed, double full_scale,
+                                                   double stop_threshold) {
+  const auto* record = find_connection(connection);
+  if (!record || record->life != life || record->phase != PlayerPhase::alive ||
+      !(dt > 0) || dt > maximum_tick_seconds || !(max_speed > 0) ||
+      !(full_scale > 0) || !(stop_threshold >= 0)) {
     return InputApplyStatus::rejected;
   }
-  if (input.distance <= stop_threshold) {
-    return InputApplyStatus::stopped;
-  }
+  if (record->aimDistance <= stop_threshold) return InputApplyStatus::stopped;
   // Frozen f1937 scales movement by clamp(pointerDistance / 100, 0, 1).
-  // The target distance is a speed control, so a near pointer must slow down
-  // across the whole final 100 units rather than move at full speed until one tick away.
-  const double strength = std::clamp(input.distance / full_scale, 0.0, 1.0);
-  const double distance = std::min(max_speed * dt * strength, input.distance);
-  if (!(distance > 0)) {
-    return InputApplyStatus::stopped;
-  }
-  const auto result = authority_.move(connection, life, *direction, distance);
+  const auto direction = core::Vec2{std::cos(record->aimAngle), std::sin(record->aimAngle)};
+  const double strength = std::clamp(record->aimDistance / full_scale, 0.0, 1.0);
+  const double distance = std::min(max_speed * dt * strength, record->aimDistance);
+  if (!(distance > 0)) return InputApplyStatus::stopped;
+  const auto result = authority_.move(connection, life, direction, distance);
   switch (result.status) {
     case InputStatus::applied:
       return InputApplyStatus::applied;

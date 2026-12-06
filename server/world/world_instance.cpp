@@ -14,6 +14,12 @@
 
 namespace florr::world {
 namespace {
+// Bridge at most two missing 50 ms input ticks. This is a private-server
+// jitter policy, not an original-server movement constant.
+constexpr double held_movement_grace = 0.100;
+constexpr double movement_full_scale = 100.0;
+constexpr double movement_stop_threshold = 1e-3;
+
 // Wiki evidence lists 25 units per tier, with Unique sharing Eternal's size.
 double moon_radius(Rarity rarity) {
   return 25.0 * (1 + std::min(8u, static_cast<unsigned>(client_rarity(rarity))));
@@ -195,7 +201,7 @@ bool WorldInstance::enqueue_input(core::ConnectionId connection, core::LifeId li
     return false;
   }
   auto& slot = input_queue_[connection];
-  if (slot.life.valid() && slot.input.sequence > input.sequence) {
+  if (slot.life.valid() && slot.input.sequence >= input.sequence) {
     return false;
   }
   slot = {connection, life, input};
@@ -406,6 +412,7 @@ bool WorldInstance::detach_transfer(core::AccountId account, core::LifeId expect
   }
   const auto connection = player->controller;
   input_queue_.erase(connection);
+  held_movement_.erase(connection);
   respawn_queue_.erase(connection);
   std::erase_if(rescue_queue_, [&](const auto& request) {
     return request.rescuer_life == expected_life || request.target_life == expected_life;
@@ -617,6 +624,7 @@ void WorldInstance::remove_orphans() {
   std::erase_if(profiles_, [this](const auto& entry) { return !store_.find(entry.first); });
 }
 void WorldInstance::apply_leave(const LeaveQueueEntry& entry) {
+  held_movement_.erase(entry.connection);
   const auto* previous = players_.find_connection(entry.connection);
   const auto life = previous ? previous->life : core::LifeId{};
   const auto result = players_.leave(entry.connection, entry.kind);
@@ -826,28 +834,63 @@ bool WorldInstance::rescue_player(core::LifeId rescuer_life, core::LifeId target
          rescuer->account, rescuer_life);
   return true;
 }
-void WorldInstance::apply_input(const InputQueueEntry& entry, double dt) {
-  const auto* current = players_.find_life(entry.life);
-  const auto* current_profile = current ? profile(current->body) : nullptr;
-  double speed_scale = player_stats(entry.life).speed_multiplier;
-  if (current_profile) {
-    speed_scale *= current_profile->status.movement_scale(elapsed_);
+double WorldInstance::movement_speed(core::LifeId life) const {
+  const auto* player = players_.find_life(life);
+  const auto* value = player ? profile(player->body) : nullptr;
+  double scale = player_stats(life).speed_multiplier;
+  if (value) {
+    scale *= value->status.movement_scale(elapsed_);
     // The wiki establishes slower underground movement but not its exact rate.
-    if (current_profile->status.burrow_until > elapsed_) speed_scale *= 0.5;
+    if (value->status.burrow_until > elapsed_) scale *= 0.5;
   }
-  const auto status =
-      players_.apply_input(entry.connection, entry.life, entry.input, dt,
-                            312.5 * std::max(0.01, speed_scale), 100.0, 1e-3);
+  return 312.5 * std::max(0.01, scale);
+}
+
+void WorldInstance::apply_input(const InputQueueEntry& entry, double dt) {
+  const auto status = players_.apply_input(entry.connection, entry.life, entry.input, dt,
+                                           movement_speed(entry.life), movement_full_scale,
+                                           movement_stop_threshold);
   if (status == sim::InputApplyStatus::rejected) {
     record("input-rejected", {}, entry.life, map_->spawn_point(),
            static_cast<double>(entry.input.sequence));
     return;
+  }
+  if (entry.input.distance > movement_stop_threshold) {
+    // A wall stopping this tick does not turn a valid drag into a release.
+    held_movement_[entry.connection] = {entry.life, tick_, held_movement_grace};
+  } else {
+    held_movement_.erase(entry.connection);
   }
   const auto* player = players_.find_connection(entry.connection);
   const auto* body = player ? store_.find(player->body) : nullptr;
   if (body) {
     record(status == sim::InputApplyStatus::applied ? "move" : "stop", body->id, entry.life,
            body->position, entry.input.distance);
+  }
+}
+
+void WorldInstance::advance_held_movement(double dt) {
+  for (auto it = held_movement_.begin(); it != held_movement_.end();) {
+    auto& hold = it->second;
+    if (hold.accepted_tick == tick_) {
+      ++it;  // Fresh input already moved once this tick (including a blocked attempt).
+      continue;
+    }
+    const auto* owner = players_.find_connection(it->first);
+    if (!owner || owner->life != hold.life || owner->phase != sim::PlayerPhase::alive) {
+      it = held_movement_.erase(it);
+      continue;
+    }
+    const double duration = std::min(dt, hold.remaining);
+    const auto status = players_.advance_movement(it->first, hold.life, duration,
+                                                   movement_speed(hold.life), movement_full_scale,
+                                                   movement_stop_threshold);
+    hold.remaining -= duration;
+    if (hold.remaining <= 0 || status == sim::InputApplyStatus::rejected) {
+      it = held_movement_.erase(it);
+    } else {
+      ++it;
+    }
   }
 }
 
@@ -1662,6 +1705,7 @@ void WorldInstance::step(double dt) {
     apply_input(entry, dt);
   }
   input_queue_.clear();
+  advance_held_movement(dt);
   update_knockback(dt);
   update_statuses(dt);
   update_mana(dt);

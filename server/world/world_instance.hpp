@@ -597,6 +597,8 @@ class WorldInstance {
   void apply_death(core::LifeId life);
   void apply_respawn(const RespawnQueueEntry& entry);
   void apply_input(const InputQueueEntry& entry, double dt);
+  void advance_held_movement(double dt);
+  [[nodiscard]] double movement_speed(core::LifeId life) const;
   void equip_initial_petals(core::LifeId life);
   void equip_slot(core::LifeId life, std::size_t index, const LoadoutPetal& item,
                   core::Vec2 position, bool swapped);
@@ -732,6 +734,12 @@ class WorldInstance {
   std::deque<JoinQueueEntry> join_queue_;
   std::deque<LeaveQueueEntry> leave_queue_;
   std::map<core::ConnectionId, InputQueueEntry> input_queue_;
+  struct HeldMovement {
+    core::LifeId life;
+    std::uint64_t accepted_tick{};
+    double remaining{};
+  };
+  std::map<core::ConnectionId, HeldMovement> held_movement_;
   std::deque<core::LifeId> kill_queue_;
   std::map<core::ConnectionId, core::LifeId> respawn_queue_;
   std::deque<core::AccountId> expire_queue_;

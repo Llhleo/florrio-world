@@ -575,12 +575,13 @@ void join_move_and_duplicate() {
   check(instance.players().find_connection(core::ConnectionId(1))->attack == false,
         "baseline input does not set attack");
 
-  // The same reliable sequence is a retransmission, not a second movement step.
-  const auto east_before_duplicate = east;
-  instance.enqueue_input(core::ConnectionId(1), life, input(1, 0, 100));
+  // A retransmission cannot change direction or add a second step on top of
+  // the single movement tick bridged from the previous accepted vector.
+  instance.enqueue_input(core::ConnectionId(1), life, input(1, 3.14, 100));
   instance.step(0.05);
-  check(instance.bodies().find(body)->position == east_before_duplicate,
-        "duplicate input sequence does not move twice");
+  const auto held = instance.bodies().find(body)->position;
+  check(std::abs(held.x - east.x - 312.5 * 0.05) < 1e-6 && held.y == east.y,
+        "duplicate input does not steer or cause a double movement step");
 
   // Joining the same account from a second socket rebinds control; it must not
   // create a second body or a replacement life.
@@ -843,6 +844,58 @@ void deterministic_world() {
   check(first->events().size() == second->events().size(), "same world emits the same events");
 }
 
+void touch_input_gaps_keep_constant_speed() {
+  w::WorldInstance instance(core::WorldInstanceId(64), garden(), 7, content_catalog());
+  const core::ConnectionId connection(1);
+  const core::AccountId account(1);
+  instance.enqueue_fixture("empty");
+  instance.enqueue_join(account, connection);
+  instance.step(0.05);
+  const auto* player = instance.players().find_connection(connection);
+  const auto life = player->life;
+  const auto body = player->body;
+  const auto position = [&] { return instance.bodies().find(body)->position; };
+  constexpr double tick = 0.05;
+  constexpr double half_step = 312.5 * tick * 0.5;
+  std::uint32_t sequence{};
+
+  // Two packets bunch up, followed by two missing ticks, as can happen when
+  // the browser or the connection delivers a continuous drag unevenly.
+  auto last = position();
+  for (int i = 0; i < 12; ++i) {
+    if (i % 4 < 2) instance.enqueue_input(connection, life, input(++sequence, 0, 50));
+    instance.step(tick);
+    const auto now = position();
+    check(std::abs(now.x - last.x - half_step) < 1e-6 && now.y == last.y,
+          "every tick of a held half-strength drag travels the same distance");
+    last = now;
+  }
+  for (int i = 0; i < 4; ++i) {
+    instance.enqueue_input(connection, life, input(sequence, 3.14, 100));
+    instance.step(tick);
+    check(position() == last, "outdated packets do not extend the hold after input stops");
+  }
+
+  instance.enqueue_input(connection, life, input(++sequence, 3.141592653589793, 50));
+  instance.step(tick);
+  check(std::abs(position().x - last.x + half_step) < 1e-6,
+        "a fresh reversal changes direction immediately");
+  last = position();
+  instance.enqueue_input(connection, life, input(++sequence, 0, 0));
+  instance.step(tick);
+  instance.step(tick);
+  check(position() == last, "releasing the joystick immediately cancels held movement");
+
+  instance.enqueue_input(connection, life, input(++sequence, 0, 50));
+  instance.step(tick);
+  last = position();
+  instance.enqueue_leave(connection, sim::LeaveKind::disconnected);
+  instance.step(tick);
+  instance.enqueue_join(account, connection);
+  instance.step(tick);
+  check(position() == last, "disconnect and reconnect cannot replay the old joystick vector");
+}
+
 void attack_defend_and_stop() {
   w::WorldInstance instance(core::WorldInstanceId(4), garden(), 3, content_catalog());
   instance.enqueue_join(core::AccountId(4), core::ConnectionId(30));
@@ -893,6 +946,7 @@ int main() {
     garden_ecology();
     limited_ecology();
     deterministic_world();
+    touch_input_gaps_keep_constant_speed();
     attack_defend_and_stop();
   } catch (const std::exception& error) {
     std::cerr << "world test threw: " << error.what() << '\n';
