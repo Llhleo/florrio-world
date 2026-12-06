@@ -347,6 +347,17 @@ void finish_economy(sqlite3* db, const std::string& token, const std::string& ke
   result.committed = true;
 }
 
+constexpr char migration_13[] =
+    "CREATE TABLE server_settings(id INTEGER PRIMARY KEY CHECK(id=1),"
+    "talent_limit INTEGER NOT NULL CHECK(talent_limit BETWEEN 45 AND 10000));"
+    "INSERT INTO server_settings VALUES(1,399);";
+
+std::uint32_t read_talent_limit(sqlite3* db) {
+  Statement query(db, "SELECT talent_limit FROM server_settings WHERE id=1");
+  if (query.step(db) != SQLITE_ROW) throw std::runtime_error("Missing server settings");
+  return static_cast<std::uint32_t>(sqlite3_column_int(query.value, 0));
+}
+
 void record_migration(sqlite3* db, int version, std::string_view sql) {
   Statement insert(db, "INSERT INTO schema_migrations(version,checksum) VALUES(?1,?2)");
   insert.integer(db, 1, version);
@@ -371,7 +382,7 @@ Guests::Guests(const std::filesystem::path& path) {
       version.step(db_);
       schema = sqlite3_column_int(version.value, 0);
     }
-    if (schema > 12) {
+    if (schema > 13) {
       throw std::runtime_error("Unsupported guest database schema");
     }
     execute(db_, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
@@ -383,7 +394,7 @@ Guests::Guests(const std::filesystem::path& path) {
       version.step(db_);
       schema = sqlite3_column_int(version.value, 0);
     }
-    if (schema > 12) {
+    if (schema > 13) {
       throw std::runtime_error("Unsupported guest database schema");
     }
     if (schema < 1) {
@@ -444,6 +455,11 @@ Guests::Guests(const std::filesystem::path& path) {
       execute(db_, migration_12);
       record_migration(db_, 12, migration_12);
       execute(db_, "PRAGMA user_version=12");
+    }
+    if (schema < 13) {
+      execute(db_, migration_13);
+      record_migration(db_, 13, migration_13);
+      execute(db_, "PRAGMA user_version=13");
     }
     migration.commit();
   } catch (...) {
@@ -710,13 +726,30 @@ core::TalentSet Guests::talents(const std::string& token) const {
   return read_talents(db_, token);
 }
 
+std::uint32_t Guests::talent_limit() const {
+  std::lock_guard lock(mutex_);
+  return read_talent_limit(db_);
+}
+
+bool Guests::set_talent_limit(std::uint32_t limit) {
+  if (limit < 45 || limit > 10000) return false;
+  std::lock_guard lock(mutex_);
+  Transaction transaction(db_);
+  Statement update(db_, "UPDATE server_settings SET talent_limit=?1 WHERE id=1");
+  update.integer(db_, 1, limit);
+  update.step(db_);
+  transaction.commit();
+  return true;
+}
+
 std::optional<std::size_t> Guests::admin_unlock_players(
-    const std::vector<std::string>& players, const std::vector<InventoryEntry>& items) {
+    const std::vector<std::string>& players, const std::vector<InventoryEntry>& items,
+    bool fill_talents) {
   constexpr auto maximum_level_xp = core::level_experience_thresholds.back();
-  constexpr std::uint32_t talent_budget = 399;
   const core::TalentSet all_slots{7, 8, 9, 10, 11};
   std::lock_guard lock(mutex_);
   Transaction transaction(db_);
+  const auto talent_budget = read_talent_limit(db_);
   Statement profile(db_, "SELECT experience FROM profiles WHERE account=?1");
   Statement balance(db_, "INSERT INTO inventory(account,type,rarity,count) VALUES(?1,?2,?3,?4) "
                          "ON CONFLICT(account,type,rarity) DO UPDATE SET count=excluded.count "
@@ -744,6 +777,17 @@ std::optional<std::size_t> Guests::admin_unlock_players(
           continue;
         after.insert(id);
         budget -= talent->cost;
+      }
+    }
+    if (fill_talents) {
+      for (auto previous_size = std::size_t{}; previous_size != after.size();) {
+        previous_size = after.size();
+        for (const auto& talent : core::talent_definitions()) {
+          if (after.contains(talent.id) || talent.cost > budget ||
+              !std::ranges::all_of(talent.deps, [&](auto parent) { return after.contains(parent); })) continue;
+          after.insert(talent.id);
+          budget -= talent.cost;
+        }
       }
     }
     if (after != before) {
@@ -806,8 +850,10 @@ EconomyResult Guests::change_talents(const std::string& token, const std::string
       spent += core::talent_definition(id)->cost;
     }
     const auto level = core::level_from_experience(sqlite3_column_int64(profile.value, 0));
-    const auto earned = level - 1 + level / 5 + 8 * (level / 10);
-    if (spent > earned) {
+    const auto earned = static_cast<std::uint32_t>(level - 1 + level / 5 + 8 * (level / 10));
+    const auto cap = read_talent_limit(db_);
+    const auto available = level >= 200 ? cap : std::min(earned, cap);
+    if (spent > available) {
       return {false, false, false, 0, 0, 0, "insufficient-talent-points"};
     }
   } else {

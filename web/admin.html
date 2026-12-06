@@ -59,7 +59,13 @@
         <button id="select-players" type="button">勾选已加载玩家</button>
         <button id="clear-selection" type="button">清空选择</button>
         <button id="unlock-players" class="primary" type="button" disabled>解锁所选玩家</button>
+        <label><input id="fill-talents" type="checkbox"> 同时按 TP 预算解锁天赋</label>
       </div>
+      <form id="talent-limit-form" class="actions">
+        <label>满级 TP 上限 <input id="talent-limit" type="number" min="45" max="10000" step="1" required></label>
+        <button type="submit">保存 TP 上限</button>
+      </form>
+      <small>服务器全局设置，重启保留。原版游戏界面可能仍显示旧上限；可使用批量解锁应用新增天赋。</small>
       <div id="bulk-players" class="results" aria-label="批量解锁玩家"></div>
       <small>升至 200 级，开放 10 个主槽和 10 个备用槽，补齐全装备至每种至少 20 件。保留 TP 预算内的原有天赋。</small>
     </details>
@@ -258,6 +264,7 @@
   }
   async function connect() {
     catalog = await api('catalog');
+    byId('talent-limit').value = catalog.talentLimit;
     after = '0';
     player = playerId = undefined;
     byId('players').length = 1;
@@ -316,10 +323,17 @@
       status(checked ? `已勾选 ${selection.size} 名玩家` : '已清空选择');
     };
   }
+  byId('talent-limit-form').onsubmit = run(async () => {
+    const limit = Number(value('talent-limit'));
+    const result = await api('set-talent-limit', {limit});
+    catalog.talentLimit = result.talentLimit;
+    byId('talent-limit').value = result.talentLimit;
+    return `已保存满级 TP 上限 ${result.talentLimit}`;
+  });
   byId('unlock-players').onclick = run(async () => {
     const players = [...selection];
     if (!confirm(`为所选 ${players.length} 名玩家解锁？槽位天赋优先，超出 TP 预算的旧天赋会被退还。`)) return cancelled;
-    const result = await api('unlock-players', {players});
+    const result = await api(byId('fill-talents').checked ? 'unlock-all-talents' : 'unlock-players', {players});
     const adjusted = result.adjustedTalents ? `，其中 ${result.adjustedTalents} 人的超支天赋已调整` : '';
     const message = `已解锁 ${result.players} 名玩家，每人补齐 ${result.variants} 种装备组合${adjusted}`;
     return players.includes(playerId) && !byId('item-form').hidden

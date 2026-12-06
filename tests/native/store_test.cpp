@@ -142,8 +142,8 @@ void identities_and_restart(const std::filesystem::path& path) {
             "Acknowledgement is idempotent and cannot change committed inventory");
   }
   Database inspect(path);
-  require(inspect.scalar("PRAGMA user_version") == 12 &&
-              inspect.scalar("SELECT count(*) FROM schema_migrations") == 12 &&
+  require(inspect.scalar("PRAGMA user_version") == 13 &&
+              inspect.scalar("SELECT count(*) FROM schema_migrations") == 13 &&
               inspect.scalar("SELECT count(*) FROM pickup_operations") == 1,
           "Database must record versioned migrations and exactly one immutable operation");
   require(sqlite3_exec(inspect.value, "DELETE FROM pickup_operations", nullptr, nullptr, nullptr) !=
@@ -774,7 +774,8 @@ void visited_maps_migration(const std::filesystem::path& path) {
   }
   {
     Database old(path);
-    old.execute("DROP TABLE player_options; DELETE FROM schema_migrations WHERE version=12;"
+    old.execute("DROP TABLE server_settings; DELETE FROM schema_migrations WHERE version=13;"
+                "DROP TABLE player_options; DELETE FROM schema_migrations WHERE version=12;"
                 "DROP TABLE passkeys; DELETE FROM schema_migrations WHERE version=11;"
                 "DROP TABLE saved_loadout_equipment; DROP TABLE saved_loadouts;"
                 "DROP TABLE player_settings; DROP TABLE visited_maps;"
@@ -786,7 +787,7 @@ void visited_maps_migration(const std::filesystem::path& path) {
               migrated.settings(token).loadouts.empty(),
           "Schema 9 migration restores Garden and the current/checkpoint maps without inventing presets");
   Database inspect(path);
-  require(inspect.scalar("PRAGMA user_version") == 12 &&
+  require(inspect.scalar("PRAGMA user_version") == 13 &&
               inspect.scalar("SELECT count(*) FROM schema_migrations WHERE version=10") == 1,
           "Map and saved-loadout migration commits its schema version and checksum once");
 }
@@ -844,6 +845,13 @@ void talent_transactions(const std::filesystem::path& path) {
   }
   florr::store::Guests reopened(path);
   require(reopened.talents(token).contains(12), "Talents survive process restart");
+  require(reopened.talent_limit() == 399 && !reopened.set_talent_limit(44) &&
+              reopened.set_talent_limit(10000), "TP limit validates and persists");
+  florr::store::Guests settings_check(path);
+  require(settings_check.talent_limit() == 10000, "TP limit survives database reopen");
+  require(reopened.admin_unlock_players({token}, {}, true).has_value() &&
+              reopened.talents(token).size() == florr::core::talent_definitions().size(),
+          "Admin can grant all talents beyond original level cap");
   require(reopened.change_talents(token, "reset", std::nullopt).committed &&
               reopened.talents(token).empty() &&
               reopened.change_talents(token, "reset", std::nullopt).replayed,

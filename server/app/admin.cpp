@@ -121,7 +121,7 @@ AdminReply AdminActions::execute(std::string_view payload) {
     if (action == "catalog") {
       out << "{\"epoch\":";
       quote(out, epoch_);
-      out << ",\"maps\":[";
+      out << ",\"talentLimit\":" << guests_.talent_limit() << ",\"maps\":[";
       bool first = true;
       for (const auto& [id, map] : router_.maps()) {
         (void)map;
@@ -158,7 +158,14 @@ AdminReply AdminActions::execute(std::string_view payload) {
       return {200, out.str()};
     }
     if (request.at("epoch").as_string() != epoch_) return error(409, "reload-admin");
-    if (action == "unlock-players") {
+    if (action == "set-talent-limit") {
+      const auto limit = request.at("limit").as_number();
+      if (!(limit >= 45 && limit <= 10000) || limit != static_cast<std::uint32_t>(limit) ||
+          !guests_.set_talent_limit(static_cast<std::uint32_t>(limit))) return error(400, "invalid-talent-limit");
+      out << "{\"talentLimit\":" << guests_.talent_limit() << '}';
+      return {200, out.str()};
+    }
+    if (action == "unlock-players" || action == "unlock-all-talents") {
       const auto& selected = request.at("players").items();
       if (selected.empty() || selected.size() > 100) return error(400, "invalid-player-selection");
       std::set<std::int64_t> ids;
@@ -178,7 +185,7 @@ AdminReply AdminActions::execute(std::string_view payload) {
             items.push_back({world::client_petal(petal.kind), static_cast<int>(tier.client_id), 20});
         }
       }
-      const auto adjusted = guests_.admin_unlock_players(players, items);
+      const auto adjusted = guests_.admin_unlock_players(players, items, action == "unlock-all-talents");
       if (!adjusted) return error(404, "player-not-found");
       for (const auto& identity : players) sessions_.refresh_admin_equipment(identity, true);
       out << "{\"players\":" << players.size() << ",\"variants\":" << items.size()

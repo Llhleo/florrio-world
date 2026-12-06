@@ -161,7 +161,10 @@ class Guests {
                                std::uint32_t type, int rarity, std::uint32_t count,
                                std::optional<std::uint32_t> slot);
   std::optional<std::size_t> admin_unlock_players(const std::vector<std::string>& players,
-                                                  const std::vector<InventoryEntry>& items);
+                                                  const std::vector<InventoryEntry>& items,
+                                                  bool fill_talents = false);
+  [[nodiscard]] std::uint32_t talent_limit() const;
+  bool set_talent_limit(std::uint32_t limit);
   void record_mob_defeat(const std::string& token, const std::string& key, std::uint32_t type,
                          std::uint8_t rarity, std::uint32_t experience);
   [[nodiscard]] std::vector<MobDefeatCount> mob_defeats(const std::string& token) const;
