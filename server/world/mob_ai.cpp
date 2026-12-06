@@ -1294,7 +1294,8 @@ void WorldInstance::update_mobs(double dt) {
         const auto* candidate = profile(id);
         const auto* target = store_.find(id);
         return candidate && target && target->alive && candidate->health > 0 &&
-            !candidate->invisible && hostile_target(*candidate) &&
+            candidate->mob != Mob::none && !candidate->invisible && !mob_underground(id) &&
+            hostile_target(*candidate) &&
             (target->position - flower->position).length() <= leash + candidate->radius;
       };
       if (brain.returning_home || !valid(brain.target)) brain.target = {};
