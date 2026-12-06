@@ -335,14 +335,16 @@ void mob_radii_follow_rarity() {
       }
       const auto id = instance.spawn_mob_from_catalog(kind, tier.kind, instance.spawn_point());
       const auto mob = instance.view(id);
-      const double expected =
-          definition.simulation_radius *
-          (tier.client_id < measured_dummy_radii.size()
-               ? measured_dummy_radii[tier.client_id] / measured_dummy_radii.front()
-               : 1.0 + 0.15 * tier.client_id);
-      check(mob && (tier.kind > w::Rarity::super || mob->radius > previous_radius) &&
-                std::abs(mob->radius - expected) < 1e-9 && mob->collision_radius == mob->radius,
-            "recorded rarity scales both display and collision radius: " +
+      double multiplier = 1.0 + 0.15 * tier.client_id;
+      if (tier.client_id < measured_dummy_radii.size()) {
+        multiplier = measured_dummy_radii[tier.client_id] / measured_dummy_radii.front();
+      } else if (tier.kind == w::Rarity::eternal) {
+        multiplier = 21.0;
+      }
+      check(mob && (tier.kind == w::Rarity::unique || mob->radius > previous_radius) &&
+                std::abs(mob->radius - definition.simulation_radius * multiplier) < 1e-9 &&
+                mob->collision_radius == mob->radius,
+            "rarity scales both display and collision radius: " +
                 std::string(definition.name) + " / " + std::string(tier.sid));
       if (mob) {
         previous_radius = mob->radius;

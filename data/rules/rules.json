@@ -35,10 +35,10 @@
       "note": "W1 host timer cadence kept as the development default. The original server tick rate is not recovered."
     },
     "publish.intervalMs": {
-      "value": 100,
+      "value": 50,
       "unit": "ms",
       "status": "LOCAL-CHOICE",
-      "note": "W1 projection cadence. It is an engineering value, not a measurement of the original server."
+      "note": "Publish after each live simulation step so movement and loadout changes reach the client without waiting a second tick."
     },
     "ai.intervalMs": {
       "value": 100,

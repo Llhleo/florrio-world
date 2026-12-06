@@ -343,7 +343,11 @@ struct Host {
 };
 Connection::Connection(tcp::socket socket, Host& owner, std::uint64_t connection_id)
     : ws(std::move(socket)), timer(ws.get_executor()), write_deadline(ws.get_executor()),
-      app(owner.sessions), host(owner), id(connection_id) {}
+      app(owner.sessions), host(owner), id(connection_id) {
+  // The client receipts and input updates are small and latency-sensitive.
+  beast::error_code error;
+  ws.next_layer().socket().set_option(tcp::no_delay(true), error);
+}
 void Host::configure_dev_access() {
   dev.diagnostic = [this] { return diagnostic(); };
   dev.each_game_session = [this](const std::function<bool(florr::net::DevSession&)>& action) {

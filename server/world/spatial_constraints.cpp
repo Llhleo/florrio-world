@@ -163,6 +163,7 @@ void WorldInstance::resolve_body_collisions(double dt) {
     core::Vec2 velocity;
     bool dynamic;
     bool underground;
+    bool allied_mob;
   };
   std::vector<ContactBody> bodies;
   std::vector<std::size_t> body_by_slot(
@@ -205,7 +206,7 @@ void WorldInstance::resolve_body_collisions(double dt) {
         : value.kind == EntityKind::petal && !value.web_flight
             ? value.orbit_velocity * 1000 : value.velocity;
     body_by_slot[id.slot] = bodies.size() + 1;
-    bodies.push_back({body, &value, velocity, !fixed, underground});
+    bodies.push_back({body, &value, velocity, !fixed, underground, is_allied_mob_body(value)});
     entity_index_.insert(id.slot, core::aabb_around(body->position, value.radius));
   }
 
@@ -281,6 +282,10 @@ void WorldInstance::resolve_body_collisions(double dt) {
       auto& b = *right.profile;
       if (left.underground != right.underground || (!left.dynamic && !right.dynamic)) continue;
       if (a.owner.valid() && a.owner == b.owner) continue;
+      // The current world is PvE. Players' summons and allied mobs pass
+      // through other friendly bodies, while two flowers still collide.
+      if ((left.allied_mob && (right.allied_mob || b.kind == EntityKind::player)) ||
+          (right.allied_mob && a.kind == EntityKind::player)) continue;
       // Garden-3 pins flower contacts to holeRadius + flowerRadius. Wild
       // mobs, including the hole's centre-spawned ants, share its allegiance
       // and can cross it; a summoned enemy mob still meets the solid rim.
@@ -291,7 +296,7 @@ void WorldInstance::resolve_body_collisions(double dt) {
       if (family_a == family_b) continue;
       // Effects use the same PvE target gates as the damage pass. Friendly
       // petals must not push another flower or interfere with healing flights.
-      const auto hits = [](const EntityProfile& effect, const EntityProfile& target) {
+      const auto hits = [this](const EntityProfile& effect, const EntityProfile& target) {
         if (solid(effect)) return false;
         if (effect.hostile) {
           return is_friendly_target_body(target) && target.kind != EntityKind::projectile;

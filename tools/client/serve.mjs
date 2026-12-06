@@ -195,8 +195,9 @@ export async function startWorldHost({
       fail('403 Forbidden');
       return;
     }
+    socket.setNoDelay(true);
     socket.pause();
-    const upstream = net.connect(backendPort, '127.0.0.1', () => {
+    const upstream = net.connect({ port: backendPort, host: '127.0.0.1', noDelay: true }, () => {
       let handshake = `${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`;
       for (let i = 0; i < request.rawHeaders.length; i += 2)
         handshake += `${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}\r\n`;

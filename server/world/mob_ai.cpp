@@ -1083,7 +1083,7 @@ void WorldInstance::update_mobs(double dt) {
     if (!is_hostile_mob_body(candidate)) return false;
     if (candidate.mob != Mob::none) {
       const auto allegiance = catalog_->mob_behavior(candidate.mob).aggro;
-      if (allegiance == MobAggro::ally || allegiance == MobAggro::npc) return false;
+      if (allegiance == MobAggro::npc) return false;
     }
     return true;
   };

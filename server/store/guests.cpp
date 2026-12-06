@@ -901,20 +901,35 @@ EconomyResult Guests::change_equipment(const std::string& token, const std::stri
   }
   std::map<std::pair<std::uint32_t, int>, std::int64_t> used;
   for (const auto& [slot, item] : after) {
-    if (++used[{item.type, item.rarity}] > owned(db_, token, item.type, item.rarity)) {
+    ++used[{item.type, item.rarity}];
+  }
+  for (const auto& [item, count] : used) {
+    if (count > owned(db_, token, item.first, item.second)) {
       return {false, false, false, 0, 0, 0, "item-not-available"};
     }
   }
-  Statement remove(db_, "DELETE FROM equipment WHERE account=?1");
+
+  // Common hotkey swaps only change two rows. Keep the same transaction
+  // and operation receipt while leaving unrelated equipment rows untouched.
+  Statement remove(db_, "DELETE FROM equipment WHERE account=?1 AND slot=?2");
   remove.text(db_, 1, token);
-  remove.step(db_);
+  for (const auto& item : before) {
+    if (after.contains(item.slot)) continue;
+    remove.integer(db_, 2, item.slot);
+    remove.step(db_);
+    check(sqlite3_reset(remove.value), db_);
+  }
+  Statement write(db_, "INSERT INTO equipment(account,slot,type,rarity) VALUES(?1,?2,?3,?4) "
+                       "ON CONFLICT(account,slot) DO UPDATE SET type=excluded.type,rarity=excluded.rarity");
+  write.text(db_, 1, token);
   for (const auto& [slot, item] : after) {
-    Statement insert(db_, "INSERT INTO equipment(account,slot,type,rarity) VALUES(?1,?2,?3,?4)");
-    insert.text(db_, 1, token);
-    insert.integer(db_, 2, slot);
-    insert.integer(db_, 3, item.type);
-    insert.integer(db_, 4, item.rarity);
-    insert.step(db_);
+    const auto old = std::ranges::find(before, slot, &EquipmentEntry::slot);
+    if (old != before.end() && *old == item) continue;
+    write.integer(db_, 2, slot);
+    write.integer(db_, 3, item.type);
+    write.integer(db_, 4, item.rarity);
+    write.step(db_);
+    check(sqlite3_reset(write.value), db_);
   }
   if (loadout_index) {
     Statement select(db_, "INSERT INTO player_settings(account,selected_loadout) VALUES(?1,?2) "

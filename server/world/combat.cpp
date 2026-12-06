@@ -960,6 +960,17 @@ void WorldInstance::explode_petal(core::EntityId entity, EntityProfile& petal,
   record("petal-explode", entity, petal.owner_life, position, count, "explode");
 }
 
+bool WorldInstance::is_allied_mob_body(const EntityProfile& profile) const {
+  return profile.kind == EntityKind::mob &&
+         (profile.owner.valid() ||
+          (catalog_ && profile.mob != Mob::none &&
+           catalog_->mob_behavior(profile.mob).aggro == MobAggro::ally));
+}
+
+bool WorldInstance::is_hostile_mob_body(const EntityProfile& profile) const {
+  return profile.kind == EntityKind::mob && !is_allied_mob_body(profile);
+}
+
 void WorldInstance::resolve_contacts(double dt) {
   std::vector<std::size_t> candidates;
   std::vector<core::EntityId> spent_projectiles;
@@ -1070,7 +1081,7 @@ void WorldInstance::resolve_contacts(double dt) {
                         second_profile->health > 0 && !second_profile->native_web);
         if (summon && valid_target && second_profile->mob != Mob::none) {
           const auto allegiance = catalog_->mob_behavior(second_profile->mob).aggro;
-          valid_target = allegiance != MobAggro::ally && allegiance != MobAggro::npc;
+          valid_target = allegiance != MobAggro::npc;
         }
       }
       if (!valid_target) {

@@ -233,7 +233,7 @@ int main() {
     // values must stay explicitly absent instead of becoming zero.
     check(identity.intervals.simulation_step == core::milliseconds(50),
           "simulation step from rules");
-    check(identity.intervals.publish == core::milliseconds(100), "publish cadence from rules");
+    check(identity.intervals.publish == core::milliseconds(50), "publish cadence matches the live simulation step");
     check(identity.intervals.save_batch == core::milliseconds(5000), "save cadence from rules");
     check(identity.max_catch_up_steps == 8, "catch-up cap from rules");
     check(identity.rules.parameter("coordinates.tileToSimulationUnits").value.has_value() &&

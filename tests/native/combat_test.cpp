@@ -612,6 +612,12 @@ void summon_body_contacts() {
             "stationary wild mob overlap adds an artificial rebound velocity");
     }
   }
+  for (std::size_t index = 0; index < friends.size(); ++index) {
+    const auto expected = index < 3 ? center : digger_position;
+    check(peaceful->bodies().find(friends[index])->position == expected &&
+              peaceful->profile(friends[index])->knockback == core::Vec2{},
+          "friendly summons, flowers and Digger do not push allied mobs apart");
+  }
   check((peaceful->bodies().find(wild[0])->position -
          peaceful->bodies().find(wild[1])->position).length() >= 60,
         "wild mobs fully separate over successive ticks");

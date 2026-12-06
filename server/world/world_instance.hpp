@@ -240,9 +240,6 @@ struct MobBrain {
 [[nodiscard]] inline bool is_friendly_body(const EntityProfile& profile) {
   return profile.kind == EntityKind::player || profile.owner.valid();
 }
-[[nodiscard]] inline bool is_hostile_mob_body(const EntityProfile& profile) {
-  return profile.kind == EntityKind::mob && !profile.owner.valid();
-}
 [[nodiscard]] inline bool is_friendly_target_body(const EntityProfile& profile) {
   return profile.kind == EntityKind::player ||
          (profile.kind == EntityKind::petal && (profile.orbit || profile.web_flight) &&
@@ -652,6 +649,8 @@ class WorldInstance {
   void provoke_mobs(core::EntityId source, core::AccountId owner, core::LifeId life, core::Vec2 pos,
                     double radius, bool force);
   void update_knockback(double dt);
+  [[nodiscard]] bool is_allied_mob_body(const EntityProfile& profile) const;
+  [[nodiscard]] bool is_hostile_mob_body(const EntityProfile& profile) const;
   void resolve_contacts(double dt);
   void apply_health_changes();
   void settle_deaths();

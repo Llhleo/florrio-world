@@ -17,8 +17,11 @@ inline constexpr std::array<double, 8> recorded_radius_multipliers{1.0, 1.2, 1.5
   if (tier < recorded_radius_multipliers.size()) {
     return common_radius * recorded_radius_multipliers[tier];
   }
-  // Eternal/Unique were not present in this recording. Retain their existing
-  // local values rather than presenting an extrapolation as a measurement.
+  if (rarity == Rarity::eternal) {
+    // Local extrapolation: continue the measured Ultra-to-Super step
+    // (8 to 13, approximately 1.6x) beyond the last captured tier.
+    return common_radius * 21.0;
+  }
   return common_radius * (1.0 + 0.15 * tier);
 }
 
