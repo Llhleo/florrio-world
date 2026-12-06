@@ -127,6 +127,15 @@ try {
   assert.ok((await labels()).includes(' 11.6k'));
   assert.ok((await labels()).includes(' 1.5k'));
 
+  // The active client must update the original menu and its buy gate without a page reload.
+  // This fixture writes the same setting used by the admin API (covered in admin-http.test).
+  sql('UPDATE server_settings SET talent_limit=45 WHERE id=1');
+  await until(labels, values => values.includes('Talents') && values.includes('45'), 'updated TP cap');
+  await hold(188, 675); // Full Reload chain costs 150 TP.
+  await expectTalents([], 'native purchase gate rejects a chain priced above the new cap');
+  sql('UPDATE server_settings SET talent_limit=650 WHERE id=1');
+  await until(labels, values => values.includes('Talents') && values.includes('322'), 'level earned cap restored');
+
   await click(188, 675);
   await page.waitForTimeout(400);
   assert.deepEqual(talents(), [], 'short click must not purchase a talent');
@@ -187,6 +196,16 @@ try {
   await expectTalents([], 'Reset after reload');
   assert.deepEqual(equipment().at(-1), [5, 5, 0], 'reserve item follows reset main slots');
   await until(labels, value => value.includes('[5]') && !value.includes('[0]'), 'five slots after Reset');
+  sql('UPDATE profiles SET experience=43191237795805,version=version+1 WHERE account=?', [token]);
+  await page.reload();
+  await enter();
+  await click(33, 804);
+  await until(labels, values => values.includes('Talents') && values.includes('650'), 'level-200 cap on native menu');
+  await hold(188, 675);
+  await expectTalents(reload, 'purchase under the increased level-200 cap');
+  await until(labels, values => values.includes('500'), 'native counter subtracts committed talent costs');
+  await click(581, 864);
+  await expectTalents([], 'reset with a custom level-200 cap');
   const sessions = await state();
   assert.ok(sessions.every(s => s.unsupportedTypes === 0));
   assert.deepEqual(observed.errors, []);
@@ -195,7 +214,7 @@ try {
     passed: true, reloadPrerequisites: reload, healthPrerequisites: health,
     restoredTalents: [7, 8, 9, 10, 11], finalTalents: talents(),
     reserveRemap: [5, 10, 5], resetExperience: 1000000000000,
-    errors: observed.errors,
+    customCapsVerified: [45, 650], errors: observed.errors,
   }, null, 2) + '\n');
   await Promise.all(['failure.png', 'failure.json', 'probe.png', 'reload-probe.png', 'pan-probe.png']
     .map(file => rm(path.join(output, file), { force: true })));

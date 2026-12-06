@@ -142,8 +142,8 @@ void identities_and_restart(const std::filesystem::path& path) {
             "Acknowledgement is idempotent and cannot change committed inventory");
   }
   Database inspect(path);
-  require(inspect.scalar("PRAGMA user_version") == 13 &&
-              inspect.scalar("SELECT count(*) FROM schema_migrations") == 13 &&
+  require(inspect.scalar("PRAGMA user_version") == 12 &&
+              inspect.scalar("SELECT count(*) FROM schema_migrations") == 12 &&
               inspect.scalar("SELECT count(*) FROM pickup_operations") == 1,
           "Database must record versioned migrations and exactly one immutable operation");
   require(sqlite3_exec(inspect.value, "DELETE FROM pickup_operations", nullptr, nullptr, nullptr) !=
@@ -551,6 +551,60 @@ void migrations(const std::filesystem::path& path) {
           "Rejecting a future schema must leave committed data unchanged");
 }
 
+void additive_settings_migration(const std::filesystem::path& path) {
+  std::string token;
+  {
+    florr::store::Guests original(path);
+    token = original.identify("").token;
+    require(original.pickup(token, "before-settings", 5, 1).committed,
+            "Compatibility fixture must contain committed progress");
+  }
+  {
+    Database legacy(path);
+    legacy.execute("DROP TABLE server_settings;");
+  }
+  {
+    florr::store::Guests upgraded(path);
+    require(upgraded.identify(token).restored && upgraded.talent_limit() == 399 &&
+                upgraded.pickup(token, "before-settings", 5, 1).replayed &&
+                upgraded.set_talent_limit(550) &&
+                upgraded.pickup(token, "after-settings", 5, 2).committed,
+            "Schema 12 gains default settings without rewriting or losing progress");
+  }
+  {
+    Database prerelease(path);
+    prerelease.execute("INSERT INTO schema_migrations(version,checksum) VALUES(13,'unknown');"
+                       "PRAGMA user_version=13;");
+  }
+  bool rejected{};
+  try {
+    florr::store::Guests unknown(path);
+  } catch (const std::runtime_error&) {
+    rejected = true;
+  }
+  {
+    Database inspect(path);
+    require(rejected && inspect.scalar("PRAGMA user_version") == 13 &&
+                inspect.scalar("SELECT count(*) FROM schema_migrations WHERE version=13") == 1 &&
+                inspect.scalar("SELECT count(*) FROM pickup_operations") == 2,
+            "Unrecognized schema 13 must be refused without changing progress or metadata");
+    inspect.execute("UPDATE schema_migrations "
+                    "SET checksum='715b9e44ac5cea1deffcb5769b868dda330380545f952daaa88b9f1d839abd6c' "
+                    "WHERE version=13;");
+  }
+  {
+    florr::store::Guests recovered(path);
+    require(recovered.identify(token).restored && recovered.talent_limit() == 550 &&
+                recovered.pickup(token, "after-settings", 5, 2).replayed,
+            "Known prerelease schema 13 retains its settings and progress");
+  }
+  Database inspect(path);
+  require(inspect.scalar("PRAGMA user_version") == 12 &&
+              inspect.scalar("SELECT count(*) FROM schema_migrations") == 12 &&
+              inspect.scalar("SELECT count(*) FROM pickup_operations") == 2,
+          "Reopening known prerelease data restores the rollback-compatible schema");
+}
+
 void mob_experience(const std::filesystem::path& path) {
   florr::store::Guests guests(path);
   const auto account = guests.identify("").token;
@@ -774,7 +828,7 @@ void visited_maps_migration(const std::filesystem::path& path) {
   }
   {
     Database old(path);
-    old.execute("DROP TABLE server_settings; DELETE FROM schema_migrations WHERE version=13;"
+    old.execute("DROP TABLE server_settings;"
                 "DROP TABLE player_options; DELETE FROM schema_migrations WHERE version=12;"
                 "DROP TABLE passkeys; DELETE FROM schema_migrations WHERE version=11;"
                 "DROP TABLE saved_loadout_equipment; DROP TABLE saved_loadouts;"
@@ -787,7 +841,7 @@ void visited_maps_migration(const std::filesystem::path& path) {
               migrated.settings(token).loadouts.empty(),
           "Schema 9 migration restores Garden and the current/checkpoint maps without inventing presets");
   Database inspect(path);
-  require(inspect.scalar("PRAGMA user_version") == 13 &&
+  require(inspect.scalar("PRAGMA user_version") == 12 &&
               inspect.scalar("SELECT count(*) FROM schema_migrations WHERE version=10") == 1,
           "Map and saved-loadout migration commits its schema version and checksum once");
 }
@@ -867,6 +921,7 @@ int main() {
     failure_boundaries(temporary.path / "failure.sqlite");
     starter_for_existing_accounts(temporary.path / "starter.sqlite");
     migrations(temporary.path / "migration.sqlite");
+    additive_settings_migration(temporary.path / "additive-settings.sqlite");
     world_progress_restart(temporary.path / "world-progress.sqlite");
     visited_maps_migration(temporary.path / "visited-migration.sqlite");
     saved_loadouts(temporary.path / "saved-loadouts.sqlite");

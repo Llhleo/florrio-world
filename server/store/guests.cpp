@@ -347,15 +347,43 @@ void finish_economy(sqlite3* db, const std::string& token, const std::string& ke
   result.committed = true;
 }
 
-constexpr char migration_13[] =
+// Only 88cdf35 and its prerelease ancestors wrote this version. Keep the exact
+// SQL for recognition; never downgrade another migration that also used 13.
+constexpr char prerelease_migration_13[] =
     "CREATE TABLE server_settings(id INTEGER PRIMARY KEY CHECK(id=1),"
     "talent_limit INTEGER NOT NULL CHECK(talent_limit BETWEEN 45 AND 10000));"
     "INSERT INTO server_settings VALUES(1,399);";
 
+constexpr char compatible_server_settings[] =
+    "CREATE TABLE IF NOT EXISTS server_settings(id INTEGER PRIMARY KEY CHECK(id=1),"
+    "talent_limit INTEGER NOT NULL CHECK(talent_limit BETWEEN 45 AND 10000));"
+    "INSERT OR IGNORE INTO server_settings VALUES(1,399);";
+
 std::uint32_t read_talent_limit(sqlite3* db) {
   Statement query(db, "SELECT talent_limit FROM server_settings WHERE id=1");
-  if (query.step(db) != SQLITE_ROW) throw std::runtime_error("Missing server settings");
-  return static_cast<std::uint32_t>(sqlite3_column_int(query.value, 0));
+  if (query.step(db) != SQLITE_ROW || sqlite3_column_type(query.value, 0) != SQLITE_INTEGER) {
+    throw std::runtime_error("Missing or invalid server settings");
+  }
+  const auto limit = sqlite3_column_int64(query.value, 0);
+  if (limit < 45 || limit > 10000) throw std::runtime_error("Invalid talent limit");
+  return static_cast<std::uint32_t>(limit);
+}
+
+void normalize_prerelease_settings_schema(sqlite3* db) {
+  {
+    Statement entry(db, "SELECT version,checksum FROM schema_migrations WHERE version >= 13 ORDER BY version");
+    if (entry.step(db) != SQLITE_ROW || sqlite3_column_int(entry.value, 0) != 13) {
+      throw std::runtime_error("Unrecognized guest schema 13");
+    }
+    const auto* checksum = sqlite3_column_text(entry.value, 1);
+    if (!checksum ||
+        core::sha256_hex(prerelease_migration_13) != reinterpret_cast<const char*>(checksum) ||
+        entry.step(db) != SQLITE_DONE) {
+      throw std::runtime_error("Unrecognized guest schema 13");
+    }
+  }
+  (void)read_talent_limit(db);
+  execute(db, "DELETE FROM schema_migrations WHERE version=13; PRAGMA user_version=12;");
 }
 
 void record_migration(sqlite3* db, int version, std::string_view sql) {
@@ -456,11 +484,12 @@ Guests::Guests(const std::filesystem::path& path) {
       record_migration(db_, 12, migration_12);
       execute(db_, "PRAGMA user_version=12");
     }
-    if (schema < 13) {
-      execute(db_, migration_13);
-      record_migration(db_, 13, migration_13);
-      execute(db_, "PRAGMA user_version=13");
-    }
+    if (schema == 13) normalize_prerelease_settings_schema(db_);
+    // The settings table is independent of all account data. Keep the guest
+    // schema at 12 so the old server can reopen the same store after rollback,
+    // without reverting any progress made while running the new server.
+    execute(db_, compatible_server_settings);
+    (void)read_talent_limit(db_);
     migration.commit();
   } catch (...) {
     sqlite3_close(db_);

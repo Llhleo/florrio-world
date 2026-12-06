@@ -124,11 +124,31 @@ function gateRarePetalParticles(body, flagIndex) {
   return replaceInstruction(body, rarityGate, join(rarityGate, suppress));
 }
 
-export function adaptWorldWasm(original, { guestEntry = false } = {}) {
+function useServerTalentBudget(body, capIndex) {
+  // f895 computes remaining TP. The frozen client calls this function for
+  // the counter, affordability preview, and the actual long-press buy gate.
+  // Immediately before subtracting spent TP (local 3), replace total (local 2)
+  // with the private server's level budget when its config is available.
+  const remaining = join(get(0), int(0), get(2), get(3), [0x6b, 0x22, 1],
+    get(1), get(2), [0x4b, 0x1b, 0x36, 2, 0]);
+  const cap = join([0x23], leb(capIndex));
+  const level = join(int(5160892), word(0));
+  const override = join(cap, [0x04, 0x40],
+    level, [0x22, 1], int(200), [0x4f, 0x04, 0x7f], cap,
+    [0x05],
+      // level - 1 + level / 5 + 8 * (level / 10)
+      get(1), int(1), [0x6b], get(1), int(5), [0x6e, 0x6a],
+      get(1), int(10), [0x6e], int(8), [0x6c, 0x6a, 0x22, 2],
+      cap, get(2), cap, [0x49, 0x1b],
+    [0x0b], set(2), [0x0b]);
+  return replaceInstruction(body, remaining, join(override, remaining));
+}
+
+export function adaptWorldWasm(original, { guestEntry = false, testTalentBudget = false } = {}) {
   if (createHash('sha256').update(original).digest('hex') !== originalHash)
     throw new Error('Unsupported native World build');
   const chunks = [original.subarray(0, 8)];
-  let predicateIndex, particleFlagIndex;
+  let predicateIndex, particleFlagIndex, talentCapIndex;
   for (let offset = 8; offset < original.length;) {
     const section = original[offset];
     const [size, start] = readU32(original, offset + 1);
@@ -142,20 +162,27 @@ export function adaptWorldWasm(original, { guestEntry = false } = {}) {
       const [count, data] = readU32(original, start);
       // The frozen module imports functions and no globals.
       particleFlagIndex = count;
-      chunks.push(join([section], wrapped(join(leb(count + 1), original.subarray(data, end),
-        [0x7f, 1], int(0), [0x0b]))));
+      talentCapIndex = count + 1;
+      const zeroI32 = join([0x7f, 1], int(0), [0x0b]);
+      chunks.push(join([section], wrapped(join(leb(count + 2), original.subarray(data, end),
+        zeroI32, zeroI32))));
     } else if (section === 7) {
       const [count, data] = readU32(original, start);
       if (particleFlagIndex === undefined) throw new Error('Missing native WASM global section');
-      const name = Buffer.from('world_hide_rare_petal_particles');
-      chunks.push(join([section], wrapped(join(leb(count + 1), original.subarray(data, end),
-        wrapped(name), [3], leb(particleFlagIndex)))));
+      const exports = [
+        join(wrapped(Buffer.from('world_hide_rare_petal_particles')), [3], leb(particleFlagIndex)),
+        join(wrapped(Buffer.from('world_talent_cap')), [3], leb(talentCapIndex)),
+      ];
+      if (testTalentBudget) exports.push(join(wrapped(Buffer.from('test_talent_remaining')), [0], leb(895)));
+      chunks.push(join([section], wrapped(join(leb(count + exports.length), original.subarray(data, end),
+        ...exports))));
     } else if (section === 10) {
       const [count, data] = readU32(original, start);
       if (firstDefinedFunction + count !== predicateIndex)
         throw new Error('Native WASM function and code sections disagree');
       const edits = new Map([[bossHud, (body) => gateBossCandidates(body, predicateIndex)]]);
       edits.set(1971, (body) => gateRarePetalParticles(body, particleFlagIndex));
+      edits.set(895, (body) => useServerTalentBudget(body, talentCapIndex));
       if (guestEntry) {
         edits.set(674, adaptGuestTitle);
         // Original Apple and Discord navigation callbacks, including the

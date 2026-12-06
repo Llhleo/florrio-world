@@ -54,6 +54,15 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     assert.ok(metadata.maps.includes('garden'));
     assert.ok(metadata.petals.length > 100);
     const { epoch } = metadata;
+    const configUrl = new URL('/world/client-config', host.url);
+    const publicConfig = await fetch(configUrl);
+    assert.equal(publicConfig.status, 200);
+    assert.equal(publicConfig.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await publicConfig.json(), { talentLimit:399 });
+    assert.equal((await post({ action:'set-talent-limit', epoch, limit:650 })).status, 200);
+    assert.deepEqual(await (await fetch(configUrl)).json(), { talentLimit:650 });
+    assert.equal((await post({ action:'set-talent-limit', epoch, limit:44 })).status, 400);
+    assert.equal((await post({ action:'set-talent-limit', epoch, limit:399 })).status, 200);
     const list = await (await post({ action:'players', after:'0' })).text();
     assert.ok(!list.includes(identity), 'Guest tokens must not appear in the panel player list');
     const player = JSON.parse(list)[0].id;

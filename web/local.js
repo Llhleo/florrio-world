@@ -88,6 +88,34 @@
     const flag = window.Module?.asm?.world_hide_rare_petal_particles;
     if (flag) flag.value = window.localStorage.getItem(particleSetting) === '1' ? 1 : 0;
   }
+  let talentLimit = 0, talentRequest;
+  function applyTalentBudget() {
+    const cap = window.Module?.asm?.world_talent_cap;
+    if (cap) cap.value = talentLimit;
+  }
+  function refreshTalentBudget() {
+    if (!window.fetch) return Promise.resolve();
+    if (!talentRequest) {
+      talentRequest = window.fetch('/world/client-config', { cache: 'no-store', signal: globalThis.AbortSignal?.timeout?.(4000) })
+        .then(response => response.ok ? response.json() : null)
+        .then(config => {
+          const cap = config?.talentLimit;
+          if (!Number.isInteger(cap) || cap < 45 || cap > 10000) return;
+          talentLimit = cap;
+          applyTalentBudget();
+        })
+        .catch(() => {}) // Keep the last confirmed budget during a short outage.
+        .finally(() => { talentRequest = undefined; });
+    }
+    return talentRequest;
+  }
+  if (window.fetch) {
+    void refreshTalentBudget();
+    window.addEventListener('focus', refreshTalentBudget);
+    window.setInterval(() => {
+      if (!window.document?.hidden) void refreshTalentBudget();
+    }, 5000);
+  }
   const particles = local.searchParams.get('rare-particles');
   if (particles === 'off' || particles === 'on') {
     window.localStorage.setItem(particleSetting, particles === 'off' ? '1' : '0');
@@ -96,5 +124,5 @@
     if (event.key === particleSetting) applyGraphics();
   });
   Object.defineProperty(window, '__worldNetworkLog', { value: log });
-  Object.defineProperty(window, '__worldLocal', { value: Object.freeze({ http, socket, allowNavigation, applyGraphics }) });
+  Object.defineProperty(window, '__worldLocal', { value: Object.freeze({ http, socket, allowNavigation, applyGraphics, applyTalentBudget, refreshTalentBudget }) });
 })();

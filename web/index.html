@@ -58,6 +58,7 @@
         locateFile: (name) => '/' + name,
         onRuntimeInitialized: () => {
           window.__worldLocal?.applyGraphics();
+          window.__worldLocal?.applyTalentBudget();
           document.getElementById('loading').style.display='none';
         },
         onAbort: () => {

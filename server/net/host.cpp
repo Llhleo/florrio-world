@@ -510,6 +510,14 @@ void Connection::start() {
         if (request.target() == "/world/health" && request.method() == http::verb::get) {
           status = 200;
           body = florr::app::health_record(self->host.startup);
+        } else if (request.target() == "/world/client-config" && request.method() == http::verb::get) {
+          try {
+            body = "{\"talentLimit\":" + std::to_string(self->host.guests.talent_limit()) + "}";
+            status = 200;
+          } catch (const std::exception&) {
+            status = 503;
+            body = "{\"error\":\"Client configuration unavailable\"}";
+          }
         }
         const std::string_view method(request.method_string().data(),
                                       request.method_string().size());

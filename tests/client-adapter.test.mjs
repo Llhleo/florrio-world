@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import { adaptClient, bridgeIds } from '../tools/client/adapt.mjs';
+import { adaptWorldWasm } from '../tools/client/boss-visibility.mjs';
 import { discoveryResponse, routes } from '../tools/client/discovery.mjs';
 
 const localSource = readFileSync(new URL('../web/local.js', import.meta.url), 'utf8');
-function environment(origin = 'http://localhost:8490/') {
+function environment(origin = 'http://localhost:8490/', overrides = {}) {
   const storage = new Map([['florrio_tutorial', 'in-progress']]);
   const window = {
     location: { href: origin },
@@ -15,10 +16,11 @@ function environment(origin = 'http://localhost:8490/') {
       setItem: (key, value) => storage.set(key, value),
     },
     addEventListener() {},
+    ...overrides,
   };
   const events = [];
   window.__worldObserve = (event) => events.push(event);
-  vm.runInNewContext(localSource, { window, URL, performance });
+  vm.runInNewContext(localSource, { window, URL, performance, AbortSignal });
   return { window, events, storage };
 }
 
@@ -35,6 +37,63 @@ test('the rare-particle preference controls only the exported native effect flag
   storage.set('world_hide_rare_petal_particles', '0');
   window.__worldLocal.applyGraphics();
   assert.equal(flag.value, 0);
+});
+
+test('a running client picks up the latest TP cap and ignores invalid results', async () => {
+  let value = 650;
+  let refresh;
+  let requests = 0;
+  const flag = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+  const { window } = environment('http://localhost:8490/', {
+    fetch: async (url, options) => {
+      assert.equal(url, '/world/client-config');
+      assert.equal(options.cache, 'no-store');
+      ++requests;
+      return { ok: true, json: async () => ({ talentLimit: value }) };
+    },
+    setInterval(callback) { refresh = callback; },
+    Module: { asm: { world_talent_cap: flag } },
+  });
+  await window.__worldLocal.refreshTalentBudget();
+  assert.equal(requests, 1, 'loading and explicit refresh share the same request');
+  assert.equal(flag.value, 650);
+  value = 45;
+  refresh();
+  await window.__worldLocal.refreshTalentBudget();
+  assert.equal(flag.value, 45);
+  value = -1;
+  await window.__worldLocal.refreshTalentBudget();
+  assert.equal(flag.value, 45);
+});
+
+test('the original talent UI and buy gate share the server budget calculation', () => {
+  const original = readFileSync(new URL('../reference/2026-12-04/client.wasm', import.meta.url));
+  const module = new WebAssembly.Module(adaptWorldWasm(original, { testTalentBudget: true }));
+  const imports = {};
+  for (const { module: ns, name } of WebAssembly.Module.imports(module)) {
+    (imports[ns] ??= {})[name] = () => 0;
+  }
+  const runtime = new WebAssembly.Instance(module, imports).exports;
+  const memory = new DataView(runtime.Nf.buffer);
+  const output = memory.byteLength - 16;
+  // f895's load guards and active-account flag, with an otherwise empty profile.
+  for (const flag of [5161056, 5161057, 5161048, 5536020]) memory.setUint8(flag, 1);
+  function remaining(level, cap) {
+    memory.setUint32(5160892, level, true);
+    runtime.world_talent_cap.value = cap;
+    runtime.test_talent_remaining(output);
+    return memory.getUint32(output, true);
+  }
+  assert.equal(remaining(200, 0), 399); // native fallback prior to config load
+  assert.equal(remaining(200, 650), 650);
+  assert.equal(remaining(200, 45), 45);
+  assert.equal(remaining(100, 650), 199);
+  assert.equal(remaining(100, 45), 45);
+  assert.equal(remaining(1, 399), 0);
+  memory.setUint8(5154088, 128); // allocated talent 7
+  memory.setUint32(5529764 + 7 * 56, 5, true);
+  assert.equal(remaining(200, 650), 645);
+  assert.equal(remaining(1, 45), 0); // no underflow when point cap is lowered
 });
 
 test('only the frozen JS can produce an auditable network adaptation', () => {
