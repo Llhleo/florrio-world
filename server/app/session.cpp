@@ -477,10 +477,17 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
                        : entity.kind == Kind::drop  ? 10
                        : entity.kind == Kind::projectile ? 14
                                                          : 0;
-    records.push_back(entity.kind == Kind::player
-                          ? wire::basic_appearance_delta(projected, entity.alive ? flower_layer : 6)
-                          : wire::entity_style_delta(handle, entity.name,
-                                                     static_cast<std::uint8_t>(layer)));
+    if (entity.kind == Kind::player) {
+      records.push_back(wire::basic_appearance_delta(projected, entity.alive ? flower_layer : 6));
+    } else if (entity.kind == Kind::mob && entity.mob == world::Mob::mecha_flower) {
+      // The mob renderer needs a native flower pose, but sending the player
+      // name component alongside it also gives the NPC a player nameplate.
+      // Its display name is already supplied by native mob descriptor 70.
+      records.push_back(wire::entity_layer_delta(handle, static_cast<std::uint8_t>(layer)));
+    } else {
+      records.push_back(wire::entity_style_delta(handle, entity.name,
+                                                 static_cast<std::uint8_t>(layer)));
+    }
     if (entity.native_web || entity.native_projectile_type) {
       const auto source = state.wire_handles.find(entity.projectile_source);
       const auto source_handle = source == state.wire_handles.end() ? 0 : source->second;
@@ -1013,7 +1020,7 @@ Result Session::unsupported(std::uint64_t code, std::string reason) {
           false,
           std::move(reason)};
 }
-void Session::leave_world() {
+void Session::leave_world(bool return_to_garden) {
   if (state_->entity_handle > std::numeric_limits<std::uint32_t>::max() - 32768) {
     throw std::runtime_error("Player wire generation exhausted");
   }
@@ -1043,6 +1050,8 @@ void Session::leave_world() {
   state_->body = {};
   state_->pending_input.reset();
   state_->playing = false;
+  state_->next_spawn = return_to_garden ? world::JoinSpawn::garden_respawn : world::JoinSpawn::respawn;
+  state_->start_map_selected = false;
   state_->last_confirmed_tick = 0;
   state_->receipt_floor = state_->world_tick + 1;
   state_->spawn_pending = false;
@@ -1071,6 +1080,7 @@ std::string Session::select_start_map(std::uint32_t selector) {
     return "map-not-visited";
   }
   if (!sessions_.router_->select_start_map(state_->account, map)) return "map-unavailable";
+  state_->start_map_selected = true;
   sync_world();
   return {};
 }
@@ -1361,6 +1371,12 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
             // Entering the world is the authoritative session transition; it
             // is never inferred from a client-side gate or written into the
             // browser. The next publisher tick commits the spawn records.
+            if (state_->next_spawn == world::JoinSpawn::garden_respawn &&
+                !state_->start_map_selected && sessions_.router_ && state_->world &&
+                state_->world->map().map_id() != "garden") {
+              persist_world_progress();
+              if (sessions_.router_->select_start_map(state_->account, "garden")) sync_world();
+            }
             state_->playing = true;
             queue_chat(*state_, "ID: " + player_label(*state_));
             state_->spawn_pending = true;
@@ -1368,8 +1384,10 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
             if (auto* world = state_->world; world != nullptr) {
               // Effects before the Ready transition are not part of this view.
               state_->event_cursor = world->event_cursor();
-              world->enqueue_join(state_->account, core::ConnectionId(connection_));
+              world->enqueue_join(state_->account, core::ConnectionId(connection_),
+                                  state_->next_spawn);
             }
+            state_->next_spawn = world::JoinSpawn::regular;
           }
           if (request.command == client_command::continue_after_death && state_->playing &&
               state_->life.valid()) {
@@ -1377,12 +1395,12 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
             if (auto* world = state_->world; world != nullptr) {
               const auto* player = world->players().find_life(state_->life);
               if (player != nullptr && player->phase == sim::PlayerPhase::dead) {
-                leave_world();
+                leave_world(false);
               }
             }
           }
           if (request.command == client_command::leave_run && state_->playing) {
-            leave_world();
+            leave_world(true);
           }
           if (request.command == client_command::select_map) {
             const auto error = select_start_map(wire::Reader(request.payload).varuint());

@@ -343,6 +343,10 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
 
 void WorldInstance::provoke_mobs(core::EntityId source, core::AccountId owner, core::LifeId life,
                                  core::Vec2 position, double radius, bool force) {
+  if (const auto* player = players_.find_life(life)) {
+    const auto* value = profile(player->body);
+    if (value && elapsed_ + 1e-9 < value->status.spawn_protected_until) return;
+  }
   for (auto& [entity, brain] : mob_brains_) {
     (void)source;
     const auto* body = store_.find(entity);
@@ -1697,7 +1701,9 @@ void WorldInstance::apply_health_changes() {
             owner_body->life == owner->life && owner_profile &&
             owner_profile->kind == EntityKind::player && owner_profile->owner == change.owner &&
             owner_profile->health > 0;
-        core::EntityId provoker = current_owner ? owner->body : core::EntityId{};
+        const bool owner_targetable = current_owner &&
+            owner_profile->status.spawn_protected_until <= elapsed_ + 1e-9;
+        core::EntityId provoker = owner_targetable ? owner->body : core::EntityId{};
         if (current_owner) {
           const auto* attacker = store_.find(change.attacker);
           const auto* attacker_profile = profile(change.attacker);
@@ -1712,7 +1718,7 @@ void WorldInstance::apply_health_changes() {
           const Mob defender = value->mob == Mob::ant_hole ? Mob::ant_worker
                                : value->mob == Mob::ant_queen ? Mob::ant_soldier
                                                             : Mob::none;
-          if (defender != Mob::none) {
+          if (defender != Mob::none && provoker.valid()) {
             for (auto& [child_id, child_brain] : mob_brains_) {
               const auto* child = profile(child_id);
               if (!child || child->mob != defender || child->health <= 0 ||
@@ -1724,7 +1730,7 @@ void WorldInstance::apply_health_changes() {
             }
           }
         }
-        if (!gated && current_owner && brain.behavior->aggro != MobAggro::object &&
+        if (!gated && provoker.valid() && brain.behavior->aggro != MobAggro::object &&
             brain.behavior->aggro != MobAggro::passive) {
           brain.aggro = true;
           brain.provoked = true;
@@ -2032,7 +2038,8 @@ void WorldInstance::settle_deaths() {
                                      client_rarity(*successor_behavior->aggro_min_rarity));
         // Garden-SuperHornet: Rare successors keep wandering at25; Epic+
         // successors turn toward the cutter and pursue at300.
-        if (living_killer && retaliates) {
+        if (living_killer && retaliates &&
+            killer_profile->status.spawn_protected_until <= elapsed_ + 1e-9) {
           other_brain.target = killer->body;
           other_brain.aggro = true;
           other_brain.provoked = true;

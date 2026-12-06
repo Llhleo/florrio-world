@@ -53,6 +53,8 @@ struct LogicalSession {
   // session state is the server's authority over that transition; it is not
   // inferred from a view flag or written into browser memory.
   bool playing{}, spawn_pending{}, start_page_pending{}, start_page_map_pending{};
+  world::JoinSpawn next_spawn{world::JoinSpawn::regular};
+  bool start_map_selected{};
   core::AccountId account;
   std::uint64_t control_connection{};
   // The socket that last established the ordered world projection stream.
@@ -208,7 +210,7 @@ class Session {
   bool identified_{}, closed_{};
   std::uint64_t received_{}, sent_{};
   Result unsupported(std::uint64_t code, std::string reason);
-  void leave_world();
+  void leave_world(bool return_to_garden);
   void submit_chat(std::span<const std::uint8_t> payload);
   Result tick_world();
   Result resume_world();

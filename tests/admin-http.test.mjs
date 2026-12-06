@@ -15,7 +15,7 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
   process.env.WORLD_ADMIN_TOKEN = secret;
   let host;
   try {
-    host = await startWorldHost({ database });
+    host = await startWorldHost({ database, nativeBinary: process.env.WORLD_TEST_NATIVE_BINARY });
     const selected = /"event":"admin-listening","port":(\d+)/.exec(host.nativeLog)?.[1];
     assert.ok(selected, 'Admin listener must bind before the game reports readiness');
     const admin = `http://127.0.0.1:${selected}`;
@@ -138,6 +138,47 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     assert.equal((await apply('remove-mob', { ...chosen, epoch:'old-instance' })).status, 409);
     assert.equal((await apply('remove-mob', chosen)).status, 200);
     assert.equal((await apply('remove-mob', chosen)).status, 404);
+
+    const spawnRock = async (map) => {
+      const response = await apply('spawn-mob', {map, type:rock.id, rarity:rock.rarities[0]});
+      assert.equal(response.status, 201);
+      return response.json();
+    };
+    const secondMob = await spawnRock('garden');
+    const spared = await spawnRock('garden');
+    const elsewhere = await spawnRock('desert');
+    const handle = ({slot,generation}) => ({slot,generation});
+    const handles = [handle(elite), handle(secondMob)];
+    const removeBatch = (mobs, fields = {}) => apply('remove-mobs',
+      {map:'garden', world:elite.world, mobs, ...fields});
+    assert.match(elite.world, /^[1-9][0-9]*$/);
+    assert.equal(secondMob.world, elite.world);
+    assert.notEqual(elsewhere.world, elite.world);
+    assert.equal((await removeBatch([])).status, 400);
+    assert.equal((await removeBatch(Array.from({length:101}, (_, i) => ({slot:i+1, generation:1})))).status, 400);
+    assert.equal((await removeBatch([handles[0], handles[0]])).status, 400);
+    assert.equal((await removeBatch([{slot:0, generation:1}])).status, 400);
+    assert.equal((await removeBatch([{slot:2.5, generation:1}])).status, 400);
+    assert.equal((await removeBatch(handles, {epoch:'old-instance'})).status, 409);
+    const wrongMap = await removeBatch(handles, {map:'desert'});
+    assert.equal(wrongMap.status, 409);
+    assert.deepEqual(await wrongMap.json(), {error:'stale-mob-world'});
+    const stale = await removeBatch([handles[0], {...handles[1], generation:handles[1].generation+1}]);
+    assert.equal(stale.status, 409);
+    assert.deepEqual(await stale.json(), {error:'stale-mob-selection'});
+    const listMobs = async (map) => (await (await apply('list-mobs', {map})).json())
+      .map(({slot,generation}) => `${slot}:${generation}`);
+    const key = ({slot,generation}) => `${slot}:${generation}`;
+    let garden = await listMobs('garden');
+    assert.ok(handles.every((entity) => garden.includes(key(entity))), 'stale batch makes no changes');
+    const deleted = await removeBatch(handles);
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(await deleted.json(), { removed:2 });
+    garden = await listMobs('garden');
+    assert.ok(handles.every((entity) => !garden.includes(key(entity))));
+    assert.ok(garden.includes(key(spared)), 'unselected same-map mob is unchanged');
+    assert.ok((await listMobs('desert')).includes(key(elsewhere)), 'other maps are unchanged');
+    assert.equal((await removeBatch(handles)).status, 409, 'repeat cannot delete a reused handle generation');
   } finally {
     delete process.env.WORLD_ADMIN_PORT;
     delete process.env.WORLD_ADMIN_TOKEN;

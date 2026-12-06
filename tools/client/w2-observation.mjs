@@ -40,6 +40,8 @@ export async function readCombatScene(page) {
         const transformFollow = linked ? u32(entity + layout.entity.transformFollow) : 0;
         result.push({
           handle, entity, player, transform,
+          hasNameComponent: Boolean(Module.HEAPU8[entity + layout.entity.nameFlags] &
+            layout.entity.nameMask),
           radius: radius ? Module.HEAPF32[(radius + layout.radius.value) >>> 2] : null,
           effectFlags: effects ? Module.HEAPU16[(effects + layout.effects.flags) >>> 1] : 0,
           gaze: player ? Module.HEAPU8[player + layout.player.gaze] : null,

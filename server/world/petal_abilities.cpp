@@ -526,6 +526,23 @@ void WorldInstance::update_petals(double dt) {
       slot.attack_timer = elapsed_ + slot.reload_seconds * life_stats.reload_multiplier;
     };
 
+    // Once a support petal leaves its orbit, close the gap in the target's
+    // moving frame. A world-space 300 units/s chase cannot catch a retreating
+    // flower at even the base full-input speed (312.5 units/s).
+    const auto approach_flower = [&](const sim::Body& target,
+                                     const EntityProfile& target_profile) {
+      body->position += target.position - target_profile.previous_position;
+      const auto offset = target.position - body->position;
+      const double gap = offset.length();
+      const double contact = target_profile.radius + value->radius + 2;
+      if (gap <= contact) return true;
+      const auto heading = offset * (1 / gap);
+      const double step = dt * behavior_value.param("approachSpeed", 300);
+      body->position += heading * std::min(step, gap - contact);
+      body->facing = heading;
+      return gap - contact <= step;
+    };
+
     switch (behavior_value.ability) {
       case PetalAbility::heal_burst: {
         if (slot.kind == Petal::fang) {
@@ -579,15 +596,7 @@ void WorldInstance::update_petals(double dt) {
         if (!target_body || !target_profile_value) {
           break;
         }
-        const auto to_target = target_body->position - body->position;
-        if (to_target.length() > target_profile_value->radius + value->radius + 2) {
-          const auto heading = core::normalized_or(to_target, {1, 0}, 1e-9);
-          const double speed = behavior_value.param("approachSpeed", 300);
-          const auto step = heading * std::min(speed * dt, to_target.length());
-          body->position += step;
-          body->facing = heading;
-          break;
-        }
+        if (!approach_flower(*target_body, *target_profile_value)) break;
         auto* target_profile = profile(heal_target);
         if (!target_profile || target_profile->health >= target_profile->max_health) {
           break;
@@ -1059,13 +1068,7 @@ void WorldInstance::update_petals(double dt) {
           if (!recipient_body || !recipient_profile) {
             break;
           }
-          const auto offset = recipient_body->position - body->position;
-          if (offset.length() > recipient_profile->radius + value->radius + 2) {
-            const auto heading = core::normalized_or(offset, {1, 0}, 1e-9);
-            body->position += heading * std::min(offset.length(),
-                dt * behavior_value.param("approachSpeed", 300.0));
-            break;
-          }
+          if (!approach_flower(*recipient_body, *recipient_profile)) break;
           const double shield = attribute("shield", 0);
           recipient_profile->status.shield += shield;
           recipient_profile->status.shield_max = std::max(

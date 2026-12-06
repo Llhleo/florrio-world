@@ -522,6 +522,38 @@ void powder_cap_and_compass_tracking() {
         "Super Compass projects a native heading toward the nearest Super mob");
 }
 
+void support_petals_catch_a_retreating_flower() {
+  for (const auto kind : {w::Petal::shell, w::Petal::rose, w::Petal::dahlia}) {
+    auto world = make_world();
+    const auto flower = player(*world).body;
+    auto* recipient = world->profile(flower);
+    recipient->health = 10;
+    const auto petal = spawn(*world, kind);
+    steps(*world, 28);  // Just before the exported 1.5 s activation.
+    const auto previous_phase = world->petal_states().back().phase;
+    const auto move = [&](std::uint32_t sequence) {
+      world->enqueue_input(core::ConnectionId(1), player(*world).life,
+                           {sequence, sim::input_baseline_bit, 0, 100, 0, 1});
+      world->step(.05);
+    };
+    move(1);
+    check(world->petal_states().back().phase > previous_phase,
+          "full-speed movement does not pause the support petal's orbit during windup");
+    // Set the trailing alignment deterministically; a head-on chase does
+    // not reproduce this intermittent defect.
+    world->bodies().find(petal)->position =
+        world->bodies().find(flower)->position - core::Vec2{150, 0};
+    const double start_x = world->bodies().find(flower)->position.x;
+    for (std::uint32_t tick = 2; tick <= 16 && world->bodies().find(petal); ++tick) move(tick);
+    check(world->bodies().find(flower)->position.x - start_x >= 100,
+          "the retreating flower remains in full-speed input during the chase");
+    check(!world->bodies().find(petal) &&
+              (kind == w::Petal::shell ? recipient->status.shield > 0 : recipient->health > 10),
+          std::string(w::petal_sid(kind)) +
+              " must catch a flower moving faster than the old fixed approach speed");
+  }
+}
+
 void shell_shield_and_shovel_burrow() {
   auto world = make_world();
   const auto shell = spawn(*world, w::Petal::shell);
@@ -933,6 +965,7 @@ int main() {
   healing_activation_and_attack_radius();
   root_accumulation_and_cog_steps();
   powder_cap_and_compass_tracking();
+  support_petals_catch_a_retreating_flower();
   shell_shield_and_shovel_burrow();
   uranium_rate_and_activation();
   uranium_ground_lifecycle();

@@ -1030,7 +1030,9 @@ void WorldInstance::update_mob_attack(core::EntityId entity, EntityProfile& mob,
               continue;
             }
             const auto* player_body = store_.find(player.body);
-            if (!player_body) {
+            const auto* player_profile = profile(player.body);
+            if (!player_body || !player_profile ||
+                elapsed_ + 1e-9 < player_profile->status.spawn_protected_until) {
               continue;
             }
             const double distance_to_player = (player_body->position - origin).length();
@@ -1059,7 +1061,9 @@ void WorldInstance::update_mob_attack(core::EntityId entity, EntityProfile& mob,
           if (!player_body) {
             continue;
           }
-          if ((player_body->position - origin).length() > radius) {
+          const auto* player_profile = profile(player.body);
+          if (!player_profile || elapsed_ + 1e-9 < player_profile->status.spawn_protected_until ||
+              (player_body->position - origin).length() > radius) {
             continue;
           }
           for (auto& slot : petal_slots_) {
@@ -1434,7 +1438,8 @@ void WorldInstance::update_mobs(double dt) {
       if (candidate.invisible) return false;
       if (candidate.kind != EntityKind::player) return true;
       const auto* candidate_body = store_.find(candidate_id);
-      return candidate_body && candidate.status.burrow_until <= elapsed_ &&
+      return candidate_body && candidate.status.spawn_protected_until <= elapsed_ + 1e-9 &&
+             candidate.status.burrow_until <= elapsed_ &&
              !map_->petals_disabled(candidate_body->position);
     };
 

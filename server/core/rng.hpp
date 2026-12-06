@@ -17,9 +17,10 @@ enum class RngStream : std::uint8_t {
   combat = 1,
   effects = 2,
   economy = 3,
+  spawn = 4,
 };
 
-inline constexpr std::size_t rng_stream_count = 4;
+inline constexpr std::size_t rng_stream_count = 5;
 
 [[nodiscard]] std::string_view rng_stream_name(RngStream stream);
 

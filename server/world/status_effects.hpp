@@ -120,6 +120,7 @@ struct StatusEffects {
 
   double undead_until{};
   double invulnerable_until{};
+  double spawn_protected_until{};  // Suppresses mob targeting only for a fresh respawn.
   double second_chance_until{};
   double shock_until{};
   double burrow_until{};

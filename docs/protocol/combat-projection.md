@@ -22,7 +22,7 @@ A sparse record is `u32(handle), u8(68), varuint(1), fields..., varuint(1)`. Tag
 | name / name_metadata | 80 / 81 | C strings |
 | loot_descriptor / loot_flags / loot_count | 100 / 101 / 102 | variant descriptor / u8 / varuint; count is not a collector handle |
 
-Use `entity_style_delta`, `basic_appearance_delta`, `player_face_delta`, `mob_appearance_delta`, `petal_appearance_delta` and the health/slot helpers. Flower-shaped mobs require the original flower component as well as their mob descriptor. Passive wearables are drawn by the native flower appearance flags and do not create extra orbit sprites. Dead flowers use layer6, drops10, mobs12, petals15 and living flowers16.
+Use `entity_style_delta`, `basic_appearance_delta`, `player_face_delta`, `mob_appearance_delta`, `petal_appearance_delta` and the health/slot helpers. Flower-shaped mobs require the original flower component as well as their mob descriptor. For Factory's Mecha Flower (mob 70), keep the pose, native mob layer and descriptor but omit the player name fields 80/81. In the frozen reader, those fields call f1216, which installs the separate name component (entity byte 59 bit 5). The live render probe checks that the pose remains available without that name component; the simulation still treats it as a mob. Passive wearables are drawn by the native flower appearance flags and do not create extra orbit sprites. Dead flowers use layer6, drops10, mobs12, petals15 and living flowers16.
 
 ## Inventory and visible events
 

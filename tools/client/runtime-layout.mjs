@@ -41,6 +41,7 @@ export const runtimeLayout = Object.freeze({
     handle: 28, player: 76, radius: 64, transform: 84, petal: 68, health: 72,
     style: 80, projectile: 88, effects: 92, mob: 96, drop: 108,
     linkedFlags: 58, linkedMask: 4, petalOwner: 136, transformFollow: 148,
+    nameFlags: 59, nameMask: 32, // Original f1216 lazily allocates the name component.
   }),
   transform: Object.freeze({
     parent: 16, x: 12, y: 28, angle: 32,

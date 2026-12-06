@@ -518,6 +518,11 @@ export function w2Cases({ browser, output, temporary, devBinary, startHost, setH
             const entity = scene.entities.find(entity => entity.mob?.type === type);
             assert.ok(entity.player, `Mob ${type} requires native flower state`);
             assert.equal(entity.healthFlags, 2, `Mob ${type} retains mob health rendering`);
+            if (type === 70) {
+              assert.equal(entity.hasNameComponent, false,
+                'Mecha Flower must not allocate the original player nameplate component');
+              assert.equal(entity.style?.type, 12, 'Mecha Flower retains its mob rendering layer');
+            }
           }
           previousHandles = scene.entities.filter(entity => entity.mob).map(entity => entity.handle);
           await observed.page.waitForTimeout(1200);

@@ -310,6 +310,14 @@ int main() {
       wire::Reader profile_update(profile_bytes);
       check(profile_update.varuint() > 0 && profile_update.varuint() == server_command::profile,
             "Native home did not receive the reached maps before showing the selector");
+      visitor.send(request(3, client_command::ready, {1}));
+      router.step(0.05);
+      visitor.tick();
+      const auto* returned = garden.players().find_account(visitor.session.account());
+      check(visitor.state().at("mapId").as_string() == "garden" && returned &&
+                returned->phase == florr::sim::PlayerPhase::alive &&
+                garden.profile(returned->body)->status.spawn_protected_until > garden.elapsed(),
+            "Leaving another map and pressing Ready defaults to a protected Garden respawn");
     }
     {
       florr::store::Guests guests(database);

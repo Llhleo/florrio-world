@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -51,8 +52,9 @@ std::int64_t player_number(const core::JsonValue& value) {
 }
 
 std::uint32_t unsigned_field(const core::JsonValue& value) {
-  const auto number = value.as_integer();
-  if (number < 0 || number > std::numeric_limits<std::uint32_t>::max()) {
+  const auto number = value.as_number();
+  if (!(number >= 0 && number <= std::numeric_limits<std::uint32_t>::max()) ||
+      std::trunc(number) != number) {
     throw core::JsonError("Unsigned field out of range");
   }
   return static_cast<std::uint32_t>(number);
@@ -92,7 +94,8 @@ void definitions_json(std::ostream& out, const Definitions& definitions, Include
 }
 
 void mob_json(std::ostream& out, const world::WorldEntityView& entity) {
-  out << "{\"slot\":" << entity.id.slot << ",\"generation\":" << entity.id.generation
+  out << "{\"world\":\"" << entity.id.world.value() << "\",\"slot\":" << entity.id.slot
+      << ",\"generation\":" << entity.id.generation
       << ",\"type\":" << world::client_mob(entity.mob)
       << ",\"rarity\":" << world::client_rarity(entity.rarity) << ",\"name\":";
   quote(out, entity.name);
@@ -236,7 +239,8 @@ AdminReply AdminActions::execute(std::string_view payload) {
       sessions_.refresh_admin_equipment(*identity);
       return {200, "{\"ok\":true}"};
     }
-    if (action != "list-mobs" && action != "spawn-mob" && action != "remove-mob") {
+    if (action != "list-mobs" && action != "spawn-mob" && action != "remove-mob" &&
+        action != "remove-mobs") {
       return error(400, "unknown-action");
     }
     const auto& map = request.at("map").as_string();
@@ -269,6 +273,39 @@ AdminReply AdminActions::execute(std::string_view payload) {
                                   unsigned_field(request.at("generation"))};
       if (!instance->admin_remove_mob(entity)) return error(404, "mob-not-found");
       return {200, "{\"ok\":true}"};
+    }
+    if (action == "remove-mobs") {
+      constexpr std::size_t maximum_selection = 100;
+      const auto& selection = request.at("mobs").items();
+      if (selection.empty() || selection.size() > maximum_selection) {
+        return error(400, "invalid-mob-selection");
+      }
+      if (request.at("world").as_string() != std::to_string(instance->id().value())) {
+        return error(409, "stale-mob-world");
+      }
+      std::set<core::EntityId> selected;
+      for (const auto& entry : selection) {
+        const core::EntityId entity{instance->id(), unsigned_field(entry.at("slot")),
+                                    unsigned_field(entry.at("generation"))};
+        if (!entity.valid() || !selected.insert(entity).second) {
+          return error(400, "invalid-mob-selection");
+        }
+      }
+      // Validate the entire selection before touching the world. Admin
+      // actions and simulation steps run on the same host event loop.
+      for (const auto entity : selected) {
+        const auto mob = instance->view(entity);
+        if (!mob || !mob->alive || mob->kind != world::EntityKind::mob ||
+            (mob->segmented && mob->segment_leader.valid())) {
+          return error(409, "stale-mob-selection");
+        }
+      }
+      std::size_t removed{};
+      for (const auto entity : selected) {
+        if (instance->admin_remove_mob(entity)) ++removed;
+      }
+      out << "{\"removed\":" << removed << '}';
+      return {200, out.str()};
     }
     const auto kind = world::mob_from_client(unsigned_field(request.at("type")));
     const auto rarity = world::rarity_from_client(unsigned_field(request.at("rarity")));

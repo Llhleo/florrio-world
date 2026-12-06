@@ -75,7 +75,8 @@ struct CombatRules {
   double missile_activation{0.5};
   double rose_activation{1.5};
   double rose_heal{7.5};
-  double respawn_protection{2};
+  double respawn_protection{5};
+  double transfer_protection{2};
 };
 
 struct EntityProfile {
@@ -358,9 +359,11 @@ struct DamageEvent {
   bool armor_debuff_stacks{};
 };
 
+enum class JoinSpawn { regular, respawn, garden_respawn };
 struct JoinQueueEntry {
   core::AccountId account;
   core::ConnectionId connection;
+  JoinSpawn spawn{JoinSpawn::regular};
 };
 struct LeaveQueueEntry {
   core::ConnectionId connection;
@@ -490,7 +493,8 @@ class WorldInstance {
   // deterministic constructor namespace so their replay digests are stable.
   void set_drop_epoch(std::string epoch);
 
-  void enqueue_join(core::AccountId account, core::ConnectionId connection);
+  void enqueue_join(core::AccountId account, core::ConnectionId connection,
+                    JoinSpawn spawn = JoinSpawn::regular);
   // Display-only permanent nickname for one account. Applied at a tick
   // boundary, before joins, so a new player profile uses it immediately.
   void enqueue_name(core::AccountId account, std::string name);
@@ -685,6 +689,7 @@ class WorldInstance {
   void apply_fixture(std::string_view name);
   void rebuild_index(bool include_dead) const;
   std::optional<core::Vec2> available_spawn(core::AccountId account = {}) const;
+  std::optional<core::Vec2> garden_respawn();
   std::optional<core::Vec2> safe_near(core::Vec2 center, double radius,
                                       const MapShape* region = nullptr,
                                       core::EntityId ignore = {}) const;

@@ -194,10 +194,10 @@
       "note": "W2 provisional combat rule, consumed by Host/WorldInstance::set_combat_rules. Official value/order is unknown; see docs/combat.md."
     },
     "combat.respawn_protection": {
-      "value": 2,
+      "value": 5,
       "unit": "s",
       "status": "LOCAL-CHOICE",
-      "note": "W2 provisional combat rule, consumed by Host/WorldInstance::set_combat_rules. Official value/order is unknown; see docs/combat.md."
+      "note": "Local private-server rule: blocks damage and mob targeting after respawn. Transport reconnects do not renew it; portal transfers keep separate arrival protection."
     }
   },
   "unknowns": [

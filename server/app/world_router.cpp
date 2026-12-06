@@ -334,7 +334,7 @@ bool WorldRouter::position_at_warp(core::AccountId account, std::uint32_t object
       profile->previous_position = warp.position;
       profile->status.invulnerable_until =
           std::max(profile->status.invulnerable_until,
-                   source->elapsed() + source->combat_rules().respawn_protection);
+                   source->elapsed() + source->combat_rules().transfer_protection);
     }
     warp_lives_[account] = player->life;
     warp_armed_[account] = true;

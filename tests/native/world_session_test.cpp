@@ -90,6 +90,7 @@ struct Client {
     std::uint8_t petal_slot{}, petal_health{}, petal_flags{};
     std::uint16_t actions{}, angle{}, recharge_progress{}, effect_flags{};
     bool full{}, arriving{}, player{}, petal{}, drop{}, native_web{};
+    bool flower_pose{}, name_field{}, name_metadata_field{};
     wire::Equipment equipment{};
     wire::TalentBits talents{};
   };
@@ -155,6 +156,7 @@ struct Client {
       field += encoded ^ tags::xor_mask;
       switch (field) {
         case entity_field::flower_flags:
+          entity.flower_pose = true;
           entity.actions = static_cast<std::uint16_t>(reader.varuint());
           break;
         case entity_field::gaze:
@@ -265,7 +267,11 @@ struct Client {
           entity.render_layer = reader.u8();
           break;
         case entity_field::name:
+          entity.name_field = true;
+          (void)reader.cstring();
+          break;
         case entity_field::name_metadata:
+          entity.name_metadata_field = true;
           (void)reader.cstring();
           break;
         case entity_field::mob_descriptor:
@@ -1165,6 +1171,37 @@ void ant_hole_overlap_layers(const std::filesystem::path& path) {
   check_layers(observer);
 }
 
+void mecha_flower_projection_has_no_player_nameplate(const std::filesystem::path& path) {
+  florr::store::Guests guests(path);
+  w::WorldInstance world(core::WorldInstanceId(43), garden(), 37, content_catalog());
+  world.enqueue_fixture("empty");
+  world.step(.05);
+  app::Sessions sessions(guests, &world);
+  Client actor(sessions);
+  actor.identify();
+  actor.receipt(actor.tick);
+  actor.send(requests({{1, client_command::ready, {1}}}));
+  advance(world, actor);
+  const auto body = sole_player(world).body;
+  const auto center = world.bodies().find(body)->position;
+  world.spawn_mob_from_catalog(w::Mob::mecha_flower, w::Rarity::common, center + core::Vec2{300, 0});
+  advance(world, actor);
+
+  const auto npc = std::ranges::find_if(actor.entities, [](const auto& entry) {
+    return entry.second.mob_type == w::client_mob(w::Mob::mecha_flower);
+  });
+  require(npc != actor.entities.end(), "Visible Mecha Flower did not reach the original client");
+  const auto& mob = npc->second;
+  require(mob.flower_pose && !mob.player && !mob.name_field && !mob.name_metadata_field &&
+              mob.render_layer == 12 && mob.health_flags == 2,
+          "Mecha Flower requires its native mob renderer without a player nameplate");
+  const auto handle = static_cast<std::uint32_t>(actor.diagnostic().at("entityHandle").as_integer());
+  const auto& owner = actor.entities.at(handle);
+  require(owner.flower_pose && owner.player && owner.name_field && owner.name_metadata_field &&
+              owner.render_layer == 16,
+          "Real players must retain their native nameplate and equipment");
+}
+
 void dandelion_attachment_projection(const std::filesystem::path& path) {
   florr::store::Guests guests(path);
   w::WorldInstance world(core::WorldInstanceId(26), garden(), 37, content_catalog());
@@ -2045,6 +2082,7 @@ int main() {
     recorded_native_projection(temporary.path / "recorded-native.sqlite");
     web_flight_projection(temporary.path / "web-flight.sqlite");
     ant_hole_overlap_layers(temporary.path / "ant-hole-layers.sqlite");
+    mecha_flower_projection_has_no_player_nameplate(temporary.path / "mecha-flower.sqlite");
     dandelion_attachment_projection(temporary.path / "dandelion-attachment.sqlite");
     shovel_effect_projection(temporary.path / "shovel.sqlite");
     restart_profile(database, identity);

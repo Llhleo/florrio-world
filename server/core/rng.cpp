@@ -28,6 +28,8 @@ std::string_view rng_stream_name(RngStream stream) {
       return "effects";
     case RngStream::economy:
       return "economy";
+    case RngStream::spawn:
+      return "spawn";
   }
   return "unknown";
 }

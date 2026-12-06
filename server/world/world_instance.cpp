@@ -162,7 +162,7 @@ void WorldInstance::set_combat_rules(const CombatRules& rules) {
                         rules.defend_radius,       rules.pickup_radius,      rules.mob_speed,
                         rules.mob_aggro_radius,    rules.projectile_speed,   rules.projectile_lifetime,
                         rules.missile_activation,  rules.rose_activation,    rules.rose_heal,
-                        rules.respawn_protection};
+                        rules.respawn_protection, rules.transfer_protection};
   for (const auto value : values) {
     if (!std::isfinite(value) || !(value > 0) || value > 10000) {
       throw std::invalid_argument("Invalid local combat rule");
@@ -176,11 +176,12 @@ void WorldInstance::set_drop_epoch(std::string epoch) {
   }
   drop_epoch_ = std::move(epoch);
 }
-void WorldInstance::enqueue_join(core::AccountId account, core::ConnectionId connection) {
+void WorldInstance::enqueue_join(core::AccountId account, core::ConnectionId connection,
+                                 JoinSpawn spawn) {
   if (!account.valid() || !connection.valid() || join_queue_.size() >= 1024) {
     throw std::invalid_argument("Invalid or saturated world join");
   }
-  join_queue_.push_back({account, connection});
+  join_queue_.push_back({account, connection, spawn});
 }
 void WorldInstance::enqueue_leave(core::ConnectionId connection, sim::LeaveKind kind) {
   if (connection.valid() && leave_queue_.size() < 1024) {
@@ -455,7 +456,7 @@ bool WorldInstance::accept_transfer(const TransferPlayer& incoming, core::Vec2 p
   value.damage = level_base_stats(incoming.level).body_damage * talent_stats(incoming.account).body_damage;
   value.owner = incoming.account;
   value.owner_life = result.life;
-  value.status.invulnerable_until = elapsed_ + combat_rules_.respawn_protection;
+  value.status.invulnerable_until = elapsed_ + combat_rules_.transfer_protection;
   profiles_[result.body] = std::move(value);
   equip_initial_petals(result.life);
   input_queue_.erase(incoming.connection);
@@ -502,11 +503,53 @@ std::optional<core::Vec2> WorldInstance::available_spawn(core::AccountId account
   }
   return std::nullopt;
 }
+std::optional<core::Vec2> WorldInstance::garden_respawn() {
+  if (map_->respawn_areas().empty()) return available_spawn();
+  const auto available = [&](core::Vec2 point) { return position_available(point, player_radius); };
+  for (const auto& area : map_->respawn_areas()) {
+    const core::Aabb interior{area.bounds.min_x + player_radius, area.bounds.min_y + player_radius,
+                              area.bounds.max_x - player_radius, area.bounds.max_y - player_radius};
+    if (!interior.valid()) continue;
+    const auto sample = [&](double x, double y) {
+      return core::Vec2{std::lerp(interior.min_x, interior.max_x, x),
+                        std::lerp(interior.min_y, interior.max_y, y)};
+    };
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+      const double x = rng_.unit(core::RngStream::spawn);
+      const double y = rng_.unit(core::RngStream::spawn);
+      const auto point = sample(x, y);
+      if (available(point)) return point;
+    }
+    for (unsigned i = 0; i < 81; ++i) {
+      const auto point = sample((i % 9) / 8.0, (i / 9) / 8.0);
+      if (available(point)) return point;
+    }
+  }
+  return std::nullopt;
+}
 void WorldInstance::apply_join(const JoinQueueEntry& entry) {
+  if (entry.spawn != JoinSpawn::regular) {
+    // A fast Ready may arrive before the tick has committed the voluntary
+    // leave. Apply that leave before re-entering, without changing the order
+    // of disconnects relative to ordinary reconnects.
+    const auto* player = players_.find_account(entry.account);
+    if (player && player->controller.valid()) {
+      const auto leave = std::find_if(leave_queue_.begin(), leave_queue_.end(), [&](const auto& l) {
+        return l.connection == player->controller && l.kind == sim::LeaveKind::voluntary;
+      });
+      if (leave != leave_queue_.end()) {
+        const auto queued_leave = *leave;
+        leave_queue_.erase(leave);
+        apply_leave(queued_leave);
+      }
+    }
+  }
   const auto* previous = players_.find_account(entry.account);
   const auto previous_life = previous ? previous->life : core::LifeId{};
   const bool new_life = !previous || previous->phase == sim::PlayerPhase::departed;
-  const auto spawn = new_life ? available_spawn(entry.account) : std::optional{map_->spawn_point()};
+  const auto spawn = !new_life ? std::optional{map_->spawn_point()}
+      : entry.spawn == JoinSpawn::garden_respawn && map_->map_id() == "garden"
+          ? garden_respawn() : available_spawn(entry.account);
   if (!spawn) {
     record("join-rejected", {}, {}, map_->spawn_point(), 0, "no-safe-spawn");
     return;
@@ -533,6 +576,10 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
     profile_value.damage = base.body_damage * talent.body_damage;
     profile_value.owner = entry.account;
     profile_value.owner_life = result.life;
+    if (entry.spawn != JoinSpawn::regular) {
+      profile_value.status.spawn_protected_until =
+          profile_value.status.invulnerable_until = elapsed_ + combat_rules_.respawn_protection;
+    }
     profiles_[result.body] = std::move(profile_value);
     equip_initial_petals(result.life);
     recompute_player_stats(result.life);
@@ -719,7 +766,8 @@ void WorldInstance::apply_respawn(const RespawnQueueEntry& entry) {
   profile_value.health = level_health(player_level(account), talent.health);
   profile_value.max_health = profile_value.health;
   profile_value.damage = base.body_damage * talent.body_damage;
-  profile_value.status.invulnerable_until = elapsed_ + combat_rules_.respawn_protection;
+  profile_value.status.spawn_protected_until =
+      profile_value.status.invulnerable_until = elapsed_ + combat_rules_.respawn_protection;
   if (const auto* player = players_.find_life(result.life)) {
     profile_value.owner = player->account;
     profile_value.owner_life = result.life;
@@ -2414,7 +2462,8 @@ std::string WorldInstance::digest() const {
           << ' ' << value->max_health << ' ' << value->damage << ' ' << value->speed << ' '
           << value->aggro_radius << ' ' << value->velocity.x << ' ' << value->velocity.y << ' '
           << value->lifetime << ' ' << value->next_action_time << ' '
-          << value->status.invulnerable_until << ' ' << value->knockback.x << ' '
+          << value->status.invulnerable_until << ' ' << value->status.spawn_protected_until
+          << ' ' << value->knockback.x << ' '
           << value->knockback.y << '\n';
     }
   }
@@ -2436,7 +2485,7 @@ std::string WorldInstance::digest() const {
   }
   out << "event " << event_sequence_ << "\ndrop " << drop_sequence_ << '\n';
   out << "rng " << rng_.seed() << ' ' << rng_.draws(core::RngStream::ecology) << ' '
-      << rng_.draws(core::RngStream::effects) << '\n';
+      << rng_.draws(core::RngStream::effects) << ' ' << rng_.draws(core::RngStream::spawn) << '\n';
   for (const auto& slot : spawn_slots_) {
     out << "spawn " << slot.population << ' ' << slot.next_spawn << '\n';
   }

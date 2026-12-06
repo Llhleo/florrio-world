@@ -283,6 +283,8 @@ an official recovered constant.
 | Soil | Wiki establishes reduced movement speed without a numeric penalty; the named local movement multiplier is not a percentage recovered from the source export. |
 | Projectile / ground effects | Missile/Peas speed, aim cone, lifetime; Web throw speed/time; Lightning search distance and paralysis timing are not completely recovered. Native visual bytes prove rendering compatibility, not the server values that created the effect. |
 
+Shell, Rose and Dahlia close the final gap in the recipient’s moving frame. This is a local stability fix: the 300 units/s approach formerly stalled when a flower retreated at the 312.5 units/s base full-input speed. It does not change the orbit or exported 1.5 s readiness.
+
 ## Verification
 
 `tests/native/petal_recording_test.cpp` adds behavioral regressions for owner-only

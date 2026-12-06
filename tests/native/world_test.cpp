@@ -523,6 +523,80 @@ void join_move_and_duplicate() {
         "new connection accepts a fresh input sequence");
 }
 
+void voluntary_garden_respawn() {
+  auto map = w::GardenMap::load_from_text(R"({
+    "schema":"world.compiled-map/1","mapId":"garden","source":{"sha256":"test"},
+    "grid":{"width":10,"height":10,"tileWidth":200},
+    "bounds":{"minX":0,"minY":0,"maxX":2000,"maxY":2000},
+    "playableRegion":{"minX":0,"minY":0,"maxX":2000,"maxY":2000},"spawn":[100,100],
+    "collision":[[[1100,800],[1300,800],[1300,1400],[1100,1400]]],
+    "spawnAreas":[],"checkpoints":[],"warps":[],
+    "respawnAreas":[{"x":800,"y":800,"width":600,"height":600,"center":[1100,1100]}]
+  })");
+  w::WorldInstance world(core::WorldInstanceId(1), std::move(map), 21, content_catalog());
+  const core::AccountId account(1);
+  const core::ConnectionId connection(1), reconnect(2);
+  world.enqueue_join(account, connection);
+  world.step(0.05);
+  const auto original_life = world.players().find_account(account)->life;
+  core::Vec2 previous;
+  for (int i = 0; i < 3; ++i) {
+    world.enqueue_leave(connection, sim::LeaveKind::voluntary);
+    // Real Ready can arrive before the next simulation tick.
+    world.enqueue_join(account, connection, w::JoinSpawn::garden_respawn);
+    world.step(0.05);
+    const auto* player = world.players().find_account(account);
+    const auto* view = world.bodies().find(player->body);
+    check(player->life != original_life && view, "explicit Ready after leave starts a new life");
+    if (!view) return;
+    const auto pos = view->position;
+    const double radius = world.profile(player->body)->radius;
+    check(pos != previous && !world.map().blocked(pos, radius) &&
+              world.map().respawn_areas().front().bounds.contains(core::aabb_around(pos, radius)),
+          "voluntary respawn varies within the authored Garden area without spawning in walls");
+    previous = pos;
+  }
+  const auto* player = world.players().find_account(account);
+  const auto revived_life = player->life;
+  const auto body = player->body;
+  const auto until = world.profile(body)->status.spawn_protected_until;
+  const auto health = world.profile(body)->health;
+  check(std::abs(until - world.elapsed() - 5.0) < 1e-9,
+        "fresh re-entry has five seconds of protection");
+
+  world.enqueue_leave(connection, sim::LeaveKind::disconnected);
+  world.enqueue_join(account, reconnect);
+  world.step(0.05);
+  check(world.players().find_account(account)->life == revived_life &&
+            world.profile(body)->status.spawn_protected_until == until,
+        "a physical reconnect preserves the same life and never refreshes protection");
+
+  const auto contact = world.spawn_mob(w::Mob::rock, previous, 45, 10000);
+  world.profile(contact)->damage = 50;
+  world.step(0.05);
+  check(world.profile(body)->health == health &&
+            std::any_of(world.events().begin(), world.events().end(), [body](const auto& event) {
+              return event.type == "damage-blocked" && event.entity == body &&
+                     event.cause == "respawn-protection";
+            }), "overlapping mob damage is blocked during re-entry protection");
+  world.erase_entity(contact);
+  // Allow the protection to nearly expire before spawning a nearby aggressive mob.
+  while (world.elapsed() + 0.15 < until) world.step(0.05);
+  const auto center = world.bodies().find(body)->position;
+  const auto offset = center.x >= 1100 ? core::Vec2{0, 160} : core::Vec2{-160, 0};
+  const auto hornet = world.spawn_mob_from_catalog(w::Mob::hornet, w::Rarity::epic, center + offset);
+  world.step(0.05);
+  check(world.view(hornet) && !(world.view(hornet)->mob_state & 1),
+        "an aggressive mob ignores a nearby spawn-protected player");
+  while (world.elapsed() + 1e-9 < until) world.step(0.05);
+  check(world.view(hornet) && (world.view(hornet)->mob_state & 1),
+        "an aggressive mob acquires the player when five seconds elapse");
+  const auto later_contact = world.spawn_mob(w::Mob::rock, world.bodies().find(body)->position, 45, 10000);
+  world.profile(later_contact)->damage = 50;
+  world.step(0.05);
+  check(world.profile(body)->health < health, "normal damage resumes after protection expires");
+}
+
 void death_respawn_and_leave() {
   w::WorldInstance instance(core::WorldInstanceId(2), garden(), 11, content_catalog());
   instance.enqueue_join(core::AccountId(2), core::ConnectionId(10));
@@ -737,6 +811,7 @@ int main() {
     unequipping_a_summoning_petal();
     join_move_and_duplicate();
     death_respawn_and_leave();
+    voluntary_garden_respawn();
     garden_ecology();
     limited_ecology();
     deterministic_world();
