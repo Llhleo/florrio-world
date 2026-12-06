@@ -81,6 +81,14 @@ struct Host {
   std::uint64_t queue_overflows{}, projection_failures{};
   std::size_t maximum_queued_bytes{}, maximum_queued_frames{};
   std::size_t ecology_budget{};
+  // Monotonic wall-clock counters separate simulation cost, projection cost,
+  // and event-loop scheduling delay on the single-threaded host.
+  std::uint64_t measured_steps{}, over_budget_steps{}, simulation_total_us{}, projection_total_us{};
+  std::uint64_t max_step_us{}, max_simulation_us{}, max_projection_us{}, max_timer_late_us{};
+  static std::uint64_t elapsed_us(std::chrono::steady_clock::duration duration) {
+    return static_cast<std::uint64_t>(std::max<std::int64_t>(0,
+        std::chrono::duration_cast<std::chrono::microseconds>(duration).count()));
+  }
   const bool throttle_idle = env_enabled("WORLD_THROTTLE_IDLE");
   static bool env_enabled(const char* key) {
     const auto* value = std::getenv(key);
@@ -161,6 +169,8 @@ struct Host {
         return;
       }
       if (!manual_clock) {
+        max_timer_late_us = std::max(max_timer_late_us,
+            elapsed_us(asio::steady_timer::clock_type::now() - deadline));
         advance_world(1);
       }
       const auto interval = std::chrono::nanoseconds(intervals.simulation_step);
@@ -173,16 +183,32 @@ struct Host {
   }
   void advance_world(std::size_t steps) {
     for (std::size_t step = 0; step < steps; ++step) {
+      const auto step_start = std::chrono::steady_clock::now();
       router.step(static_cast<double>(intervals.simulation_step) / 1e9, throttle_idle && !manual_clock);
+      const auto simulation_end = std::chrono::steady_clock::now();
+      const auto simulation_us = elapsed_us(simulation_end - step_start);
+      const auto record_step = [&](std::uint64_t projection_us) {
+        ++measured_steps;
+        simulation_total_us += simulation_us;
+        projection_total_us += projection_us;
+        max_simulation_us = std::max(max_simulation_us, simulation_us);
+        max_projection_us = std::max(max_projection_us, projection_us);
+        const auto step_us = elapsed_us(std::chrono::steady_clock::now() - step_start);
+        max_step_us = std::max(max_step_us, step_us);
+        if (step_us >= elapsed_us(std::chrono::nanoseconds(intervals.simulation_step))) {
+          ++over_budget_steps;
+        }
+      };
       publish_elapsed += intervals.simulation_step;
       if (publish_elapsed < intervals.publish) {
+        record_step(0);
         continue;
       }
       publish_elapsed %= intervals.publish;
       const auto snapshot = connections;
       for (const auto& connection : snapshot) {
         if (!connection->upgraded || connection->latency || connection->stopped ||
-            connection->closing) {
+            connection->closing || !connection->app.publishes()) {
           continue;
         }
         try {
@@ -193,6 +219,7 @@ struct Host {
           connection->deliver({{}, true, "World projection failed"});
         }
       }
+      record_step(elapsed_us(std::chrono::steady_clock::now() - simulation_end));
     }
   }
   void accept() {
@@ -338,7 +365,15 @@ struct Host {
     return value + ",\"transport\":{\"queueOverflows\":" + std::to_string(queue_overflows) +
            ",\"projectionFailures\":" + std::to_string(projection_failures) +
            ",\"maximumQueuedBytes\":" + std::to_string(maximum_queued_bytes) +
-           ",\"maximumQueuedFrames\":" + std::to_string(maximum_queued_frames) + "}}";
+           ",\"maximumQueuedFrames\":" + std::to_string(maximum_queued_frames) +
+           "},\"performance\":{\"measuredSteps\":" + std::to_string(measured_steps) +
+           ",\"overBudgetSteps\":" + std::to_string(over_budget_steps) +
+           ",\"simulationTotalUs\":" + std::to_string(simulation_total_us) +
+           ",\"projectionTotalUs\":" + std::to_string(projection_total_us) +
+           ",\"maxStepUs\":" + std::to_string(max_step_us) +
+           ",\"maxSimulationUs\":" + std::to_string(max_simulation_us) +
+           ",\"maxProjectionUs\":" + std::to_string(max_projection_us) +
+           ",\"maxTimerLateUs\":" + std::to_string(max_timer_late_us) + "}}";
   }
 };
 Connection::Connection(tcp::socket socket, Host& owner, std::uint64_t connection_id)
