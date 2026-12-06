@@ -171,6 +171,9 @@ struct MobBrain {
   core::Vec2 home;
   double home_radius{};
   bool returning_home{};
+  double summon_search_at{}, summon_route_at{};
+  core::Vec2 summon_route_goal;
+  std::deque<core::Vec2> summon_route;
   core::Vec2 wander_direction{1, 0};
   bool idle_heading_initialized{};
   double idle_curve_turn{};

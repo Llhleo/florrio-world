@@ -97,7 +97,7 @@ void mob_json(std::ostream& out, const world::WorldEntityView& entity) {
       << ",\"rarity\":" << world::client_rarity(entity.rarity) << ",\"name\":";
   quote(out, entity.name);
   out << ",\"sid\":";
-  quote(out, world::mob_sid(entity.mob));
+  quote(out, entity.mob == world::Mob::none ? std::string_view{"map-object"} : world::mob_sid(entity.mob));
   out << ",\"x\":" << entity.position.x << ",\"y\":" << entity.position.y << '}';
 }
 }  // namespace

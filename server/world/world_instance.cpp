@@ -2041,6 +2041,9 @@ core::EntityId WorldInstance::spawn_petal_from_catalog(core::LifeId owner_life, 
   auto& slot = petal_slots_.back();
   slot.rarity = rarity;
   slot.damage = rules.damage.value_or(0.0);
+  if (kind == Petal::mjolnir && rules.attributes.contains("damage_lightning")) {
+    slot.damage = rules.attributes.at("damage_lightning");
+  }
   slot.heal = rules.heal.value_or(0.0);
   slot.activation_seconds = rules.activation_seconds.value_or(0.0);
   slot.reload_seconds = rules.reload_seconds.value_or(0.0);

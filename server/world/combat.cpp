@@ -1140,7 +1140,7 @@ void WorldInstance::resolve_contacts(double dt) {
         }
       }
       hit.amount = -contact_damage(*first_profile, damage);
-      hit.kind = DamageKind::physical;
+      hit.kind = first_profile->petal == Petal::mjolnir ? DamageKind::lightning : DamageKind::physical;
       hit.cause = cause;
       hit.slow_factor = first_profile->slow_on_hit;
       hit.slow_seconds = first_profile->slow_seconds;
@@ -1445,6 +1445,9 @@ void WorldInstance::apply_health_changes() {
       }
       continue;
     }
+    // Crown summons stay alive for their fixed six-second undead lifetime.
+    if (value->kind == EntityKind::mob && value->mob == Mob::beetle_mummy &&
+        value->owner.valid() && value->lifetime > elapsed_) continue;
     double amount = -change.amount * damage_multiplier;
     TalentEffects source_talents;
     if (const auto* owner = players_.find_life(change.attacker_life)) source_talents = talent_stats(owner->account);

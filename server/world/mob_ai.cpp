@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <queue>
 #include <string>
 
 namespace florr::world {
@@ -49,6 +50,59 @@ core::Vec2 rotate(core::Vec2 value, double radians) {
   const double cosine = std::cos(radians);
   const double sine = std::sin(radians);
   return {value.x * cosine - value.y * sine, value.x * sine + value.y * cosine};
+}
+
+// Local bounded A* for owned combat mobs. Do not run a map-wide search per tick.
+// Every link uses the same swept-disc collision routine as movement.
+std::deque<core::Vec2> summon_route(const GardenMap& map, core::Vec2 start,
+                                    core::Vec2 goal, double radius) {
+  auto clear = [&](core::Vec2 a, core::Vec2 b) {
+    return (map.resolve_mob_move(a, b - a, radius) - b).length() < 0.5;
+  };
+  if (clear(start, goal)) return {goal};
+  using Cell = std::pair<int, int>;
+  struct Node { double cost, score; Cell parent; };
+  using QueueEntry = std::pair<double, Cell>;
+  std::priority_queue<QueueEntry, std::vector<QueueEntry>, std::greater<QueueEntry>> open;
+  std::map<Cell, Node> nodes;
+  const double step = std::clamp(radius * 0.75, 24.0, 72.0);
+  auto position = [&](Cell c) { return start + core::Vec2{c.first * step, c.second * step}; };
+  const Cell root{0, 0};
+  nodes.emplace(root, Node{0, (goal-start).length(), root});
+  open.push({nodes.at(root).score, root});
+  Cell best = root;
+  double best_distance = (goal - start).length();
+  bool reached = false;
+  constexpr std::array<Cell, 8> directions{{{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}}};
+  for (unsigned expanded = 0; !open.empty() && expanded < 96;) {
+    const auto [score, cell] = open.top(); open.pop();
+    const auto node = nodes.at(cell);
+    if (score > node.score + 1e-9) continue;
+    ++expanded;
+    const auto at = position(cell);
+    const double distance = (goal-at).length();
+    if (distance < best_distance) { best = cell; best_distance = distance; }
+    if (clear(at, goal)) { best = cell; reached = true; break; }
+    for (const auto& [dx,dy] : directions) {
+      const Cell next{cell.first+dx, cell.second+dy};
+      if (std::abs(next.first) > 14 || std::abs(next.second) > 14) continue;
+      const auto point = position(next);
+      if (!clear(at, point)) continue;
+      const double cost = node.cost + (point-at).length();
+      const auto prior = nodes.find(next);
+      if (prior != nodes.end() && prior->second.cost <= cost) continue;
+      const double priority = cost + (goal-point).length();
+      nodes.insert_or_assign(next, Node{cost, priority, cell});
+      open.push({priority, next});
+    }
+  }
+  std::deque<core::Vec2> route;
+  if (reached) route.push_front(goal);
+  while (best != root) {
+    route.push_front(position(best));
+    best = nodes.at(best).parent;
+  }
+  return route;
 }
 
 }  // namespace
@@ -1066,6 +1120,12 @@ void WorldInstance::update_mob_attack(core::EntityId entity, EntityProfile& mob,
 
 void WorldInstance::update_mobs(double dt) {
   MobPlacementIndex placement;
+  std::vector<core::EntityId> expired_summons;
+  for (const auto& [entity, value] : profiles_) {
+    if (value.kind == EntityKind::mob && value.owner.valid() && value.lifetime > 0 && elapsed_ >= value.lifetime)
+      expired_summons.push_back(entity);
+  }
+  for (const auto id : expired_summons) erase_entity(id);
   std::vector<core::EntityId> hatchlings;
   for (const auto& [entity, brain] : mob_brains_) {
     if (!(brain.hatch_at > 0 && elapsed_ >= brain.hatch_at)) {
@@ -1088,10 +1148,13 @@ void WorldInstance::update_mobs(double dt) {
     return true;
   };
   std::vector<core::EntityId> summoned_targets;
+  std::vector<core::EntityId> summon_enemies;
   std::vector<core::EntityId> honey_targets;
   for (const auto& [entity, candidate] : profiles_) {
     if (candidate.kind == EntityKind::mob && candidate.owner.valid()) {
       summoned_targets.push_back(entity);
+    } else if (candidate.health > 0 && candidate.mob != Mob::none && hostile_target(candidate)) {
+      summon_enemies.push_back(entity);
     }
     if (candidate.kind == EntityKind::petal && candidate.petal == Petal::honey && !candidate.orbit) {
       honey_targets.push_back(entity);
@@ -1205,6 +1268,98 @@ void WorldInstance::update_mobs(double dt) {
     }
     if (mob.status.shocked(elapsed_)) {
       brain.movement_velocity = {};
+      continue;
+    }
+
+    // Egg and Crown summons have a separate PvE controller, rather than inheriting
+    // wild aggression gates. Wiki priority: aggressive > neutral > passive.
+    // Ant-Hell captures measure 300/350 units/s for allied ant/beetle pursuit;
+    // leash radii, wandering and steering below are local tuning choices.
+    const bool ant_summon = mob.mob == Mob::ant_soldier || mob.mob == Mob::termite_soldier;
+    const bool beetle_summon = mob.mob == Mob::beetle || mob.mob == Mob::beetle_hel ||
+                               mob.mob == Mob::beetle_mummy;
+    if (mob.owner.valid() && (ant_summon || beetle_summon)) {
+      const auto* owner = players_.find_life(mob.owner_life);
+      const auto* flower = owner ? store_.find(owner->body) : nullptr;
+      if (!owner || owner->phase != sim::PlayerPhase::alive || !flower || !flower->alive) {
+        brain.target = {}; brain.aggro = false; brain.movement_velocity = {};
+        continue;
+      }
+      const double follow = value.mechanic("ownerFollowDistance", 220);
+      const double leash = std::max(follow * 3.0, 600.0);
+      const double owner_distance = (flower->position - body->position).length();
+      if (owner_distance > leash) brain.returning_home = true;
+      if (brain.returning_home && owner_distance <= follow) brain.returning_home = false;
+      auto valid = [&](core::EntityId id) {
+        const auto* candidate = profile(id);
+        const auto* target = store_.find(id);
+        return candidate && target && target->alive && candidate->health > 0 &&
+            !candidate->invisible && hostile_target(*candidate) &&
+            (target->position - flower->position).length() <= leash + candidate->radius;
+      };
+      if (brain.returning_home || !valid(brain.target)) brain.target = {};
+      if (!brain.returning_home && elapsed_ >= brain.summon_search_at) {
+        brain.summon_search_at = elapsed_ + 0.25;
+        int best_priority = 4;
+        double best_distance = std::numeric_limits<double>::infinity();
+        core::EntityId best{};
+        for (const auto id : summon_enemies) {
+          if (!valid(id)) continue;
+          const auto* candidate = profile(id);
+          const auto* other = store_.find(id);
+          const double distance = (other->position-body->position).length()-candidate->radius;
+          if (distance > leash) continue;
+          const auto aggro = catalog_->mob_behavior(candidate->mob).aggro;
+          const int priority = aggro == MobAggro::aggressive ? 0 : aggro == MobAggro::neutral ? 1 : 2;
+          const double score = distance - (id == brain.target ? 35.0 : 0.0);
+          if (priority < best_priority || (priority == best_priority && score < best_distance)) {
+            best = id; best_priority = priority; best_distance = score;
+          }
+        }
+        brain.target = best;
+      }
+      const auto* enemy = brain.target.valid() ? store_.find(brain.target) : nullptr;
+      brain.aggro = enemy != nullptr;
+      const bool chasing = enemy != nullptr;
+      const double speed = value.mechanic("summonChaseSpeed", ant_summon ? 300.0 : 350.0) *
+                           mob.status.movement_scale(elapsed_);
+      core::Vec2 goal = flower->position;
+      if (chasing) {
+        const auto* enemy_profile = profile(brain.target);
+        const auto delta = body->position - enemy->position;
+        const auto outward = core::normalized_or(delta, body->facing, 1e-9);
+        // Aim slightly inside contact range, but do not route into a wall
+        // just because a large enemy's centre is inaccessible.
+        goal = enemy->position + outward * std::max(0.0, (enemy_profile->radius + mob.radius) * 0.85);
+      } else if (owner_distance <= follow && !brain.returning_home) {
+        if (!brain.idle_heading_initialized || elapsed_ >= brain.wander_until) {
+          brain.idle_heading_initialized = true;
+          brain.phase = rng_.unit(core::RngStream::ecology) * tau;
+          brain.wander_until = elapsed_ + (ant_summon ? 0.8 : 1.8) + rng_.unit(core::RngStream::ecology);
+        }
+        const double angle = brain.phase + (ant_summon ? 0.9 : 0.35) * std::sin(elapsed_ * (ant_summon ? 3.0 : 1.5));
+        goal = flower->position + core::Vec2{std::cos(angle), std::sin(angle)} * (follow * 0.65);
+      }
+      if (elapsed_ >= brain.summon_route_at || (brain.summon_route_goal-goal).length() > 100) {
+        brain.summon_route_goal = goal;
+        brain.summon_route = summon_route(*map_, body->position, goal, mob.radius);
+        brain.summon_route_at = elapsed_ + 0.65;
+      }
+      while (!brain.summon_route.empty() && (brain.summon_route.front()-body->position).length() < 12) {
+        brain.summon_route.pop_front();
+      }
+      const auto waypoint = brain.summon_route.empty() ? goal : brain.summon_route.front();
+      const auto delta = waypoint-body->position;
+      const double drive = chasing || owner_distance > follow ? speed : speed * (ant_summon ? 0.42 : 0.35);
+      const auto desired = core::normalized_or(delta, {}, 1e-9) * std::min(drive, delta.length()/dt);
+      const double response = value.mechanic("movementResponse", ant_summon ? 10.0 : 6.0);
+      const double decay = std::exp(-std::max(1.0,response)*dt);
+      brain.movement_velocity = desired + (brain.movement_velocity-desired)*decay;
+      set_position(map_->resolve_mob_move(body->position, brain.movement_velocity*dt, mob.radius));
+      if (brain.movement_velocity.squared_length() > 1e-9) {
+        body->facing = core::normalized_or(brain.movement_velocity, body->facing, 1e-9);
+      }
+      // Contact damage is still resolved centrally, respecting PvE allegiance.
       continue;
     }
 

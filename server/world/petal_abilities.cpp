@@ -717,6 +717,31 @@ void WorldInstance::update_petals(double dt) {
         break;
       }
       case PetalAbility::summon: {
+        if (slot.kind == Petal::pharaoh_crown) {
+          body->position = owner->position;
+          if (elapsed_ + 1e-9 >= slot.attack_timer) {
+            slot.attack_timer = elapsed_ + 1.0;
+            unsigned alive = 0;
+            for (const auto& [id, minion] : profiles_) {
+              (void)id;
+              if (minion.owner_life == slot.owner_life && minion.mob == Mob::beetle_mummy &&
+                  minion.health > 0 && minion.lifetime > elapsed_) ++alive;
+            }
+            if (alive < 6) {
+              const auto summoned = spawn_mob_near(Mob::beetle_mummy, Rarity::mythic,
+                  owner->position, summoned_mob_radius_scale(Mob::beetle_mummy));
+              if (summoned.valid()) {
+                auto& minion = profiles_.at(summoned);
+                minion.owner = player->account;
+                minion.owner_life = slot.owner_life;
+                minion.health = 1;
+                minion.lifetime = elapsed_ + 6.0;
+                record("petal-summon", summoned, slot.owner_life, minion.previous_position, 1, "pharaoh-crown");
+              }
+            }
+          }
+          break;
+        }
         if (!activate) {
           body->position =
               advance_orbit_spring(body->position, orbit_target, value->orbit_velocity, dt);
