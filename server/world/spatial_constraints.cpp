@@ -69,7 +69,8 @@ bool WorldInstance::position_available(core::Vec2 position, double radius, core:
 std::optional<core::Vec2> WorldInstance::free_near(core::Vec2 position, double radius,
                                                    core::EntityId ignore,
                                                    const core::QuadTree* index,
-                                                   bool underground_worm) const {
+                                                   bool underground_worm,
+                                                   double minimum_search_distance) const {
   if (!position.finite() || !(radius > 0) || !std::isfinite(radius)) {
     return {};
   }
@@ -83,12 +84,18 @@ std::optional<core::Vec2> WorldInstance::free_near(core::Vec2 position, double r
   }
   position.x = std::clamp(position.x, bounds.min_x + clearance, bounds.max_x - clearance);
   position.y = std::clamp(position.y, bounds.min_y + clearance, bounds.max_y - clearance);
-  for (unsigned ring = 0; ring <= 16; ++ring) {
+  constexpr unsigned local_rings = 16;
+  const unsigned rings = minimum_search_distance > 0 ? 2 * local_rings : local_rings;
+  const double extended_step =
+      std::max(clearance, (minimum_search_distance - clearance * local_rings) / local_rings);
+  for (unsigned ring = 0; ring <= rings; ++ring) {
+    const double distance = ring <= local_rings ? clearance * ring :
+        clearance * local_rings + extended_step * (ring - local_rings);
     const unsigned count = ring == 0 ? 1 : 16 * ring;
     for (unsigned sample = 0; sample < count; ++sample) {
       const double angle = tau * sample / count;
       const auto candidate =
-          position + core::Vec2{std::cos(angle), std::sin(angle)} * (clearance * ring);
+          position + core::Vec2{std::cos(angle), std::sin(angle)} * distance;
       if (position_available(candidate, radius, ignore, index, underground_worm)) {
         return candidate;
       }

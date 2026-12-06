@@ -670,7 +670,8 @@ class WorldInstance {
   [[nodiscard]] std::optional<core::Vec2> free_near(core::Vec2 position, double radius,
                                                     core::EntityId ignore = {},
                                                     const core::QuadTree* index = nullptr,
-                                                    bool underground_worm = false) const;
+                                                    bool underground_worm = false,
+                                                    double minimum_search_distance = 0) const;
   [[nodiscard]] double sample_mob_radius(Mob kind, Rarity rarity, double scale = 1.0);
   core::EntityId spawn_mob_with_radius(Mob kind, Rarity rarity, core::Vec2 position, double radius,
                                        core::QuadTree* index = nullptr);

@@ -125,6 +125,7 @@ std::string name_feedback(const std::string& error) {
   if (error == "name-permanent") {
     return "This name is permanent and cannot be changed later.";
   }
+  if (error == "name-required") return "Choose your player ID before entering the world.";
   if (error == "invalid-name") {
     return "Your name must be alphanumeric or _-, and contain 3~13 chars.";
   }
@@ -1271,8 +1272,12 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
               state_->pending_input = input;
             }
           }
-          if (request.command == client_command::ready && request.payload == Bytes{1} &&
-              !state_->playing) {
+          const bool entering = request.command == client_command::ready &&
+                                request.payload == Bytes{1} && !state_->playing;
+          if (entering && sessions_.require_player_id_ && state_->name.empty()) {
+            if (name_error.empty()) name_error = "name-required";
+            name_rejected = true;
+          } else if (entering) {
             // The native Ready button queues its request with a single 1.
             // Entering the world is the authoritative session transition; it
             // is never inferred from a client-side gate or written into the
@@ -1354,6 +1359,7 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
             const auto requested = fields.cstring(64);
             if (!fields.empty()) {
               name_error = "invalid-name";
+              name_rejected = true;
             } else {
               const auto outcome = sessions_.guests_.set_name(state_->identity, requested);
               if (outcome.committed) {

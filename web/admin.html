@@ -26,7 +26,8 @@
   .results { max-height:240px; overflow:auto; display:grid; gap:5px; }
   .results button { text-align:left; }
   .results button[aria-pressed=true] { border-color:#b5e7a9; }
-  #status { min-height:1.5em; color:#b5e7a9; }
+  #status { position:sticky; top:0; z-index:1; padding:10px; border-radius:8px; background:#111817; color:#b5e7a9; }
+  #status:empty { display:none; }
   #status[data-error=true] { color:#ffc1b6; }
   details { margin:12px 0; }
   summary { cursor:pointer; padding:7px 0; }
@@ -43,6 +44,7 @@
   </form>
 </section>
 <p id="status" role="status" aria-live="polite"></p>
+<div class="actions"><button id="logout" type="button" hidden>退出管理</button></div>
 <div id="workspace" hidden>
   <section>
     <h2>玩家装备</h2>
@@ -89,38 +91,67 @@
   const byId = (id) => document.getElementById(id);
   const value = (id) => byId(id).value;
   const option = (name, id) => new Option(name, id);
-  let token = '', catalog, playerId, player, mobs = [], selectedMob, after = '0';
+  let catalog, playerId, player, mobs = [], selectedMob, after = '0';
   let busy = false;
   const selection = new Set();
+  const cancelled = '已取消操作';
   const errorText = {
-    'authentication-required':'管理令牌错误', 'reload-admin':'服务已重启，请刷新页面后重新连接',
+    'authentication-required':'令牌错误或登录已过期', 'reload-admin':'服务已重启，请刷新页面后再操作',
     'player-not-found':'找不到该玩家', 'locked-slot':'该玩家尚未解锁此槽位',
-    'mob-not-found':'怪物已离开或死亡，请刷新列表', 'unsafe-or-occupied-spawn':'附近没有可用的生成位置',
+    'mob-not-found':'怪物已离开或死亡，请刷新列表', 'unsafe-or-occupied-spawn':'未找到可用位置，或地图怪物数量已满。可换坐标或地图再试',
+    'unknown-mob-tier':'该怪物没有所选稀有度', 'map-not-loaded':'无法加载所选地图',
     'invalid-player-selection':'每次请选择 1 至 100 名玩家',
     'invalid-admin-item':'请检查库存数量和槽位', 'invalid-request':'请核对输入值',
   };
-  async function api(action, input = {}) {
+  async function api(action, input = {}, credential) {
+    const headers = {'Content-Type':'application/json'};
+    if (credential) headers.Authorization = `Bearer ${credential}`;
     const response = await fetch('/api', {
-      method:'POST', headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
+      method:'POST', credentials:'same-origin', headers,
       body:JSON.stringify({action, epoch:catalog?.epoch, ...input}),
+      signal:AbortSignal.timeout(15000),
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(errorText[data.error] || data.error);
+    if (response.status === 401 && !credential) showLogin();
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const error = new Error(errorText[data?.error] || data?.error || `请求失败（HTTP ${response.status}）`);
+      error.status = response.status;
+      throw error;
+    }
+    if (data === null) throw new Error('管理服务返回了无效响应');
     return data;
   }
-  function status(message, error) {
+  function status(message, error = false) {
     byId('status').textContent = message;
-    byId('status').dataset.error = Boolean(error);
+    byId('status').dataset.error = error;
   }
   function run(task) {
     return async (event) => {
-      event.preventDefault();
+      event?.preventDefault();
       if (busy) return;
       busy = true;
-      try { await task(); } catch (error) { status(error.message, true); }
-      finally { busy = false; }
+      byId('workspace').inert = true;
+      status('正在处理…');
+      try {
+        status(await task());
+      } catch (error) {
+        status(`失败 · ${error.name === 'TimeoutError' ? '请求超时，请刷新列表核对结果' :
+          error instanceof TypeError ? '无法联系管理服务，请检查网络后重试' : error.message}`, true);
+      } finally {
+        busy = false;
+        byId('workspace').inert = false;
+      }
     };
   }
+  async function refreshAfterWrite(message, refresh) {
+    try {
+      await refresh();
+      return message;
+    } catch (error) {
+      return `${message}，刷新失败（${error.message}）`;
+    }
+  }
+  document.addEventListener('invalid', event => status(`失败 · ${event.target.validationMessage}`, true), true);
   const name = (items, id) => items.find((item) => item.id === id)?.name || `#${id}`;
   const tier = (id) => catalog.rarities[id] || `#${id}`;
   function fillTiers(kindId, tierId, definitions) {
@@ -162,6 +193,7 @@
     }
     if (list.length) after = list.at(-1).id;
     byId('next-players').hidden = list.length < 100;
+    return list.length ? `已加载 ${list.length} 名玩家` : '没有更多玩家';
   }
   async function loadPlayer() {
     const id = value('player-id');
@@ -191,6 +223,7 @@
     }
     byId('item-form').hidden = false;
     showAmount();
+    return `已读取玩家 #${id}`;
   }
   function renderMobs() {
     const list = byId('live-mobs');
@@ -203,19 +236,36 @@
       button.type = 'button';
       button.textContent = `${text} (${Math.round(entity.x)}, ${Math.round(entity.y)})`;
       button.setAttribute('aria-pressed', entity === selectedMob);
-      button.onclick = () => { selectedMob = entity; renderMobs(); };
+      button.onclick = () => { selectedMob = entity; renderMobs(); status(`已选中 ${text}`); };
       list.append(button);
     }
     byId('remove-mob').disabled = !selectedMob;
+    return list.childElementCount;
   }
   async function loadMobs() {
     selectedMob = undefined;
+    mobs = [];
+    renderMobs();
     mobs = await api('list-mobs', {map:value('map')});
     renderMobs();
+    return `已加载 ${mobs.length} 只怪物`;
   }
-  byId('login-form').onsubmit = run(async () => {
-    token = value('token').trim();
-    try { catalog = await api('catalog'); } catch (error) { token = ''; throw error; }
+  function showLogin() {
+    catalog = undefined;
+    byId('login').hidden = false;
+    byId('logout').hidden = true;
+    byId('workspace').hidden = true;
+  }
+  async function connect() {
+    catalog = await api('catalog');
+    after = '0';
+    player = playerId = undefined;
+    byId('players').length = 1;
+    byId('bulk-players').replaceChildren();
+    byId('player-id').value = '';
+    byId('item-form').hidden = true;
+    selection.clear();
+    showSelection();
     for (const [id, definitions] of [['petal',catalog.petals],['mob',catalog.mobs]]) {
       byId(id).replaceChildren(...definitions.filter((item) => item.rarities.length)
         .map((item) => option(item.name,item.id)));
@@ -223,19 +273,38 @@
     }
     byId('map').replaceChildren(...catalog.maps.map((id) => option(id,id)));
     byId('map').value = 'garden';
+    byId('login').hidden = true;
+    byId('logout').hidden = false;
+    byId('workspace').hidden = false;
     await loadPlayers();
     await loadMobs();
+  }
+  byId('login-form').onsubmit = run(async () => {
+    await api('login', {}, value('token').trim());
     byId('token').value = '';
-    byId('login').hidden = true;
-    byId('workspace').hidden = false;
-    status('管理服务已连接');
+    await connect();
+    return '登录成功';
   });
+  byId('logout').onclick = run(async () => {
+    await api('logout');
+    showLogin();
+    return '已退出管理';
+  });
+  run(async () => {
+    try {
+      await connect();
+      return '已恢复管理登录';
+    } catch (error) {
+      if (error.status === 401) return '请输入管理令牌';
+      throw error;
+    }
+  })();
   byId('player-form').onsubmit = run(loadPlayer);
   byId('player-id').oninput = () => { byId('item-form').hidden = value('player-id') !== playerId; };
   byId('players').onchange = run(async () => {
-    if (!value('players')) return;
+    if (!value('players')) return '请选择玩家';
     byId('player-id').value = value('players');
-    await loadPlayer();
+    return loadPlayer();
   });
   byId('next-players').onclick = run(loadPlayers);
   for (const [id, checked] of [['select-players', true], ['clear-selection', false]]) {
@@ -244,51 +313,53 @@
         box.checked = checked;
         box.onchange();
       }
+      status(checked ? `已勾选 ${selection.size} 名玩家` : '已清空选择');
     };
   }
   byId('unlock-players').onclick = run(async () => {
     const players = [...selection];
-    if (!confirm(`为所选 ${players.length} 名玩家解锁？槽位天赋优先，超出 TP 预算的旧天赋会被退还。`)) return;
+    if (!confirm(`为所选 ${players.length} 名玩家解锁？槽位天赋优先，超出 TP 预算的旧天赋会被退还。`)) return cancelled;
     const result = await api('unlock-players', {players});
-    if (players.includes(playerId) && !byId('item-form').hidden) await loadPlayer();
     const adjusted = result.adjustedTalents ? `，其中 ${result.adjustedTalents} 人的超支天赋已调整` : '';
-    status(`已解锁 ${result.players} 名玩家，每人补齐 ${result.variants} 种装备组合${adjusted}`);
+    const message = `已解锁 ${result.players} 名玩家，每人补齐 ${result.variants} 种装备组合${adjusted}`;
+    return players.includes(playerId) && !byId('item-form').hidden
+      ? refreshAfterWrite(message, loadPlayer) : message;
   });
   byId('petal').onchange = () => { fillTiers('petal','petal-tier',catalog.petals); showAmount(); };
   byId('petal-tier').onchange = showAmount;
   byId('item-form').onsubmit = run(async () => {
     const count = Number(value('amount'));
-    if (count === 0 && !confirm(`清除玩家 #${playerId} 的这些花瓣？`)) return;
+    if (count === 0 && !confirm(`清除玩家 #${playerId} 的这些花瓣？`)) return cancelled;
     const slot = value('slot');
     await api('set-item', {player:playerId, type:Number(value('petal')), rarity:Number(value('petal-tier')),
       count, ...(slot && count ? {slot:Number(slot)} : {}), requestId:crypto.randomUUID()});
-    await loadPlayer();
-    status('玩家装备已更新');
+    return refreshAfterWrite('玩家装备已更新', loadPlayer);
   });
   byId('clear-slot').onclick = run(async () => {
     const slot = value('slot');
-    if (!slot) { status('请先选择要卸下的槽位', true); return; }
+    if (!slot) throw new Error('请先选择要卸下的槽位');
     await api('clear-slot', {player:playerId, slot:Number(slot), requestId:crypto.randomUUID()});
-    await loadPlayer();
-    status('已卸下花瓣，库存保留');
+    return refreshAfterWrite('已卸下花瓣，库存保留', loadPlayer);
   });
   byId('mob').onchange = () => fillTiers('mob','mob-tier',catalog.mobs);
   byId('map').onchange = run(loadMobs);
   byId('refresh-mobs').onclick = run(loadMobs);
-  byId('mob-filter').oninput = renderMobs;
+  byId('mob-filter').oninput = () => status(`显示 ${renderMobs()} 只怪物`);
   byId('mob-form').onsubmit = run(async () => {
-    if (Boolean(value('x')) !== Boolean(value('y'))) { status('请填写两个坐标，或都留空',true); return; }
+    if (Boolean(value('x')) !== Boolean(value('y'))) throw new Error('请填写两个坐标，或都留空');
     const result = await api('spawn-mob', {map:value('map'), type:Number(value('mob')),
       rarity:Number(value('mob-tier')), ...(value('x') ? {x:Number(value('x')),y:Number(value('y'))} : {})});
-    await loadMobs();
-    status(`已生成 ${result.name} · ${tier(result.rarity)} · #${result.slot}:${result.generation}`);
+    return refreshAfterWrite(
+      `已生成 ${result.name} · ${tier(result.rarity)} · #${result.slot}:${result.generation}（${Math.round(result.x)}, ${Math.round(result.y)}）`,
+      loadMobs,
+    );
   });
   byId('remove-mob').onclick = run(async () => {
-    if (!selectedMob || !confirm(`删除 ${selectedMob.name} #${selectedMob.slot}:${selectedMob.generation}？`)) return;
+    if (!selectedMob) throw new Error('请先选择怪物');
+    if (!confirm(`删除 ${selectedMob.name} #${selectedMob.slot}:${selectedMob.generation}？`)) return cancelled;
     const {slot,generation} = selectedMob;
     await api('remove-mob', {map:value('map'), slot, generation});
-    await loadMobs();
-    status('怪物已删除');
+    return refreshAfterWrite('怪物已删除', loadMobs);
   });
 </script>
 </html>

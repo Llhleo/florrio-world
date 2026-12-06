@@ -135,9 +135,9 @@ class Sessions {
  public:
   explicit Sessions(store::Guests& guests, world::WorldInstance* world = nullptr,
                     std::string rules_version = "w2-local-pickup/1", WorldRouter* router = nullptr,
-                    auth::PasskeyConfig passkeys = {})
+                    auth::PasskeyConfig passkeys = {}, bool require_player_id = false)
       : guests_(guests), rules_version_(std::move(rules_version)), world_(world), router_(router),
-        passkeys_(std::move(passkeys)) {}
+        passkeys_(std::move(passkeys)), require_player_id_(require_player_id) {}
   [[nodiscard]] world::WorldInstance* world() const { return world_; }
   // Called by the world's pickup phase. SQLite commits before the world removes
   // a drop or emits its pickup event.
@@ -153,6 +153,7 @@ class Sessions {
   world::WorldInstance* world_{};
   WorldRouter* router_{};
   auth::PasskeyConfig passkeys_;
+  bool require_player_id_{};
   std::map<std::string, std::shared_ptr<LogicalSession>> sessions_;
   std::map<std::string, std::weak_ptr<LogicalSession>> by_identity_;
   // A queued defeat can still commit after its logical session expires.

@@ -28,14 +28,21 @@ const edits = [
   },
 ];
 
-export function adaptClient({ source = readFileSync(snapshot) } = {}) {
+const guestNavigation = {
+  id: 'disable-provider-navigation',
+  before: '4551632:a=>{try{window.location=x(a)}catch(b){console.error(b)}},4551709:a=>{try{window.open(x(a),"_blank").focus()}catch(b){console.error(b)}}',
+  after: '4551632:a=>{try{a=x(a);if(window.__worldLocal.allowNavigation(a))window.location=a}catch(b){console.error(b)}},4551709:a=>{try{a=x(a);if(window.__worldLocal.allowNavigation(a))window.open(a,"_blank")?.focus()}catch(b){console.error(b)}}',
+  purpose: 'Keep Apple and Discord OAuth navigation disabled on the private server.',
+};
+
+export function adaptClient({ source = readFileSync(snapshot), guestEntry = false } = {}) {
   const bytes = Buffer.isBuffer(source) ? source : Buffer.from(source);
   if (bytes.length !== originalBytes || sha256(bytes) !== originalSha256) {
     throw new Error(`Unsupported client build; expected ${buildHash} (${originalSha256})`);
   }
   let derived = bytes.toString('utf8');
   const changes = [];
-  for (const edit of edits) {
+  for (const edit of guestEntry ? [...edits, guestNavigation] : edits) {
     const offset = derived.indexOf(edit.before);
     if (offset < 0 || derived.indexOf(edit.before, offset + edit.before.length) !== -1) {
       throw new Error(`Expected exactly one bridge match: ${edit.id}`);
@@ -49,7 +56,7 @@ export function adaptClient({ source = readFileSync(snapshot) } = {}) {
     audit: {
       schemaVersion: 1,
       buildHash,
-      kind: 'network-compatibility-only',
+      kind: guestEntry ? 'network-and-guest-entry' : 'network-compatibility-only',
       original: {
         path: 'reference/2026-12-04/client.js',
         bytes: bytes.length,

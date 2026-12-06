@@ -8,6 +8,7 @@
 
 #include <openssl/rand.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>
@@ -231,10 +232,17 @@ AdminReply AdminActions::execute(std::string_view payload) {
       if (!instance) {
         return router_.maps().contains(map) ? AdminReply{200, "[]"} : error(404, "map-not-found");
       }
+      auto entities = instance->visible_entities();
+      std::erase_if(entities, [](const auto& entity) {
+        return !entity.alive || entity.kind != world::EntityKind::mob ||
+               (entity.segmented && entity.segment_leader.valid());
+      });
+      std::stable_sort(entities.begin(), entities.end(), [](const auto& first, const auto& second) {
+        return world::client_rarity(first.rarity) > world::client_rarity(second.rarity);
+      });
       out << '[';
       bool first = true;
-      for (const auto& entity : instance->visible_entities()) {
-        if (!entity.alive || entity.kind != world::EntityKind::mob || entity.segmented) continue;
+      for (const auto& entity : entities) {
         if (!first) out << ',';
         first = false;
         mob_json(out, entity);

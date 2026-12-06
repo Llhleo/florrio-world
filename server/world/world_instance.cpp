@@ -1845,13 +1845,19 @@ core::EntityId WorldInstance::spawn_mob_from_catalog(Mob kind, Rarity rarity, co
   return spawn_mob_with_radius(kind, rarity, position, sample_mob_radius(kind, rarity));
 }
 core::EntityId WorldInstance::admin_spawn_mob(Mob kind, Rarity rarity, core::Vec2 position) {
-  if (!catalog_ || !position.finite() || !map_->bounds().contains(core::aabb_around(position, 0)) ||
-      map_->shortcut(position)) {
+  if (!catalog_ || !position.finite() || !map_->bounds().contains(core::aabb_around(position, 0))) {
     return {};
   }
   const auto segments = std::max(1, catalog_->mob_behavior(kind).segment_count);
   if (store_.size() + static_cast<std::size_t>(segments) > maximum_entities) return {};
-  return spawn_mob_near(kind, rarity, position, 1);
+  if (!mob_definition(kind).rarities[rarity]) return {};
+  MobPlacementIndex placement;
+  auto* index = prepare_mob_placement(&placement);
+  const auto radius = sample_mob_radius(kind, rarity);
+  // A supplied coordinate is a search centre. The mob itself must clear
+  // walls, portals and bodies, including when the default spawn is crowded.
+  const auto point = free_near(position, radius, {}, index, kind == Mob::worm, 4096.0);
+  return point ? spawn_mob_with_radius(kind, rarity, *point, radius, index) : core::EntityId{};
 }
 
 bool WorldInstance::admin_remove_mob(core::EntityId entity) {

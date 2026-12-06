@@ -19,7 +19,7 @@ function leb(value, signed = false) {
   do {
     const byte = value & 127;
     value >>= 7;
-    if (value === 0 && (!signed || !(byte & 64))) {
+    if ((value === 0 && (!signed || !(byte & 64))) || (signed && value === -1 && (byte & 64))) {
       bytes.push(byte);
       return Buffer.from(bytes);
     }
@@ -93,9 +93,31 @@ function gateBossCandidates(body, predicateIndex) {
     body.subarray(gates[0].offset, gates[1].offset), gates[1].code, body.subarray(gates[1].offset));
 }
 
-export function adaptBossVisibility(original) {
+function replaceInstruction(body, before, after) {
+  const offset = body.indexOf(before);
+  if (offset < 0 || body.indexOf(before, offset + 1) !== -1)
+    throw new Error('Expected one native World instruction sequence');
+  return join(body.subarray(0, offset), after, body.subarray(offset + before.length));
+}
+
+function adaptGuestTitle(body) {
+  const guestStarted = 5082001;
+  // f674 selects the title screen. Start through the same native guest flag
+  // and initializer as the old Play as Guest button, before its login picker.
+  const oldLogin = join(int(-1), set(0), int(guestStarted), byte(0), int(1),
+    [0x71, 0x45, 0x0d, 1]);
+  const guestLogin = join(int(guestStarted), byte(0), [0x45, 0x04, 0x40],
+    int(guestStarted), int(1), [0x3a, 0, 0, 0x10], leb(857), [0x0b]);
+  body = replaceInstruction(body, oldLogin, guestLogin);
+  // f674 waits for the profile, then prompts unnamed players at level 11.
+  const levelGate = join(int(5160892), word(0));
+  return replaceInstruction(body, join(levelGate, int(11), [0x49]),
+    join(levelGate, int(1), [0x49]));
+}
+
+export function adaptWorldWasm(original, { guestEntry = false } = {}) {
   if (createHash('sha256').update(original).digest('hex') !== originalHash)
-    throw new Error('Unsupported native boss HUD build');
+    throw new Error('Unsupported native World build');
   const chunks = [original.subarray(0, 8)];
   let predicateIndex;
   for (let offset = 8; offset < original.length;) {
@@ -111,15 +133,27 @@ export function adaptBossVisibility(original) {
       const [count, data] = readU32(original, start);
       if (firstDefinedFunction + count !== predicateIndex)
         throw new Error('Native WASM function and code sections disagree');
-      let at = data;
-      for (let index = firstDefinedFunction; index < bossHud; ++index) {
+      const edits = new Map([[bossHud, (body) => gateBossCandidates(body, predicateIndex)]]);
+      if (guestEntry) {
+        edits.set(674, adaptGuestTitle);
+        // Original Apple and Discord navigation callbacks, including the
+        // account-link UI. A void function with no locals returns immediately.
+        edits.set(3248, () => Buffer.from([0, 0x0b]));
+        edits.set(3256, () => Buffer.from([0, 0x0b]));
+      }
+      const bodies = [leb(count + 1)];
+      let at = data, copied = data;
+      for (let index = firstDefinedFunction; index < predicateIndex; ++index) {
         const [length, begin] = readU32(original, at);
+        const edit = edits.get(index);
+        if (edit) {
+          bodies.push(original.subarray(copied, at), wrapped(edit(original.subarray(begin, begin + length))));
+          copied = begin + length;
+        }
         at = begin + length;
       }
-      const [length, begin] = readU32(original, at);
-      const body = gateBossCandidates(original.subarray(begin, begin + length), predicateIndex);
-      chunks.push(join([section], wrapped(join(leb(count + 1), original.subarray(data, at),
-        wrapped(body), original.subarray(begin + length, end), wrapped(viewportPredicate())))));
+      bodies.push(original.subarray(copied, end), wrapped(viewportPredicate()));
+      chunks.push(join([section], wrapped(join(...bodies))));
     } else {
       chunks.push(original.subarray(offset, end));
     }

@@ -31,6 +31,23 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     });
     assert.equal((await post({ action:'catalog' }, { Authorization:'Bearer invalid' })).status, 401);
     assert.equal((await post({ action:'catalog' }, { Origin:'https://cross-origin.example' })).status, 404);
+    const login = await post({ action:'login' }, { Origin:admin });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.get('set-cookie');
+    assert.match(cookie, /Max-Age=2592000; Secure; HttpOnly; SameSite=Strict/);
+    assert.ok(!cookie.includes(secret));
+    const session = cookie.split(';')[0];
+    const fromBrowser = (action, fields = {}) => fetch(`${admin}/api`, {
+      method:'POST', body:JSON.stringify({action}), headers:{
+        'Content-Type':'application/json', Origin:admin, Cookie:session, ...fields,
+      },
+    });
+    assert.equal((await fromBrowser('catalog')).status, 200);
+    assert.equal((await fromBrowser('catalog', { Origin:'' })).status, 401);
+    assert.equal((await fromBrowser('catalog', { Cookie:session + '0' })).status, 401);
+    const logout = await fromBrowser('logout');
+    assert.equal(logout.status, 200);
+    assert.match(logout.headers.get('set-cookie'), /florr_admin_session=; Max-Age=0/);
     assert.equal((await fetch(new URL('/api', host.url))).status, 404);
     assert.match(await (await fetch(admin)).text(), /Florr 私服管理/);
     const metadata = await (await post({ action:'catalog' })).json();
@@ -89,7 +106,25 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     assert.equal(spawned.status, 201);
     const mob = await spawned.json();
     const chosen = { map:'garden', slot:mob.slot, generation:mob.generation };
+    const eternal = metadata.rarities.indexOf('eternal');
+    assert.ok(rock.rarities.includes(eternal));
+    // Exact coordinate is inside a flower-only Garden shortcut. The admin
+    // action should place the mob on nearby safe ground instead of rejecting it.
+    const shortcut = { x:39640, y:18468 };
+    const high = await apply('spawn-mob', { map:'garden', type:rock.id, rarity:eternal, ...shortcut });
+    assert.equal(high.status, 201);
+    const elite = await high.json();
+    assert.equal(elite.rarity, eternal);
+    assert.ok(elite.x !== shortcut.x || elite.y !== shortcut.y);
+    const worm = metadata.mobs.find(definition => definition.name === 'Worm');
+    const segmented = await apply('spawn-mob', { map:'garden', type:worm.id, rarity:eternal });
+    assert.equal(segmented.status, 201);
+    const head = await segmented.json();
     const before = await (await apply('list-mobs', { map:'garden' })).json();
+    assert.ok(before.every((entry, index) => index === 0 || before[index - 1].rarity >= entry.rarity));
+    assert.ok(before.some(entry => entry.slot === elite.slot && entry.generation === elite.generation));
+    assert.ok(before.some(entry => entry.slot === head.slot && entry.generation === head.generation));
+    assert.equal((await apply('remove-mob', {map:'garden', slot:head.slot, generation:head.generation})).status, 200);
     assert.ok(before.some((entry) => entry.slot === mob.slot && entry.generation === mob.generation));
     assert.equal((await apply('remove-mob', { ...chosen, epoch:'old-instance' })).status, 409);
     assert.equal((await apply('remove-mob', chosen)).status, 200);

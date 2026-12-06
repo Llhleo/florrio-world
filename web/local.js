@@ -76,6 +76,13 @@
     observe({ kind: 'socket', original: value, mapped: mapped.href });
     return mapped.href;
   }
+  function allowNavigation(value) {
+    const url = new URL(value, local);
+    const provider = url.searchParams.get('oauth2');
+    return provider !== 'appleid' && provider !== 'discord' &&
+      !(url.hostname === 'appleid.apple.com' && url.pathname.startsWith('/auth/')) &&
+      !(url.hostname === 'discord.com' && url.pathname.startsWith('/api/oauth2/'));
+  }
   Object.defineProperty(window, '__worldNetworkLog', { value: log });
-  Object.defineProperty(window, '__worldLocal', { value: Object.freeze({ http, socket }) });
+  Object.defineProperty(window, '__worldLocal', { value: Object.freeze({ http, socket, allowNavigation }) });
 })();

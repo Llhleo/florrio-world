@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { root, verifyReference } from './verify.mjs';
 import { adaptClient } from './adapt.mjs';
-import { adaptBossVisibility } from './boss-visibility.mjs';
+import { adaptWorldWasm } from './boss-visibility.mjs';
 import { discoveryResponse } from './discovery.mjs';
 import { createNetworkFixture } from '../../tests/browser/network-fixture.mjs';
 
@@ -17,6 +17,7 @@ export async function startWorldHost({
   nativeBinary = path.join(root, 'build/world/native/world_host'),
   database = path.join(root, 'data/local/guests.sqlite'),
   discovery = 'normal',
+  guestEntry = process.env.WORLD_REQUIRE_PLAYER_ID === '1',
   transport,
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid World port');
@@ -29,9 +30,9 @@ export async function startWorldHost({
     path: 'web/local.js',
     contentType: 'text/javascript; charset=utf-8',
   });
-  const adapted = staticOnly ? null : adaptClient();
-  const browserWasm = staticOnly ? null : adaptBossVisibility(
-    await readFile(path.join(root, resources.get('/client.wasm').path)),
+  const adapted = staticOnly ? null : adaptClient({ guestEntry });
+  const browserWasm = staticOnly ? null : adaptWorldWasm(
+    await readFile(path.join(root, resources.get('/client.wasm').path)), { guestEntry },
   );
   const networkFixture = transport === undefined ? null : createNetworkFixture(transport);
   const csp =
@@ -214,7 +215,7 @@ export async function startWorldHost({
       child = spawn(
         nativeBinary,
         ['--port', '0', '--database', database, '--origin', new URL(url).origin],
-        { stdio: ['ignore', 'pipe', 'pipe'] },
+        { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, WORLD_REQUIRE_PLAYER_ID: guestEntry ? '1' : '0' } },
       );
       childExit = new Promise((resolve) => {
         child.once('exit', resolve);
@@ -275,7 +276,7 @@ export async function startWorldHost({
   return {
     url,
     manifest,
-    adaptation: adapted ? { ...adapted.audit, kind: 'network-and-boss-visibility',
+    adaptation: adapted ? { ...adapted.audit, kind: guestEntry ? 'network-boss-visibility-and-guest-entry' : 'network-and-boss-visibility',
       wasm: { ...adapted.audit.wasm, changed: true,
         servedSha256: createHash('sha256').update(browserWasm).digest('hex') } } : undefined,
     transport: networkFixture,
@@ -290,7 +291,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const port = Number(process.env.WORLD_PREVIEW_PORT || 8490);
   if (!Number.isInteger(port) || port < 0 || port > 65535)
     throw new Error('Invalid WORLD_PREVIEW_PORT');
-  const host = await startWorldHost({ port, staticOnly: process.argv.includes('--static') });
+  const host = await startWorldHost({ port, guestEntry: true, staticOnly: process.argv.includes('--static') });
   console.log(`World original client: ${host.url}`);
   console.log(
     host.adaptation

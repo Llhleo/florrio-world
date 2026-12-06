@@ -10,8 +10,12 @@
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
 #include <openssl/crypto.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <deque>
@@ -83,7 +87,9 @@ struct Host {
         world(florr::core::WorldInstanceId(1), startup.garden, 1, startup.content),
         router(world, startup.content),
         sessions(guests, &world, "w2-local-pickup/1:" + startup.rules.identity().sha256, &router,
-                 florr::auth::PasskeyConfig::for_origin(origin)),
+                 florr::auth::PasskeyConfig::for_origin(origin),
+                 std::string_view(std::getenv("WORLD_REQUIRE_PLAYER_ID") ?
+                                      std::getenv("WORLD_REQUIRE_PLAYER_ID") : "") == "1"),
         world_timer(io), startup(startup), intervals(startup.intervals), origin(std::move(origin)) {
     if (!startup.garden) {
       throw std::runtime_error("The host requires a compiled Garden map");
@@ -666,6 +672,97 @@ class AdminListener {
     });
   }
 
+  static constexpr std::int64_t session_seconds = 30 * 24 * 60 * 60;
+  static constexpr std::string_view cookie_name = "florr_admin_session=";
+
+  static std::int64_t now_seconds() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+  }
+
+  std::string sign_session(std::string_view payload) const {
+    std::array<unsigned char, 32> signature{};
+    unsigned size{};
+    if (!HMAC(EVP_sha256(), bearer_.data(), static_cast<int>(bearer_.size()),
+              reinterpret_cast<const unsigned char*>(payload.data()), payload.size(),
+              signature.data(), &size) || size != signature.size()) {
+      throw std::runtime_error("Admin session signing failed");
+    }
+    return florr::core::hex_encode(signature);
+  }
+
+  static std::string cookie(std::string value, std::int64_t seconds) {
+    // Use the browser's default path: /admin on the public proxy, / on loopback.
+    return std::string(cookie_name) + value + "; Max-Age=" + std::to_string(seconds) +
+           "; Secure; HttpOnly; SameSite=Strict";
+  }
+
+  std::string new_session_cookie() const {
+    std::array<unsigned char, 16> nonce{};
+    if (RAND_bytes(nonce.data(), static_cast<int>(nonce.size())) != 1) {
+      throw std::runtime_error("Admin session randomness unavailable");
+    }
+    const auto payload = std::to_string(now_seconds() + session_seconds) + "." +
+                         florr::core::hex_encode(nonce);
+    return cookie(payload + "." + sign_session(payload), session_seconds);
+  }
+
+  bool valid_session(std::string_view cookies) const {
+    while (!cookies.empty()) {
+      const auto separator = cookies.find(';');
+      auto pair = cookies.substr(0, separator);
+      if (pair.starts_with(cookie_name)) {
+        pair.remove_prefix(cookie_name.size());
+        const auto first = pair.find('.');
+        const auto last = pair.rfind('.');
+        if (first == pair.npos || first > 14 || last - first != 33 ||
+            pair.size() - last != 65) return false;
+        std::int64_t expiry{};
+        const auto end = pair.data() + first;
+        const auto parsed = std::from_chars(pair.data(), end, expiry);
+        const auto now = now_seconds();
+        if (parsed.ec != std::errc{} || parsed.ptr != end || expiry <= now ||
+            expiry > now + session_seconds) return false;
+        const auto expected = sign_session(pair.substr(0, last));
+        return CRYPTO_memcmp(expected.data(), pair.data() + last + 1, expected.size()) == 0;
+      }
+      if (separator == cookies.npos) return false;
+      cookies.remove_prefix(separator + 1);
+      const auto start = cookies.find_first_not_of(" \t");
+      if (start == cookies.npos) return false;
+      cookies.remove_prefix(start);
+    }
+    return false;
+  }
+
+  florr::app::AdminReply post(const http::request<http::string_body>& request,
+                              std::string& set_cookie) {
+    const auto supplied = request[http::field::authorization];
+    const bool bearer_ok = supplied.size() == bearer_.size() &&
+                           CRYPTO_memcmp(supplied.data(), bearer_.data(), bearer_.size()) == 0;
+    const bool same_origin = !request[http::field::origin].empty();
+    if (!bearer_ok &&
+        (!supplied.empty() || !same_origin || !valid_session(request[http::field::cookie]))) {
+      return {401, "{\"error\":\"authentication-required\"}"};
+    }
+    if (request[http::field::content_type] != "application/json") {
+      return {415, "{\"error\":\"json-required\"}"};
+    }
+    const auto json = florr::core::parse_json(request.body());
+    const auto& action = json.at("action").as_string();
+    if (action == "login") {
+      if (!bearer_ok || !same_origin) return {401, "{\"error\":\"authentication-required\"}"};
+      set_cookie = new_session_cookie();
+      return {200, "{\"ok\":true}"};
+    }
+    if (action == "logout") {
+      if (!same_origin) return {401, "{\"error\":\"authentication-required\"}"};
+      set_cookie = cookie("", 0);
+      return {200, "{\"ok\":true}"};
+    }
+    return actions_.execute(request.body());
+  }
+
   void read(std::shared_ptr<Request> client) {
     client->stream.expires_after(std::chrono::seconds(5));
     http::async_read(client->stream, client->buffer, client->parser,
@@ -676,30 +773,26 @@ class AdminListener {
         const auto origin = request[http::field::origin];
         auto reply = florr::app::AdminReply{404, "{\"error\":\"not-found\"}"};
         bool html{};
+        std::string set_cookie;
         if ((host == localhost_ || host == loopback_) &&
             (origin.empty() || origin == "http://" + std::string(host))) {
           if (request.method() == http::verb::get && request.target() == "/") {
             reply = {200, html_};
             html = true;
           } else if (request.method() == http::verb::post && request.target() == "/api") {
-            const auto supplied = request[http::field::authorization];
-            if (supplied.size() != bearer_.size() ||
-                CRYPTO_memcmp(supplied.data(), bearer_.data(), bearer_.size()) != 0) {
-              reply = {401, "{\"error\":\"authentication-required\"}"};
-            } else if (request[http::field::content_type] != "application/json") {
-              reply = {415, "{\"error\":\"json-required\"}"};
-            } else {
-              try {
-                reply = actions_.execute(request.body());
-              } catch (const std::exception&) {
-                reply = {500, "{\"error\":\"admin-operation-failed\"}"};
-              }
+            try {
+              reply = post(request, set_cookie);
+            } catch (const florr::core::JsonError&) {
+              reply = {400, "{\"error\":\"invalid-request\"}"};
+            } catch (const std::exception&) {
+              reply = {500, "{\"error\":\"admin-operation-failed\"}"};
             }
           }
         }
         auto& response = client->response;
         response.version(request.version());
         response.result(reply.status);
+        if (!set_cookie.empty()) response.set(http::field::set_cookie, set_cookie);
         response.keep_alive(false);
         response.set(http::field::cache_control, "no-store");
         response.set(http::field::content_type, html ? "text/html; charset=utf-8" : "application/json");
