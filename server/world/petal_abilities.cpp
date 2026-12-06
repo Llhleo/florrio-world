@@ -738,7 +738,7 @@ void WorldInstance::update_petals(double dt) {
             }
             if (alive < 6) {
               const auto summoned = spawn_mob_near(Mob::beetle_mummy, Rarity::mythic,
-                  owner->position, summoned_mob_radius_scale(Mob::beetle_mummy));
+                  owner->position, summoned_mob_radius_scale(Mob::beetle_mummy, Rarity::mythic));
               if (summoned.valid()) {
                 auto& minion = profiles_.at(summoned);
                 minion.owner = player->account;
@@ -803,7 +803,7 @@ void WorldInstance::update_petals(double dt) {
                 owner->position + core::Vec2{std::cos(angle), std::sin(angle)} * 60;
             const auto summoned =
                 spawn_mob_near(behavior_value.summon_kind, slot.rarity, spawn_position,
-                               summoned_mob_radius_scale(behavior_value.summon_kind));
+                               summoned_mob_radius_scale(behavior_value.summon_kind, slot.rarity));
             if (!summoned.valid()) {
               continue;
             }
@@ -812,6 +812,9 @@ void WorldInstance::update_petals(double dt) {
             summoned_profile.owner_life = slot.owner_life;
             if (slot.loadout_slot < active_loadout_slots) {
               summoned_profile.summon_loadout_slot = slot.loadout_slot;
+            }
+            if (behavior_value.summon_kind == Mob::sandstorm) {
+              summoned_profile.lifetime = elapsed_ + behavior_value.param("durationSeconds", 20);
             }
             summoned_profile.max_health *= talents.summoner;
             summoned_profile.health = summoned_profile.max_health;

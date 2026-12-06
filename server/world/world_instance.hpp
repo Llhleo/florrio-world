@@ -179,6 +179,9 @@ struct MobBrain {
   bool idle_heading_initialized{};
   double idle_curve_turn{};
   core::Vec2 movement_velocity;
+  // Friendly Sandstorms wait for sustained travel before following a heading.
+  core::Vec2 storm_owner_heading;
+  double storm_heading_seconds{};
   double wander_until{};
   double phase{};
   double attack_timer{};

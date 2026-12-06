@@ -1179,7 +1179,8 @@ void WorldInstance::break_petal(core::EntityId entity, std::string cause,
     const auto life = value->owner_life;
     const auto rarity = value->rarity;
     const auto summoned = spawn_mob_near(ability.summon_kind, rarity, position,
-                                         summoned_mob_radius_scale(ability.summon_kind), placement);
+                                         summoned_mob_radius_scale(ability.summon_kind, rarity),
+                                         placement);
     if (summoned.valid()) {
       auto& minion = profiles_.at(summoned);
       minion.owner = owner;

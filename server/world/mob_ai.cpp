@@ -1277,6 +1277,61 @@ void WorldInstance::update_mobs(double dt) {
       continue;
     }
 
+    // Stick and Magic Stick summons steer from the owner's travel, not the
+    // cursor, a nearby enemy, or the wild Sandstorm's random heading.
+    if (mob.mob == Mob::sandstorm && mob.owner.valid()) {
+      const auto* owner = players_.find_life(mob.owner_life);
+      const auto* flower = owner ? store_.find(owner->body) : nullptr;
+      const auto* flower_profile = flower ? profile(flower->id) : nullptr;
+      core::Vec2 desired;
+      if (owner && owner->phase == sim::PlayerPhase::alive && flower && flower->alive &&
+          flower_profile) {
+        const auto owner_velocity = (flower->position - flower_profile->previous_position -
+                                     flower_profile->knockback_displacement) / dt;
+        const double speed = owner_velocity.length();
+        // Community gameplay notes describe an approximately one-second
+        // sustained movement threshold; all other constants are local tuning.
+        if (speed >= 70) {
+          const auto heading = owner_velocity / speed;
+          if (heading.dot(brain.storm_owner_heading) < 0.7) {
+            brain.storm_owner_heading = heading;
+            brain.storm_heading_seconds = 0;
+          }
+          brain.storm_heading_seconds = std::min(1.0, brain.storm_heading_seconds + dt);
+          if (brain.storm_heading_seconds >= 1.0) {
+            const double phase = elapsed_ * 2.2 + (entity.slot % 97) * 2.399963;
+            const double deviation = owner->defend ? 0.08 : owner->attack ? 0.46 : 0.25;
+            const auto drift = rotate(heading, deviation * std::sin(phase));
+            const auto offset = body->position - flower->position;
+            // Drift ahead to open a path without outrunning the owner forever.
+            // A soft lateral correction keeps old storms useful after turns.
+            const double ahead = offset.dot(heading);
+            const double boost = std::clamp((420 - ahead) * 0.38, -280.0, 185.0);
+            const auto side = offset - heading * ahead;
+            desired = drift * std::clamp(speed + boost, 0.0, 680.0) -
+                      core::normalized_or(side, {}, 1e-9) * std::clamp(side.length() * 0.48, 0.0, 160.0);
+          }
+        } else {
+          brain.storm_heading_seconds = 0;
+        }
+      } else {
+        brain.storm_heading_seconds = 0;
+      }
+
+      // Exponential relaxation both retains momentum after a turn/stop and
+      // settles cleanly. Integrate it over the tick, rather than snapping.
+      constexpr double response = 4.2;
+      const double gain = -std::expm1(-response * dt);
+      const auto residual = brain.movement_velocity - desired;
+      const auto displacement = desired * dt + residual * (gain / response);
+      brain.movement_velocity = desired + residual * (1 - gain);
+      set_position(map_->resolve_mob_move(body->position, displacement, mob.radius));
+      if (brain.movement_velocity.squared_length() > 1e-9) {
+        body->facing = core::normalized_or(brain.movement_velocity, body->facing, 1e-9);
+      }
+      continue;
+    }
+
     // Egg and Crown summons have a separate PvE controller, rather than inheriting
     // wild aggression gates. Wiki priority: aggressive > neutral > passive.
     // Ant-Hell captures measure 300/350 units/s for allied ant/beetle pursuit;

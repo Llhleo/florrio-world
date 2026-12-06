@@ -3086,7 +3086,7 @@
     "durationSeconds": 20
    },
    "summary": "Summons four allied Sandstorms that live for 20 seconds.",
-   "notes": "Each Stick cycle summons up to four friendly Sandstorms lasting 20 seconds, after which they vanish and the petal runs its 4s reload plus 5s activation; the infobox ('Spawn 4x Sandstorm'), the body text and the Chinese page agree on four, while the Special line's 'eight' contradicts them. Each summon uses the Stick's rarity values (Common 30 health and 30 damage, tripling per rarity) and moves with the Sandstorm's random wander. The Chinese page adds that the owner's stance bends their path, straighter while defending and wider while attacking.",
+   "notes": "Each Stick cycle summons up to four friendly Sandstorms lasting 20 seconds, after which they vanish and the petal runs its 4s reload plus 5s activation; the infobox ('Spawn 4x Sandstorm'), the body text and the Chinese page agree on four, while the Special line's 'eight' contradicts them. Each summon uses the Stick's rarity values (Common 30 health and 30 damage, tripling per rarity) and drifts in the owner's sustained direction of travel; defense produces straighter paths and attack wider deviations. Exact steering and summon radii were not available from the original client.",
    "evidence": [
     "reference/wiki/en/petals/Mysterious_Stick.md",
     "reference/wiki/zh/petals/神秘的树枝.md"

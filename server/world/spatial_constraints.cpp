@@ -306,6 +306,10 @@ void WorldInstance::resolve_body_collisions(double dt) {
       if ((!solid(a) || !solid(b)) && !hits(a, b) && !hits(b, a)) continue;
       if (a.projectile_source == right.body->id || b.projectile_source == left.body->id ||
           a.ignore == right.body->id || b.ignore == left.body->id) continue;
+      // Player-owned Sandstorms phase through bodies. Their swept overlap
+      // still trades damage with enemies in resolve_contacts; walls stay solid.
+      if ((a.mob == Mob::sandstorm && a.owner.valid()) ||
+          (b.mob == Mob::sandstorm && b.owner.valid())) continue;
       if ((a.mob == Mob::sandstorm && b.kind == EntityKind::petal) ||
           (b.mob == Mob::sandstorm && a.kind == EntityKind::petal)) continue;
       if (maternal_egg(left, right) || maternal_egg(right, left)) continue;

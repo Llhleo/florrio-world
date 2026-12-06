@@ -400,30 +400,107 @@ void ant_hell_recorded_radii() {
 
 void ant_hell_summon_radii() {
   for (const auto kind : {w::Petal::ant_egg, w::Petal::beetle_egg}) {
-    w::WorldInstance instance(core::WorldInstanceId(61), garden(), 7, content_catalog());
-    instance.enqueue_join(core::AccountId(1), core::ConnectionId(1));
-    instance.enqueue_fixture("empty");
-    instance.step(0.05);
-    const auto* owner = instance.players().find_account(core::AccountId(1));
-    const auto egg = instance.spawn_petal_from_catalog(owner->life, kind, w::Rarity::ultra,
-                                                       instance.spawn_point(), 65, 0);
-    // Eggs hatch on break. Exercise that production path without depending on
-    // a random mob crossing an orbit during the test.
-    instance.profile(egg)->health = 0;
-    bool found = false;
-    for (int tick = 0; tick < 4 && !found; ++tick) {
+    for (const auto rarity : {w::Rarity::ultra, w::Rarity::super, w::Rarity::eternal}) {
+      w::WorldInstance instance(core::WorldInstanceId(61), garden(), 7, content_catalog());
+      instance.enqueue_join(core::AccountId(1), core::ConnectionId(1));
+      instance.enqueue_fixture("empty");
       instance.step(0.05);
-      for (const auto& entity : instance.visible_entities()) {
-        const auto* value = instance.profile(entity.id);
-        if (!value || entity.kind != w::EntityKind::mob || !value->owner.valid()) continue;
-        const double expected = kind == w::Petal::ant_egg ? 40 : 80;
-        check(entity.radius == expected && entity.collision_radius == expected,
-              "Ultra egg summon matches recorded allied radius");
-        found = true;
+      const auto* owner = instance.players().find_account(core::AccountId(1));
+      const auto egg = instance.spawn_petal_from_catalog(owner->life, kind, rarity,
+                                                         instance.spawn_point(), 65, 0);
+      // Use the production hatch-on-break path instead of making a wild mob
+      // friendly by hand; the latter doesn't run summon size selection.
+      instance.profile(egg)->health = 0;
+      bool found = false;
+      for (int tick = 0; tick < 4 && !found; ++tick) {
+        instance.step(0.05);
+        for (const auto& entity : instance.visible_entities()) {
+          const auto* value = instance.profile(entity.id);
+          if (!value || entity.kind != w::EntityKind::mob || !value->owner.valid()) continue;
+          const double expected = kind == w::Petal::ant_egg ? 40 : 80;
+          check(entity.radius == expected && entity.collision_radius == expected,
+                rarity == w::Rarity::ultra ? "Ultra egg summon matches recorded radius"
+                                           : "high-rarity egg summon keeps its compact body");
+          found = true;
+        }
+      }
+      check(found, "equipped egg materializes a friendly mob");
+    }
+  }
+}
+
+void stick_sandstorms_are_compact_and_drift() {
+  auto map = w::GardenMap::load_from_text(R"({
+    "schema":"world.compiled-map/1","mapId":"fixture","source":{"sha256":"test"},
+    "grid":{"width":500,"height":500,"tileWidth":16},
+    "bounds":{"minX":0,"minY":0,"maxX":8000,"maxY":8000},
+    "playableRegion":{"minX":0,"minY":0,"maxX":8000,"maxY":8000},"spawn":[4000,4000],
+    "collision":[],"spawnAreas":[],"checkpoints":[],"warps":[],"respawnAreas":[]
+  })");
+  w::WorldInstance instance(core::WorldInstanceId(63), std::move(map), 7, content_catalog());
+  const core::ConnectionId connection(1);
+  instance.enqueue_fixture("empty");
+  instance.enqueue_join(core::AccountId(1), connection);
+  instance.step(0.05);
+  const auto* owner = instance.players().find_account(core::AccountId(1));
+  check(owner != nullptr, "storm fixture has a player");
+  if (!owner) return;
+  const auto rarity = w::Rarity::eternal;
+  const auto wild = instance.spawn_mob_from_catalog(w::Mob::sandstorm, rarity, {6000, 6000});
+  const auto stick = instance.spawn_petal_from_catalog(owner->life, w::Petal::stick,
+                                                       rarity, instance.spawn_point(), 65, 0);
+  check(stick.valid() && wild.valid(), "fixture spawns the real Stick and a wild storm");
+  core::EntityId storm;
+  for (int tick = 0; tick < 110 && !storm.valid(); ++tick) {
+    instance.step(0.05);
+    for (const auto& event : instance.events()) {
+      if (event.type == "petal-summon" && event.cause == "sandstorm") {
+        storm = event.entity;
+        break;
       }
     }
-    check(found, "equipped egg materializes a measured allied mob");
   }
+  check(storm.valid(), "Stick spawns a Sandstorm");
+  if (!storm.valid()) return;
+  const auto live = instance.view(storm);
+  check(live && live->radius <= 60 && live->collision_radius == live->radius &&
+            live->radius <= instance.view(wild)->radius / 4,
+        "high-tier Stick storm is compact in both rendering and contact geometry");
+  const auto position = [&] {
+    const auto* body = instance.bodies().find(storm);
+    if (!body) throw std::runtime_error("Sandstorm disappeared before its 20s lifetime");
+    return body->position;
+  };
+  std::uint32_t sequence{};
+  const auto move = [&](int ticks, double angle, double distance) {
+    for (int i = 0; i < ticks; ++i) {
+      instance.enqueue_input(connection, owner->life,
+                             input(++sequence, angle, distance, sim::input_defend_bit));
+      instance.step(0.05);
+    }
+  };
+  const auto start = position();
+  move(6, 0, 12);
+  move(11, 0, 100);
+  check((position() - start).length() < 1.0,
+        "stick summon ignores minor movement and waits for sustained direction");
+  move(20, 0, 100);
+  check(position().x > start.x + 150, "sustained eastward movement drives the storm east");
+  const auto before_turn = position();
+  move(2, std::acos(-1.0), 100);
+  check(position().x > before_turn.x + 4, "storm coasts east rather than snapping on a U-turn");
+  const auto after_turn = position();
+  move(34, std::acos(-1.0), 100);
+  check(position().x < after_turn.x - 120, "sustained reversal carries the storm west");
+  const auto before_stop = position();
+  move(2, 0, 0);
+  check(position().x < before_stop.x - 4, "storm still drifts when the owner first stops");
+  move(50, 0, 0);
+  const auto rest = position();
+  move(4, 0, 0);
+  check((position() - rest).length() < 1, "an idle owner's storm settles");
+  for (int tick = 0; tick < 430; ++tick) instance.step(0.05);
+  check(!instance.view(storm), "Stick storms expire rather than accumulating indefinitely");
 }
 
 void unequipping_a_summoning_petal() {
@@ -808,6 +885,7 @@ int main() {
     mob_radii_follow_rarity();
     ant_hell_recorded_radii();
     ant_hell_summon_radii();
+    stick_sandstorms_are_compact_and_drift();
     unequipping_a_summoning_petal();
     join_move_and_duplicate();
     death_respawn_and_leave();

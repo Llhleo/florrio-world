@@ -37,12 +37,17 @@ inline constexpr std::array<double, 8> recorded_radius_multipliers{1.0, 1.2, 1.5
   return base > mythic ? mythic + (base - mythic) * 0.5 : base;
 }
 
-// Ant-Hell records Ultra allied Soldier Ants at radius 40 and Beetles at 80.
-// Apply the allied family scale to termite and beetle variants provisionally;
-// their exact original radii have not yet been captured.
-[[nodiscard]] inline double summoned_mob_radius_scale(Mob kind) {
-  return kind == Mob::ant_soldier || kind == Mob::termite_soldier ||
-         kind == Mob::beetle || kind == Mob::beetle_hel || kind == Mob::beetle_mummy ? 0.25 : 1.0;
+// Ant-Hell records Ultra allied Soldier Ants at radius 40 and Beetles at 80,
+// a quarter of the corresponding wild radii. Retain those anchors, and keep
+// petal-owned bodies compact even at Super/Eternal. The Ultra cap, the Storm
+// scale and the extension to related species are local tuning, not wire fits.
+[[nodiscard]] inline double summoned_mob_radius_scale(Mob kind, Rarity rarity) {
+  const bool compact = kind == Mob::ant_soldier || kind == Mob::termite_soldier ||
+                       kind == Mob::beetle || kind == Mob::beetle_hel ||
+                       kind == Mob::beetle_mummy || kind == Mob::sandstorm;
+  if (!compact) return 1.0;
+  const double wild = radius_for_rarity(1.0, rarity);
+  return 0.25 * (wild > 8.0 ? 8.0 / wild : 1.0);
 }
 
 }  // namespace florr::world
