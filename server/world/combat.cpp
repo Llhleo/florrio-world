@@ -1811,7 +1811,7 @@ void WorldInstance::apply_health_changes() {
       }
     }
     record("health-change", target->id, target->life, target->position, applied, change.cause,
-           change.attacker, change.owner, change.attacker_life, amount);
+           change.attacker, change.owner, change.attacker_life, amount, change.kind);
     last_damage_[change.target] = change;
     if (value->health == 0) {
       if (value->kind == EntityKind::player) {

@@ -849,6 +849,8 @@ void WorldInstance::enqueue_level(core::AccountId account, std::uint32_t level) 
 }
 unsigned WorldInstance::petal_copies(core::LifeId life, Petal kind, Rarity rarity,
                                       std::size_t index) const {
+  // Mjolnir is a single hammer, including when slot duplication is unlocked.
+  if (kind == Petal::mjolnir) return 1;
   const auto& definition = petal_definition(kind);
   const auto& rules = definition.rarities[rarity];
   const unsigned original = rules ? static_cast<unsigned>(std::max(1.0, rules->num_copies.value_or(1))) : 1;
@@ -2365,14 +2367,14 @@ void WorldInstance::apply_fixture(std::string_view name) {
 void WorldInstance::record(std::string type, core::EntityId entity, core::LifeId life,
                            core::Vec2 position, double value, std::string cause,
                            core::EntityId attacker, core::AccountId owner,
-                           core::LifeId attacker_life, double hit_damage) {
+                           core::LifeId attacker_life, double hit_damage, DamageKind damage_kind) {
   if (event_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
     throw std::overflow_error("World event sequence exhausted");
   }
   const auto* entity_profile = profile(entity);
   events_.push_back({tick_, std::move(type), entity, life, position, value, ++event_sequence_,
                      std::move(cause), attacker, owner, attacker_life,
-                     entity_profile ? entity_profile->health : 0, {}, hit_damage});
+                     entity_profile ? entity_profile->health : 0, {}, hit_damage, damage_kind});
   if (events_.size() > maximum_event_log) {
     events_.pop_front();
   }

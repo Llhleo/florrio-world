@@ -230,7 +230,7 @@
     list.replaceChildren();
     const filter = value('mob-filter').trim().toLowerCase();
     for (const entity of mobs) {
-      const text = `${entity.name} · ${tier(entity.rarity)} · #${entity.slot}:${entity.generation}`;
+      const text = `${entity.name} [${entity.sid || 'ID ' + entity.type}] · ${tier(entity.rarity)} · #${entity.slot}:${entity.generation}`;
       if (!text.toLowerCase().includes(filter)) continue;
       const button = document.createElement('button');
       button.type = 'button';
@@ -268,7 +268,7 @@
     showSelection();
     for (const [id, definitions] of [['petal',catalog.petals],['mob',catalog.mobs]]) {
       byId(id).replaceChildren(...definitions.filter((item) => item.rarities.length)
-        .map((item) => option(item.name,item.id)));
+        .map((item) => option(id === 'mob' ? `${item.name} [${item.sid || 'ID ' + item.id}]` : item.name,item.id)));
       fillTiers(id, `${id}-tier`, definitions);
     }
     byId('map').replaceChildren(...catalog.maps.map((id) => option(id,id)));

@@ -74,6 +74,10 @@ void definitions_json(std::ostream& out, const Definitions& definitions, Include
     first = false;
     out << "{\"id\":" << id(definition.kind) << ",\"name\":";
     quote(out, definition.name);
+    if constexpr (requires { world::mob_sid(definition.kind); }) {
+      out << ",\"sid\":";
+      quote(out, world::mob_sid(definition.kind));
+    }
     out << ",\"rarities\":[";
     bool first_rarity = true;
     for (const auto& rarity : world::rarity_registry) {
@@ -92,6 +96,8 @@ void mob_json(std::ostream& out, const world::WorldEntityView& entity) {
       << ",\"type\":" << world::client_mob(entity.mob)
       << ",\"rarity\":" << world::client_rarity(entity.rarity) << ",\"name\":";
   quote(out, entity.name);
+  out << ",\"sid\":";
+  quote(out, world::mob_sid(entity.mob));
   out << ",\"x\":" << entity.position.x << ",\"y\":" << entity.position.y << '}';
 }
 }  // namespace

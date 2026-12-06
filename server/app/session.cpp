@@ -2093,7 +2093,9 @@ Result Session::tick_world() {
       const auto damage = pending.event.hit_damage > 0 ? pending.event.hit_damage
                                                        : -pending.event.value;
       if (pending.show_number) {
-        commands.push_back(wire::damage_number_command(pending.handle, damage));
+        const std::uint8_t kind = pending.event.damage_kind == world::DamageKind::poison ? 1
+            : pending.event.damage_kind == world::DamageKind::lightning ? 2 : 0;
+        commands.push_back(wire::combat_number_command(pending.handle, damage, kind));
       }
       // Recorded snapshots keep every damage number, but flash each target
       // only for its first hit in that projection (before later hits merge).
