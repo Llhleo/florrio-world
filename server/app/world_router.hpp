@@ -54,7 +54,7 @@ class WorldRouter {
   bool restore_map(core::AccountId account, const std::string& map);
   // The authenticated start-page session checks discovery and idle state.
   bool select_start_map(core::AccountId account, const std::string& map);
-  void step(double dt);
+  void step(double dt, bool throttle_idle = false);
   TransferOperation transfer(core::AccountId account, core::ConnectionId connection,
                              core::LifeId expected_life, std::string destination,
                              std::string destination_point, std::string key = {});
@@ -65,6 +65,7 @@ class WorldRouter {
   bool position_at_warp(core::AccountId account, std::uint32_t object_id);
 
  private:
+  unsigned idle_step_{};
   world::WorldInstance* ensure_world(const std::string& map);
   static std::optional<core::Vec2> safe_point(const world::GardenMap& map, core::Vec2 origin);
   world::WorldInstance& primary_;

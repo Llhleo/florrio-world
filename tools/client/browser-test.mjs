@@ -324,19 +324,30 @@ const cases = {
       database: path.join(temporary, 'chat.sqlite'),
     });
     const observed = await observedPage(browser, host.url);
+    let peer;
     try {
       await guest(observed);
       await ready(observed);
       await waitVisibleWorld(observed.page);
       await observed.page.mouse.move(640, 450);
-      const before = (await nativeSession()).session;
+      const group = (await nativeSession()).session.group;
+      const senderState = async () => (await nativeSession()).state.connections
+        .find(item => item.kind === 'game' && item.session.group === group)?.session;
+      peer = await observedPage(browser, host.url);
+      await guest(peer);
+      await ready(peer);
+      await waitVisibleWorld(peer.page);
+      await peer.page.mouse.move(640, 450);
+      await peer.page.keyboard.press('Enter');
+      await observed.page.bringToFront();
+      const before = await senderState();
       await observed.page.keyboard.press('Enter');
       await observed.page.keyboard.type('hello');
       await observed.page.keyboard.press('Enter');
       const deadline = Date.now() + 10000;
       let delivered;
       do {
-        delivered = (await nativeSession()).session;
+        delivered = await senderState();
         if (delivered.requestAck > before.requestAck && delivered.unsupportedTypes === 0) break;
         await observed.page.waitForTimeout(80);
       } while (Date.now() < deadline);
@@ -354,6 +365,12 @@ const cases = {
         'Ordinary chat displayed the unsupported-action notice',
       );
 
+      await waitFor(peer.page, () => window.__worldProbe.labels.some(text => text.includes(': hello')),
+        'peer sees the message in the native chat feed');
+      await observed.page.bringToFront();
+      await waitFor(observed.page, () => window.__worldProbe.labels.some(text => /ID: Guest \(#\d+\)/.test(text)),
+        'native chat displays the public ID');
+
       // Chat used to stop the cumulative reliable ACK at chat command. Real
       // movement after closing the chat box proves later input records
       // continue through the same queue.
@@ -361,7 +378,7 @@ const cases = {
       const moveDeadline = Date.now() + 10000;
       let moved;
       do {
-        moved = (await nativeSession()).session;
+        moved = await senderState();
         if (moved.bodyX > delivered.bodyX + 5) break;
         await observed.page.waitForTimeout(80);
       } while (Date.now() < moveDeadline);
@@ -369,6 +386,7 @@ const cases = {
       assert.equal(moved.unsupportedTypes, 0, 'Post-chat input emitted unsupported feedback');
       await capture(observed, 'W1-chat');
     } finally {
+      await peer?.context.close();
       await observed.context.close();
     }
   },

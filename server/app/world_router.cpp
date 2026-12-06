@@ -251,11 +251,18 @@ void WorldRouter::confirm_projection(core::AccountId account,
     }
   }
 }
-void WorldRouter::step(double dt) {
-  // No observers are needed for a world's clock or ecology to keep advancing.
+void WorldRouter::step(double dt, bool throttle_idle) {
+  // Empty maps keep advancing at a cheaper cadence. A joining or connected
+  // player receives the usual simulation step immediately.
+  constexpr unsigned idle_stride = 4;
+  idle_step_ = (idle_step_ + 1) % idle_stride;
   for (const auto& [name, instance] : worlds_) {
     (void)name;
-    instance->step(dt);
+    if (!throttle_idle || instance->has_player_work()) {
+      instance->step(dt);
+    } else if (idle_step_ == 0) {
+      instance->step(dt * idle_stride);
+    }
   }
   struct Trigger {
     core::AccountId account;

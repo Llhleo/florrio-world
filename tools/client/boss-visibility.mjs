@@ -115,11 +115,20 @@ function adaptGuestTitle(body) {
     join(levelGate, int(1), [0x49]));
 }
 
+function gateRarePetalParticles(body, flagIndex) {
+  // f1971 is the native petal effect loop. The early rarity rejection is
+  // followed by the emitter timer (+28) and number of live particles (+32).
+  const rarityGate = join(get(11), byte(13), [0x22, 8], int(8), [0x49, 0x0d, 0]);
+  const suppress = join([0x23], leb(flagIndex), [0x04, 0x40],
+    get(11), int(0), [0x3a, 0, 32, 0x0c, 1, 0x0b]);
+  return replaceInstruction(body, rarityGate, join(rarityGate, suppress));
+}
+
 export function adaptWorldWasm(original, { guestEntry = false } = {}) {
   if (createHash('sha256').update(original).digest('hex') !== originalHash)
     throw new Error('Unsupported native World build');
   const chunks = [original.subarray(0, 8)];
-  let predicateIndex;
+  let predicateIndex, particleFlagIndex;
   for (let offset = 8; offset < original.length;) {
     const section = original[offset];
     const [size, start] = readU32(original, offset + 1);
@@ -129,11 +138,24 @@ export function adaptWorldWasm(original, { guestEntry = false } = {}) {
       predicateIndex = firstDefinedFunction + count;
       // 4 is the existing (i32, i32) -> i32 function signature.
       chunks.push(join([section], wrapped(join(leb(count + 1), original.subarray(data, end), leb(4)))));
+    } else if (section === 6) {
+      const [count, data] = readU32(original, start);
+      // The frozen module imports functions and no globals.
+      particleFlagIndex = count;
+      chunks.push(join([section], wrapped(join(leb(count + 1), original.subarray(data, end),
+        [0x7f, 1], int(0), [0x0b]))));
+    } else if (section === 7) {
+      const [count, data] = readU32(original, start);
+      if (particleFlagIndex === undefined) throw new Error('Missing native WASM global section');
+      const name = Buffer.from('world_hide_rare_petal_particles');
+      chunks.push(join([section], wrapped(join(leb(count + 1), original.subarray(data, end),
+        wrapped(name), [3], leb(particleFlagIndex)))));
     } else if (section === 10) {
       const [count, data] = readU32(original, start);
       if (firstDefinedFunction + count !== predicateIndex)
         throw new Error('Native WASM function and code sections disagree');
       const edits = new Map([[bossHud, (body) => gateBossCandidates(body, predicateIndex)]]);
+      edits.set(1971, (body) => gateRarePetalParticles(body, particleFlagIndex));
       if (guestEntry) {
         edits.set(674, adaptGuestTitle);
         // Original Apple and Discord navigation callbacks, including the

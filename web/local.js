@@ -83,6 +83,18 @@
       !(url.hostname === 'appleid.apple.com' && url.pathname.startsWith('/auth/')) &&
       !(url.hostname === 'discord.com' && url.pathname.startsWith('/api/oauth2/'));
   }
+  const particleSetting = 'world_hide_rare_petal_particles';
+  function applyGraphics() {
+    const flag = window.Module?.asm?.world_hide_rare_petal_particles;
+    if (flag) flag.value = window.localStorage.getItem(particleSetting) === '1' ? 1 : 0;
+  }
+  const particles = local.searchParams.get('rare-particles');
+  if (particles === 'off' || particles === 'on') {
+    window.localStorage.setItem(particleSetting, particles === 'off' ? '1' : '0');
+  }
+  window.addEventListener('storage', event => {
+    if (event.key === particleSetting) applyGraphics();
+  });
   Object.defineProperty(window, '__worldNetworkLog', { value: log });
-  Object.defineProperty(window, '__worldLocal', { value: Object.freeze({ http, socket, allowNavigation }) });
+  Object.defineProperty(window, '__worldLocal', { value: Object.freeze({ http, socket, allowNavigation, applyGraphics }) });
 })();

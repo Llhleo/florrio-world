@@ -154,6 +154,7 @@ class Guests {
                       int rarity, std::int64_t count = 1,
                       const std::string& rules_version = "w2-local-pickup/1");
   [[nodiscard]] std::vector<InventoryEntry> inventory(const std::string& token) const;
+  [[nodiscard]] std::int64_t public_player_id(const std::string& token) const;
   [[nodiscard]] std::vector<AdminPlayer> admin_players(std::int64_t after) const;
   [[nodiscard]] std::optional<std::string> admin_player_token(std::int64_t id) const;
   EconomyResult admin_set_item(const std::string& token, const std::string& operation,

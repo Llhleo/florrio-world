@@ -81,6 +81,7 @@ struct Host {
   std::uint64_t queue_overflows{}, projection_failures{};
   std::size_t maximum_queued_bytes{}, maximum_queued_frames{};
   std::size_t ecology_budget{};
+  const bool throttle_idle = env_enabled("WORLD_THROTTLE_IDLE");
   static bool env_enabled(const char* key) {
     const auto* value = std::getenv(key);
     return value && std::string_view(value) == "1";
@@ -172,7 +173,7 @@ struct Host {
   }
   void advance_world(std::size_t steps) {
     for (std::size_t step = 0; step < steps; ++step) {
-      router.step(static_cast<double>(intervals.simulation_step) / 1e9);
+      router.step(static_cast<double>(intervals.simulation_step) / 1e9, throttle_idle && !manual_clock);
       publish_elapsed += intervals.simulation_step;
       if (publish_elapsed < intervals.publish) {
         continue;
@@ -186,6 +187,7 @@ struct Host {
         }
         try {
           connection->deliver(connection->app.tick());
+          if (!connection->stopped && !connection->closing) connection->deliver(connection->app.drain_chat());
         } catch (const std::exception&) {
           ++projection_failures;
           connection->deliver({{}, true, "World projection failed"});

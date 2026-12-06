@@ -56,7 +56,10 @@
       window.Module = {
         canvas,
         locateFile: (name) => '/' + name,
-        onRuntimeInitialized: () => { document.getElementById('loading').style.display='none'; },
+        onRuntimeInitialized: () => {
+          window.__worldLocal?.applyGraphics();
+          document.getElementById('loading').style.display='none';
+        },
         onAbort: () => {
           document.getElementById('loading').style.display='none';
           document.getElementById('canvas').style.display='none';

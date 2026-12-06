@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <map>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <set>
@@ -45,6 +46,9 @@ struct LogicalSession {
   auth::Challenge passkey_challenge;
   std::uint32_t epoch{}, world_tick{}, last_confirmed_tick{}, request_ack{}, reliable_sequence{2};
   std::uint32_t last_projection_tick{};
+  std::int64_t public_player_id{};
+  std::deque<std::string> chat_inbox;
+  std::chrono::steady_clock::time_point last_chat{};
   // The original client opens on a start page until it asks to play. This
   // session state is the server's authority over that transition; it is not
   // inferred from a view flag or written into browser memory.
@@ -179,6 +183,7 @@ class Session {
   Result tick();
   bool publishes() const;
   Result notice(std::string message);
+  Result drain_chat();
   Result project(ProjectionStep step);
   // Development-only fixture control: forget the consumer's confirmed tick and
   // the replayable projection backlog so the next resume exercises the
@@ -204,6 +209,7 @@ class Session {
   std::uint64_t received_{}, sent_{};
   Result unsupported(std::uint64_t code, std::string reason);
   void leave_world();
+  void submit_chat(std::span<const std::uint8_t> payload);
   Result tick_world();
   Result resume_world();
   void append_profile_update(std::vector<Bytes>& frames, std::uint32_t tick);

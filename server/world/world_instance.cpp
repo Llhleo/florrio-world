@@ -1279,11 +1279,12 @@ void WorldInstance::update_spawn_areas() {
     return;
   }
 
-  rebuild_index(false);
   auto population = std::size_t{};
   for (const auto& slot : spawn_slots_) {
     population += slot.population;
   }
+  if (population >= ecology_budget_) return;
+  rebuild_index(false);
   for (std::size_t index = 0; index < spawn_slots_.size(); ++index) {
     auto& slot = spawn_slots_[index];
     const auto& area = *slot.area;
@@ -1412,6 +1413,15 @@ void WorldInstance::rebuild_index(bool include_dead) const {
       entity_index_.insert(id.slot, core::aabb_around(body->position, value.radius));
     }
   }
+}
+
+bool WorldInstance::has_player_work() const {
+  return !join_queue_.empty() || !leave_queue_.empty() || !expire_queue_.empty() ||
+         !respawn_queue_.empty() || !kill_queue_.empty() || !input_queue_.empty() ||
+         !rescue_queue_.empty() || fixture_requested_.has_value() ||
+         std::ranges::any_of(players_.records(), [](const auto& entry) {
+           return entry.second.controller.valid();
+         });
 }
 
 void WorldInstance::step(double dt) {

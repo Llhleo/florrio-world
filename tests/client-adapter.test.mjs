@@ -10,7 +10,11 @@ function environment(origin = 'http://localhost:8490/') {
   const storage = new Map([['florrio_tutorial', 'in-progress']]);
   const window = {
     location: { href: origin },
-    localStorage: { setItem: (key, value) => storage.set(key, value) },
+    localStorage: {
+      getItem: key => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+    },
+    addEventListener() {},
   };
   const events = [];
   window.__worldObserve = (event) => events.push(event);
@@ -20,6 +24,17 @@ function environment(origin = 'http://localhost:8490/') {
 
 test('local startup completes the tutorial before the frozen runtime loads', () => {
   assert.equal(environment().storage.get('florrio_tutorial'), 'complete');
+});
+
+test('the rare-particle preference controls only the exported native effect flag', () => {
+  const { window, storage } = environment('https://localhost/?rare-particles=off');
+  const flag = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+  window.Module = { asm: { world_hide_rare_petal_particles: flag } };
+  window.__worldLocal.applyGraphics();
+  assert.equal(flag.value, 1);
+  storage.set('world_hide_rare_petal_particles', '0');
+  window.__worldLocal.applyGraphics();
+  assert.equal(flag.value, 0);
 });
 
 test('only the frozen JS can produce an auditable network adaptation', () => {

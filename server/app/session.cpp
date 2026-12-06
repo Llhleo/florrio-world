@@ -68,6 +68,35 @@ std::uint16_t home_map_mask(store::Guests& guests, const LogicalSession& state,
   }
   return mask;
 }
+std::string player_label(const LogicalSession& state) {
+  return (state.name.empty() ? "Guest" : state.name) + " (#" +
+         std::to_string(state.public_player_id) + ")";
+}
+
+void queue_chat(LogicalSession& state, std::string text) {
+  constexpr std::size_t limit = 24;
+  if (state.chat_inbox.size() == limit) state.chat_inbox.pop_front();
+  state.chat_inbox.push_back(std::move(text));
+}
+
+bool valid_chat_text(std::string_view text) {
+  for (std::size_t i = 0; i < text.size();) {
+    const auto first = static_cast<unsigned char>(text[i++]);
+    if (first < 32 || first == 127) return false;
+    if (first < 128) continue;
+    const unsigned size = first < 0xc2 ? 0 : first < 0xe0 ? 1 :
+                          first < 0xf0 ? 2 : first <= 0xf4 ? 3 : 0;
+    if (size == 0 || size > text.size() - i) return false;
+    const auto next = static_cast<unsigned char>(text[i]);
+    if ((first == 0xe0 && next < 0xa0) || (first == 0xed && next >= 0xa0) ||
+        (first == 0xf0 && next < 0x90) || (first == 0xf4 && next >= 0x90)) return false;
+    for (unsigned j = 0; j < size; ++j) {
+      if ((static_cast<unsigned char>(text[i++]) & 0xc0) != 0x80) return false;
+    }
+  }
+  return true;
+}
+
 core::AccountId account_from_token(std::string_view token) {
   // Visitor tokens are opaque credentials; the account identity is a stable
   // non-reversible projection so the world never stores the credential itself.
@@ -786,6 +815,8 @@ void Sessions::bind_identity(LogicalSession& state, const std::string& identity)
   state.identity = identity;
   state.quick_start_maps = quick_start_maps_;
   state.name = guests_.name(identity);
+  state.public_player_id = guests_.public_player_id(identity);
+  state.chat_inbox.clear();
   state.account = account_from_token(identity);
   load_equipment(guests_, state);
   const auto saved_world = guests_.world_progress(identity);
@@ -1043,6 +1074,41 @@ std::string Session::select_start_map(std::uint32_t selector) {
   sync_world();
   return {};
 }
+void Session::submit_chat(std::span<const std::uint8_t> payload) {
+  wire::Reader fields(payload);
+  auto text = fields.cstring();
+  const auto channel = fields.varuint();
+  const auto target = fields.cstring();
+  const auto start = text.find_first_not_of(' ');
+  if (start == std::string::npos || text.size() > 240 || !valid_chat_text(text)) return;
+  text = text.substr(start, text.find_last_not_of(' ') - start + 1);
+  const auto now = std::chrono::steady_clock::now();
+  if (now - state_->last_chat < std::chrono::milliseconds(900)) return;
+  state_->last_chat = now;
+  if (!state_->playing || !state_->world) return;
+  if (channel != 0 || !target.empty()) {
+    queue_chat(*state_, "Chat supports the Local channel.");
+    return;
+  }
+  // Native text supports markup. Chat text is literal and cannot set styles.
+  std::replace(text.begin(), text.end(), '<', '[');
+  std::replace(text.begin(), text.end(), '>', ']');
+  const auto line = player_label(*state_) + ": " + text;
+  const auto* sender = state_->world->bodies().find(state_->body);
+  if (!sender) return;
+  constexpr double local_radius = 1800;
+  for (const auto& [identity, weak] : sessions_.by_identity_) {
+    (void)identity;
+    const auto peer = weak.lock();
+    if (!peer || !peer->playing || peer->connections.empty() || peer->world != state_->world)
+      continue;
+    const auto* receiver = peer->world->bodies().find(peer->body);
+    if (receiver && (receiver->position - sender->position).length() <= local_radius) {
+      queue_chat(*peer, line);
+    }
+  }
+}
+
 Result Session::receive(std::span<const std::uint8_t> bytes) {
   if (closed_) {
     return {{}, true, {}};
@@ -1296,6 +1362,7 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
             // is never inferred from a client-side gate or written into the
             // browser. The next publisher tick commits the spawn records.
             state_->playing = true;
+            queue_chat(*state_, "ID: " + player_label(*state_));
             state_->spawn_pending = true;
             state_->control_connection = connection_;
             if (auto* world = state_->world; world != nullptr) {
@@ -1364,6 +1431,7 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
               settings_changed = true;
             }
           }
+          if (request.command == client_command::chat) submit_chat(request.payload);
           if (request.command == client_command::nickname) {
             // The original title dialog submits its permanent nickname as one
             // C string. Accept it once, persist it, and project the accepted
@@ -2279,6 +2347,19 @@ Result Session::tick() {
   sent_ += frames.size();
   return {std::move(frames), false, {}};
 }
+Result Session::drain_chat() {
+  if (!publishes() || !sessions_.current(state_) || state_->chat_inbox.empty()) return {};
+  // Command 46 appends a line to the frozen client's native chat feed.
+  std::vector<wire::ReliableCommand> commands;
+  commands.reserve(state_->chat_inbox.size());
+  for (const auto& line : state_->chat_inbox) {
+    commands.push_back({++state_->reliable_sequence, wire::notice_command(line)});
+  }
+  state_->chat_inbox.clear();
+  ++sent_;
+  return {{codec_.encode_server(wire::reliable_frame(state_->epoch, commands))}, false, {}};
+}
+
 Result Session::notice(std::string message) {
   if (!publishes()) {
     throw std::logic_error("Notice requires the publishing session");

@@ -129,6 +129,20 @@ test('World resource host and native socket boundaries', { timeout: 30000 }, asy
     });
     const host = await startWorldHost({ database: path.join(directory, 'production.sqlite') });
     hosts.push(host);
+    await t.test('production WASM compresses and revalidates by variant', async () => {
+      const url = new URL('client.wasm', host.url);
+      const plain = await fetch(url, { method: 'HEAD', headers: { 'Accept-Encoding': 'gzip;q=0' } });
+      const compressed = await fetch(url, { headers: { 'Accept-Encoding': 'gzip' } });
+      assert.equal(compressed.headers.get('content-encoding'), 'gzip');
+      assert.equal(compressed.headers.get('vary'), 'Accept-Encoding');
+      assert.ok(Number(compressed.headers.get('content-length')) < Number(plain.headers.get('content-length')));
+      assert.equal(createHash('sha256').update(Buffer.from(await compressed.arrayBuffer())).digest('hex'),
+        host.adaptation.wasm.servedSha256);
+      const cached = await fetch(url, { headers: {
+        'Accept-Encoding': 'gzip', 'If-None-Match': compressed.headers.get('etag'),
+      } });
+      assert.equal(cached.status, 304);
+    });
     await t.test('local discovery and production routes are explicit', async () => {
       const page = await (await fetch(host.url)).text();
       assert.ok(page.indexOf('/local.js') < page.indexOf('/client.js'));

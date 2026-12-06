@@ -619,6 +619,13 @@ std::vector<EquipmentEntry> Guests::equipment(const std::string& token) const {
   return read_equipment(db_, token);
 }
 
+std::int64_t Guests::public_player_id(const std::string& token) const {
+  std::lock_guard lock(mutex_);
+  Statement query(db_, "SELECT rowid FROM guests WHERE token=?1");
+  query.text(db_, 1, token);
+  return query.step(db_) == SQLITE_ROW ? sqlite3_column_int64(query.value, 0) : 0;
+}
+
 std::vector<AdminPlayer> Guests::admin_players(std::int64_t after) const {
   std::lock_guard lock(mutex_);
   Statement query(db_, "SELECT g.rowid,coalesce(p.name,'') FROM guests g "

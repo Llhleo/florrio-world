@@ -1,6 +1,8 @@
 import http from 'node:http';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -19,6 +21,7 @@ export async function startWorldHost({
   discovery = 'normal',
   guestEntry = process.env.WORLD_REQUIRE_PLAYER_ID === '1',
   quickStartMaps = process.env.WORLD_QUICK_START_MAPS === '1',
+  throttleIdle = process.env.WORLD_THROTTLE_IDLE === '1',
   transport,
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid World port');
@@ -31,10 +34,15 @@ export async function startWorldHost({
     path: 'web/local.js',
     contentType: 'text/javascript; charset=utf-8',
   });
+  resources.set('/graphics', { path: 'web/graphics.html', contentType: 'text/html; charset=utf-8' });
   const adapted = staticOnly ? null : adaptClient({ guestEntry });
   const browserWasm = staticOnly ? null : adaptWorldWasm(
     await readFile(path.join(root, resources.get('/client.wasm').path)), { guestEntry },
   );
+  // Encode once at startup. A version-specific ETag makes repeat opens
+  // cheap while still checking for a newer private-client adaptation.
+  const wasmGzip = browserWasm && await promisify(gzip)(browserWasm, { level: 5 });
+  const wasmIdentity = browserWasm && createHash('sha256').update(browserWasm).digest('hex');
   const networkFixture = transport === undefined ? null : createNetworkFixture(transport);
   const csp =
     "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'";
@@ -110,6 +118,33 @@ export async function startWorldHost({
       request.pipe(upstream);
       return;
     }
+    if (route === '/client.wasm' && browserWasm) {
+      const encoded = (request.headers['accept-encoding'] || '').split(',').some(entry => {
+        const [encoding, ...parameters] = entry.trim().toLowerCase().split(';');
+        if (encoding !== 'gzip') return false;
+        const quality = parameters.find(value => value.trim().startsWith('q='));
+        return !quality || Number(quality.split('=')[1]) > 0;
+      });
+      const body = encoded ? wasmGzip : browserWasm;
+      const etag = `"${wasmIdentity}${encoded ? '-gzip' : ''}"`;
+      const headers = {
+        'Cache-Control': 'no-cache',
+        Vary: 'Accept-Encoding',
+        ETag: etag,
+        'Content-Type': 'application/wasm',
+        'X-Content-Type-Options': 'nosniff',
+        ...(encoded ? { 'Content-Encoding': 'gzip' } : {}),
+      };
+      const unchanged = (request.headers['if-none-match'] || '').split(',')
+        .some(value => value.trim() === etag || value.trim() === '*');
+      if (unchanged) {
+        response.writeHead(304, headers).end();
+      } else {
+        response.writeHead(200, { ...headers, 'Content-Length': body.length });
+        response.end(request.method === 'HEAD' ? undefined : body);
+      }
+      return;
+    }
     const resource = resources.get(route);
     if (!resource) {
       response.writeHead(404).end('Unknown local resource');
@@ -119,8 +154,6 @@ export async function startWorldHost({
       let body =
         route === '/client.js' && adapted
           ? Buffer.from(adapted.source)
-          : route === '/client.wasm' && browserWasm
-          ? browserWasm
           : await readFile(path.join(root, resource.path));
       if (route === '/' && adapted)
         body = Buffer.from(
@@ -222,6 +255,7 @@ export async function startWorldHost({
             ...process.env,
             WORLD_REQUIRE_PLAYER_ID: guestEntry ? '1' : '0',
             WORLD_QUICK_START_MAPS: quickStartMaps ? '1' : '0',
+            WORLD_THROTTLE_IDLE: throttleIdle ? '1' : '0',
           },
         },
       );
@@ -286,7 +320,7 @@ export async function startWorldHost({
     manifest,
     adaptation: adapted ? { ...adapted.audit, kind: guestEntry ? 'network-boss-visibility-and-guest-entry' : 'network-and-boss-visibility',
       wasm: { ...adapted.audit.wasm, changed: true,
-        servedSha256: createHash('sha256').update(browserWasm).digest('hex') } } : undefined,
+        servedSha256: wasmIdentity } } : undefined,
     transport: networkFixture,
     close,
     get nativeLog() {
@@ -300,7 +334,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (!Number.isInteger(port) || port < 0 || port > 65535)
     throw new Error('Invalid WORLD_PREVIEW_PORT');
   const host = await startWorldHost({
-    port, guestEntry: true, quickStartMaps: true, staticOnly: process.argv.includes('--static'),
+    port, guestEntry: true, quickStartMaps: true, throttleIdle: true, staticOnly: process.argv.includes('--static'),
   });
   console.log(`World original client: ${host.url}`);
   console.log(

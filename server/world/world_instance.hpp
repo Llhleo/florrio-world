@@ -511,6 +511,7 @@ class WorldInstance {
   void expire_account(core::AccountId account);
   void enqueue_fixture(std::string name = "default");
   void step(double dt);
+  [[nodiscard]] bool has_player_work() const;
 
   [[nodiscard]] std::optional<WorldEntityView> view(core::EntityId id) const;
   [[nodiscard]] std::vector<WorldEntityView> visible_entities() const;
