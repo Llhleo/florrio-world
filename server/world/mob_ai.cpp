@@ -239,7 +239,9 @@ void WorldInstance::mob_summon(core::EntityId entity, EntityProfile& mob, MobBra
   if (mob.mob == Mob::ant_queen && !brain.target.valid()) return;
   const auto spawn_child = [&](Mob kind, Rarity rarity, int ordinal, int count) {
     if (store_.size() >= maximum_entities) return core::EntityId{};
-    const double angle = tau * static_cast<double>(ordinal) / static_cast<double>(std::max(1, count));
+    const double angle = tau * (mob.mob == Mob::bush
+        ? rng_.unit(core::RngStream::ecology)
+        : static_cast<double>(ordinal) / static_cast<double>(std::max(1, count)));
     const auto position =
         mob.mob == Mob::ant_hole ? origin
         : mob.mob == Mob::ant_queen && kind == Mob::ant_egg
@@ -377,9 +379,27 @@ void WorldInstance::mob_summon(core::EntityId entity, EntityProfile& mob, MobBra
   Rarity child_rarity = mob.rarity;
   if (mob.mob == Mob::ant_queen || mob.mob == Mob::hornet || mob.mob == Mob::wasp) {
     child_rarity = static_cast<Rarity>(std::max(0, static_cast<int>(client_rarity(mob.rarity)) - 1));
-  } else if (mob.mob == Mob::rock) {
+  } else if (mob.mob == Mob::rock || (mob.mob == Mob::bubble && mob.rarity == Rarity::super)) {
     child_rarity = mob.rarity == Rarity::super && rng_.unit(core::RngStream::ecology) < 0.5
                        ? Rarity::mythic : Rarity::ultra;
+  } else if (mob.mob == Mob::bush) {
+    // The Jungle encounter uses a pool of Ultra species. The catalogue stores
+    // one summon entry per species rather than a distinct attack for each.
+    child_rarity = Rarity::ultra;
+    std::vector<const MobAbility*> candidates;
+    for (const auto& ability : brain.behavior->abilities) {
+      if (ability.kind == MobAbilityKind::summon && ability.trigger == MobTrigger::on_damage &&
+          ability.active_for(mob.rarity) && ability.summon_kind != Mob::none &&
+          mob_definition(ability.summon_kind).rarities[child_rarity]) {
+        candidates.push_back(&ability);
+      }
+    }
+    if (candidates.empty()) return;
+    const auto index = static_cast<std::size_t>(
+        rng_.unit(core::RngStream::ecology) * candidates.size());
+    summon = candidates[std::min(index, candidates.size() - 1)];
+  } else if (mob.mob == Mob::beetle_pharaoh) {
+    child_rarity = mob.rarity == Rarity::super ? Rarity::mythic : Rarity::ultra;
   }
   const auto& summon_definition = mob_definition(summon->summon_kind);
   if (!summon_definition.rarities[child_rarity]) {
@@ -397,7 +417,7 @@ void WorldInstance::mob_summon(core::EntityId entity, EntityProfile& mob, MobBra
   for (const auto& [child_id, child_brain] : mob_brains_) {
     const auto* child = profile(child_id);
     if (child && child->health > 0 && child_brain.summoner == entity &&
-        (child->mob == summon->summon_kind ||
+        (mob.mob == Mob::bush || child->mob == summon->summon_kind ||
          (mob.mob == Mob::ant_queen && child->mob == Mob::ant_soldier))) ++alive;
   }
   if (alive >= maximum) {

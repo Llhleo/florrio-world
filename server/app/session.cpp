@@ -833,7 +833,7 @@ bool Sessions::current(const std::shared_ptr<LogicalSession>& state) const {
   const auto found = by_identity_.find(state->identity);
   return found != by_identity_.end() && found->second.lock() == state;
 }
-void Sessions::refresh_admin_equipment(const std::string& identity) {
+void Sessions::refresh_admin_equipment(const std::string& identity, bool progression) {
   const auto found = by_identity_.find(identity);
   if (found == by_identity_.end()) return;
   const auto state = found->second.lock();
@@ -841,6 +841,11 @@ void Sessions::refresh_admin_equipment(const std::string& identity) {
   load_equipment(guests_, *state);
   state->last_equipment.erase(state->body);
   if (state->world && state->world->catalog()) {
+    if (progression) {
+      state->world->enqueue_level(state->account,
+                                  world::level_from_experience(guests_.experience(identity)));
+      state->world->enqueue_talents(state->account, guests_.talents(identity));
+    }
     state->world->enqueue_loadout(state->account, world_loadout(state->equipment));
   }
 }

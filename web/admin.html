@@ -31,6 +31,8 @@
   details { margin:12px 0; }
   summary { cursor:pointer; padding:7px 0; }
   small { color:#b7c8bb; }
+  .player-check { display:flex; align-items:center; gap:10px; padding:5px 2px; }
+  .player-check input { width:auto; margin:0; }
   @media (max-width:730px) { #workspace { grid-template-columns:1fr; } }
 </style>
 <h1>Florr 私服管理</h1>
@@ -49,6 +51,16 @@
       <div class="actions"><button>读取玩家</button><button id="next-players" type="button">更多玩家</button></div>
     </form>
     <label>从玩家列表选择<select id="players"><option value="">选择玩家</option></select></label>
+    <details>
+      <summary>批量全解锁</summary>
+      <div class="actions">
+        <button id="select-players" type="button">勾选已加载玩家</button>
+        <button id="clear-selection" type="button">清空选择</button>
+        <button id="unlock-players" class="primary" type="button" disabled>解锁所选玩家</button>
+      </div>
+      <div id="bulk-players" class="results" aria-label="批量解锁玩家"></div>
+      <small>升至 200 级，开放 10 个主槽和 10 个备用槽，补齐全装备至每种至少 20 件。保留 TP 预算内的原有天赋。</small>
+    </details>
     <form id="item-form" hidden>
       <div class="row"><label>花瓣<select id="petal" required></select></label><label>稀有度<select id="petal-tier" required></select></label></div>
       <div class="row"><label>新库存总数<input id="amount" type="number" min="0" max="4294967295" required /></label>
@@ -79,10 +91,12 @@
   const option = (name, id) => new Option(name, id);
   let token = '', catalog, playerId, player, mobs = [], selectedMob, after = '0';
   let busy = false;
+  const selection = new Set();
   const errorText = {
     'authentication-required':'管理令牌错误', 'reload-admin':'服务已重启，请刷新页面后重新连接',
     'player-not-found':'找不到该玩家', 'locked-slot':'该玩家尚未解锁此槽位',
     'mob-not-found':'怪物已离开或死亡，请刷新列表', 'unsafe-or-occupied-spawn':'附近没有可用的生成位置',
+    'invalid-player-selection':'每次请选择 1 至 100 名玩家',
     'invalid-admin-item':'请检查库存数量和槽位', 'invalid-request':'请核对输入值',
   };
   async function api(action, input = {}) {
@@ -122,10 +136,29 @@
       item.type === Number(value('petal')) && item.rarity === Number(value('petal-tier')));
     byId('amount').value = owned?.count ?? 0;
   }
+  function showSelection() {
+    const count = selection.size;
+    const button = byId('unlock-players');
+    button.disabled = count === 0 || count > 100;
+    button.textContent = count ? `解锁 ${count} 名玩家` : '解锁所选玩家';
+  }
   async function loadPlayers() {
     const list = await api('players', {after});
     for (const {id,name: nickname} of list) {
-      byId('players').add(option(nickname ? `#${id} · ${nickname}` : `#${id}`, id));
+      const name = nickname ? `#${id} · ${nickname}` : `#${id}`;
+      byId('players').add(option(name, id));
+      const row = document.createElement('label');
+      row.className = 'player-check';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = id;
+      box.onchange = () => {
+        if (box.checked) selection.add(id);
+        else selection.delete(id);
+        showSelection();
+      };
+      row.append(box, name);
+      byId('bulk-players').append(row);
     }
     if (list.length) after = list.at(-1).id;
     byId('next-players').hidden = list.length < 100;
@@ -205,6 +238,22 @@
     await loadPlayer();
   });
   byId('next-players').onclick = run(loadPlayers);
+  for (const [id, checked] of [['select-players', true], ['clear-selection', false]]) {
+    byId(id).onclick = () => {
+      for (const box of byId('bulk-players').querySelectorAll('input')) {
+        box.checked = checked;
+        box.onchange();
+      }
+    };
+  }
+  byId('unlock-players').onclick = run(async () => {
+    const players = [...selection];
+    if (!confirm(`为所选 ${players.length} 名玩家解锁？槽位天赋优先，超出 TP 预算的旧天赋会被退还。`)) return;
+    const result = await api('unlock-players', {players});
+    if (players.includes(playerId) && !byId('item-form').hidden) await loadPlayer();
+    const adjusted = result.adjustedTalents ? `，其中 ${result.adjustedTalents} 人的超支天赋已调整` : '';
+    status(`已解锁 ${result.players} 名玩家，每人补齐 ${result.variants} 种装备组合${adjusted}`);
+  });
   byId('petal').onchange = () => { fillTiers('petal','petal-tier',catalog.petals); showAmount(); };
   byId('petal-tier').onchange = showAmount;
   byId('item-form').onsubmit = run(async () => {

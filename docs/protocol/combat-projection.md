@@ -1,6 +1,6 @@
 # Frozen-client combat projection
 
-Current build: `367f7f58cf1d58cdab9c5375804f83d84adb471f`, WASM SHA-256 `0eac9565f03db5cb53bd4efb5eeef9625d5ce96ea39e13d19e122f1ab4d31d10` (observed 2026-12-04). The original WASM and native rendering remain unchanged. The server emits ordinary world and reliable records; observers only read memory and canvas.
+Current build: `367f7f58cf1d58cdab9c5375804f83d84adb471f`, archived WASM SHA-256 `0eac9565f03db5cb53bd4efb5eeef9625d5ce96ea39e13d19e122f1ab4d31d10` (observed 2026-12-04). The playable host derives a viewport check for both Super+ candidate loops in native `f2391`. It compares the mob's world circle with the native camera's current canvas bounds, including zoom. World interest, combat, and packet encoding retain their existing behaviour.
 
 The current numeric registry is `server/wire/protocol.hpp`; JS diagnostics use `tools/client/protocol.mjs`. The complete current field dictionary is [projection-fields.json](projection-fields.json). Original comparison evidence is in `reference/2026-12-04/evidence/client-update/`, with semantic consumer corrections taking priority over provisional branch matching.
 

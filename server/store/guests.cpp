@@ -222,6 +222,7 @@ core::TalentSet read_talents(sqlite3* db, const std::string& token) {
   return result;
 }
 
+
 bool valid_nickname(const std::string& value) {
   if (value.size() < 3 || value.size() > 13) {
     return false;
@@ -258,6 +259,37 @@ std::vector<EquipmentEntry> read_equipment(sqlite3* db, const std::string& token
   }
   return result;
 }
+void write_talents(sqlite3* db, const std::string& token,
+                   const core::TalentSet& after, std::size_t old_slots) {
+  Statement remove(db, "DELETE FROM talents WHERE account=?1");
+  remove.text(db, 1, token);
+  remove.step(db);
+  for (const auto id : after) {
+    Statement insert(db, "INSERT INTO talents(account,id) VALUES(?1,?2)");
+    insert.text(db, 1, token);
+    insert.integer(db, 2, id);
+    insert.step(db);
+  }
+  const auto new_slots = core::talent_effects(after).slots;
+  if (new_slots != old_slots) {
+    const auto equipped = read_equipment(db, token);
+    Statement clear(db, "DELETE FROM equipment WHERE account=?1");
+    clear.text(db, 1, token);
+    clear.step(db);
+    for (const auto& item : equipped) {
+      const bool reserve = item.slot >= old_slots;
+      const auto index = reserve ? item.slot - old_slots : item.slot;
+      if (index >= new_slots) continue;
+      Statement insert(db, "INSERT INTO equipment(account,slot,type,rarity) VALUES(?1,?2,?3,?4)");
+      insert.text(db, 1, token);
+      insert.integer(db, 2, index + (reserve ? new_slots : 0));
+      insert.integer(db, 3, item.type);
+      insert.integer(db, 4, item.rarity);
+      insert.step(db);
+    }
+  }
+}
+
 std::int64_t owned(sqlite3* db, const std::string& token, std::uint32_t type, int rarity) {
   Statement query(db, "SELECT count FROM inventory WHERE account=?1 AND type=?2 AND rarity=?3");
   query.text(db, 1, token);
@@ -671,6 +703,67 @@ core::TalentSet Guests::talents(const std::string& token) const {
   return read_talents(db_, token);
 }
 
+std::optional<std::size_t> Guests::admin_unlock_players(
+    const std::vector<std::string>& players, const std::vector<InventoryEntry>& items) {
+  constexpr auto maximum_level_xp = core::level_experience_thresholds.back();
+  constexpr std::uint32_t talent_budget = 399;
+  const core::TalentSet all_slots{7, 8, 9, 10, 11};
+  std::lock_guard lock(mutex_);
+  Transaction transaction(db_);
+  Statement profile(db_, "SELECT experience FROM profiles WHERE account=?1");
+  Statement balance(db_, "INSERT INTO inventory(account,type,rarity,count) VALUES(?1,?2,?3,?4) "
+                         "ON CONFLICT(account,type,rarity) DO UPDATE SET count=excluded.count "
+                         "WHERE inventory.count<excluded.count");
+  Statement update(db_, "UPDATE profiles SET experience=max(experience,?2),version=version+1 "
+                        "WHERE account=?1");
+  std::size_t adjusted{};
+  for (const auto& token : players) {
+    profile.text(db_, 1, token);
+    if (profile.step(db_) != SQLITE_ROW) return std::nullopt;
+    bool changed = sqlite3_column_int64(profile.value, 0) < maximum_level_xp;
+    check(sqlite3_reset(profile.value), db_);
+    const auto before = read_talents(db_, token);
+    auto after = all_slots;
+    auto budget = talent_budget;
+    for (const auto id : all_slots) budget -= core::talent_definition(id)->cost;
+    // Keep the player's selections whenever they still fit after granting
+    // slots. Iterate until no more dependent nodes can be kept.
+    for (auto previous_size = std::size_t{}; previous_size != after.size();) {
+      previous_size = after.size();
+      for (const auto id : before) {
+        const auto* talent = core::talent_definition(id);
+        if (!talent || after.contains(id) || talent->cost > budget) continue;
+        if (!std::ranges::all_of(talent->deps, [&](auto parent) { return after.contains(parent); }))
+          continue;
+        after.insert(id);
+        budget -= talent->cost;
+      }
+    }
+    if (after != before) {
+      if (!std::ranges::includes(after, before)) ++adjusted;
+      write_talents(db_, token, after, core::talent_effects(before).slots);
+      changed = true;
+    }
+    for (const auto& item : items) {
+      balance.text(db_, 1, token);
+      balance.integer(db_, 2, item.type);
+      balance.integer(db_, 3, item.rarity);
+      balance.integer(db_, 4, item.count);
+      balance.step(db_);
+      changed |= sqlite3_changes(db_) != 0;
+      check(sqlite3_reset(balance.value), db_);
+    }
+    if (changed) {
+      update.text(db_, 1, token);
+      update.integer(db_, 2, maximum_level_xp);
+      update.step(db_);
+      check(sqlite3_reset(update.value), db_);
+    }
+  }
+  transaction.commit();
+  return adjusted;
+}
+
 EconomyResult Guests::change_talents(const std::string& token, const std::string& key,
                                     std::optional<std::uint32_t> talent, bool unlock) {
   if (!bounded_text(key, 256) || (talent && !core::talent_definition(*talent))) {
@@ -725,33 +818,7 @@ EconomyResult Guests::change_talents(const std::string& token, const std::string
       }
     } while (removed);
   }
-  Statement remove(db_, "DELETE FROM talents WHERE account=?1");
-  remove.text(db_, 1, token);
-  remove.step(db_);
-  for (const auto id : after) {
-    Statement insert(db_, "INSERT INTO talents(account,id) VALUES(?1,?2)");
-    insert.text(db_, 1, token);
-    insert.integer(db_, 2, id);
-    insert.step(db_);
-  }
-  const auto new_slots = core::talent_effects(after).slots;
-  if (new_slots != old_slots) {
-    const auto equipped = read_equipment(db_, token);
-    Statement clear(db_, "DELETE FROM equipment WHERE account=?1");
-    clear.text(db_, 1, token);
-    clear.step(db_);
-    for (const auto& item : equipped) {
-      const bool reserve = item.slot >= old_slots;
-      const auto index = reserve ? item.slot - old_slots : item.slot;
-      if (index >= new_slots) continue;
-      Statement insert(db_, "INSERT INTO equipment(account,slot,type,rarity) VALUES(?1,?2,?3,?4)");
-      insert.text(db_, 1, token);
-      insert.integer(db_, 2, index + (reserve ? new_slots : 0));
-      insert.integer(db_, 3, item.type);
-      insert.integer(db_, 4, item.rarity);
-      insert.step(db_);
-    }
-  }
+  write_talents(db_, token, after, old_slots);
   EconomyResult result;
   result.success = true;
   finish_economy(db_, token, key, fingerprint, result);

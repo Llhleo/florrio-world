@@ -15,10 +15,11 @@
       @font-face { font-family: Game; font-style: normal; font-weight: 700; src: url('/Ubuntu-B.ttf') format('truetype'); }
       :root { --sat: env(safe-area-inset-top); --sar: env(safe-area-inset-right); --sab: env(safe-area-inset-bottom); --sal: env(safe-area-inset-left); }
       html,body,#canvas { border:0; margin:0; padding:0; overflow:hidden; }
+      html,body { overscroll-behavior:none; }
       body { background:#181818; position:fixed; width:100%; height:100%; }
       #canvas,#canvasOverlay { position:fixed; inset:0; width:100%; height:100%; width:100dvw; height:100dvh; }
       /* Keep browser pan and pinch gestures from interrupting the game's touch controls. */
-      #canvas { touch-action:none; }
+      #canvas { touch-action:none; -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
       #canvasOverlay { pointer-events:none; }
       #canvas[data-fake-landscape="true"],#textInputContainer[data-fake-landscape="true"] { width:100dvh; height:100dvw; transform:translate(100dvw,0) rotate(90deg); transform-origin:left top; }
       #textInputContainer { position:fixed; pointer-events:none; }
@@ -44,10 +45,16 @@
     <div id="textInputContainer"></div>
     <div id="local-network-status" role="status" hidden></div>
     <script>
-      // This shell is ours. The separate client.js and client.wasm are unmodified.
+      // The local host serves the native client with its network and boss visibility adaptations.
+      const canvas = document.getElementById('canvas');
+      // Cancel browser scrolling at the canvas, before the native TouchEvent
+      // listener runs. Leave taps and events over text fields alone.
+      canvas.addEventListener('touchmove', (event) => {
+        if (event.cancelable) event.preventDefault();
+      }, { passive: false, capture: true });
       window.cp6 = {};
       window.Module = {
-        canvas: document.getElementById('canvas'),
+        canvas,
         locateFile: (name) => '/' + name,
         onRuntimeInitialized: () => { document.getElementById('loading').style.display='none'; },
         onAbort: () => {

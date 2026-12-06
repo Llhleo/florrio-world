@@ -9,6 +9,7 @@
 #include <iostream>
 #include <memory>
 #include <numbers>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -455,6 +456,37 @@ void ant_hole_lifetime_budget() {
         "healing and damaging an Ant Hole again cannot replenish spent ant waves");
   check(instance->profile(second)->health == instance->profile(second)->max_health,
         "a second hole's population is independent of the damaged hole");
+}
+
+void bush_summons_ultra_jungle_mobs() {
+  auto instance = calibration_world();
+  const core::Vec2 position{4500, 3000};
+  const auto bush = instance->spawn_mob_from_catalog(w::Mob::bush, w::Rarity::super, position);
+  instance->profile(bush)->armor = 0;
+  step(*instance, 24);
+  check(events(*instance, "mob-summon") == 0, "undamaged Super Bush stays quiet");
+  const std::set allowed{w::Mob::firefly, w::Mob::leafbug, w::Mob::mantis,
+                         w::Mob::termite_soldier, w::Mob::wasp};
+  std::set<w::Mob> observed;
+  for (int repeat = 0; repeat < 20; ++repeat) {
+    const auto& flower = player(*instance);
+    const auto hit = instance->spawn_entity(w::EntityKind::projectile, "Bush provoker", position,
+                                            4, 100, flower.account, flower.life);
+    instance->profile(hit)->damage = 20;
+    instance->profile(hit)->lifetime = 1;
+    instance->step(0.05);
+    instance->erase_entity(hit);
+    instance->step(0.05);
+    for (const auto& entity : instance->visible_entities()) {
+      if (entity.kind != w::EntityKind::mob || entity.id == bush) continue;
+      check(entity.rarity == w::Rarity::ultra && allowed.contains(entity.mob),
+            "Super Bush releases only Ultra members of its Jungle spawn pool");
+      observed.insert(entity.mob);
+      instance->erase_entity(entity.id);
+    }
+    step(*instance, 41);
+  }
+  check(observed.size() >= 3, "damage procs sample multiple species from the Bush pool");
 }
 
 void queen_eggs_and_hornet_parent_caps() {
@@ -1960,6 +1992,7 @@ int main() {
     structure_summons();
     recorded_ant_hell_motion();
     ant_hole_lifetime_budget();
+    bush_summons_ultra_jungle_mobs();
     queen_eggs_and_hornet_parent_caps();
     queen_laying_and_hatch_positions();
     worm_surface_cycle();

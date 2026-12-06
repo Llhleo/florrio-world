@@ -211,6 +211,10 @@ const cases = {
       await page.goto(host.url);
       await page.evaluate(() => {
         window.touchPointerEvents = [];
+        window.nativeTouchMoves = [];
+        document.addEventListener('touchmove', (event) => {
+          window.nativeTouchMoves.push(event.defaultPrevented);
+        });
         for (const type of ['pointercancel', 'pointerup']) {
           document.getElementById('canvas').addEventListener(type, (event) => {
             if (event.pointerType === 'touch') window.touchPointerEvents.push(type);
@@ -230,6 +234,9 @@ const cases = {
       await dispatch('touchEnd', []);
       const events = await page.evaluate(() => window.touchPointerEvents);
       assert.deepEqual(events, ['pointerup', 'pointerup'], 'Browser took over a canvas gesture');
+      const moves = await page.evaluate(() => window.nativeTouchMoves);
+      assert.ok(moves.length > 0 && moves.every(Boolean),
+        'Native touch events bubble after the canvas blocks the browser gesture');
     } finally {
       await context.close();
     }

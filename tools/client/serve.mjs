@@ -1,11 +1,13 @@
 import http from 'node:http';
 import net from 'node:net';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { root, verifyReference } from './verify.mjs';
 import { adaptClient } from './adapt.mjs';
+import { adaptBossVisibility } from './boss-visibility.mjs';
 import { discoveryResponse } from './discovery.mjs';
 import { createNetworkFixture } from '../../tests/browser/network-fixture.mjs';
 
@@ -28,6 +30,9 @@ export async function startWorldHost({
     contentType: 'text/javascript; charset=utf-8',
   });
   const adapted = staticOnly ? null : adaptClient();
+  const browserWasm = staticOnly ? null : adaptBossVisibility(
+    await readFile(path.join(root, resources.get('/client.wasm').path)),
+  );
   const networkFixture = transport === undefined ? null : createNetworkFixture(transport);
   const csp =
     "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'";
@@ -112,6 +117,8 @@ export async function startWorldHost({
       let body =
         route === '/client.js' && adapted
           ? Buffer.from(adapted.source)
+          : route === '/client.wasm' && browserWasm
+          ? browserWasm
           : await readFile(path.join(root, resource.path));
       if (route === '/' && adapted)
         body = Buffer.from(
@@ -268,7 +275,9 @@ export async function startWorldHost({
   return {
     url,
     manifest,
-    adaptation: adapted?.audit,
+    adaptation: adapted ? { ...adapted.audit, kind: 'network-and-boss-visibility',
+      wasm: { ...adapted.audit.wasm, changed: true,
+        servedSha256: createHash('sha256').update(browserWasm).digest('hex') } } : undefined,
     transport: networkFixture,
     close,
     get nativeLog() {

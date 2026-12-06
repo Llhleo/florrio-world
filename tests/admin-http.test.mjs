@@ -52,6 +52,37 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     assert.ok(!profile.inventory.some((entry) => entry.type === 5));
     assert.ok(!profile.equipment.some((entry) => entry.type === 5));
     assert.equal((await apply('clear-slot', { player, slot:1, requestId:'clear-basic' })).status, 200);
+    const unlockDb = new DatabaseSync(database);
+    const selectedIdentity = randomBytes(32).toString('hex');
+    const otherIdentity = randomBytes(32).toString('hex');
+    for (const token of [selectedIdentity, otherIdentity]) {
+      unlockDb.prepare('INSERT INTO guests(token) VALUES(?)').run(token);
+      unlockDb.prepare('INSERT INTO profiles(account) VALUES(?)').run(token);
+    }
+    const second = String(unlockDb.prepare('SELECT rowid id FROM guests WHERE token=?')
+      .get(selectedIdentity).id);
+    unlockDb.prepare('INSERT INTO inventory(account,type,rarity,count) VALUES(?,1,0,41)')
+      .run(selectedIdentity);
+    unlockDb.close();
+    assert.equal((await apply('unlock-players', { players:[player, '99999'] })).status, 404);
+    assert.equal((await (await apply('player', { player })).json()).slots, 10);
+    const batch = await apply('unlock-players', { players:[player, second, player] });
+    assert.equal(batch.status, 200);
+    assert.deepEqual(await batch.json(), { players:2, variants:1030, adjustedTalents:0 });
+    assert.equal((await apply('unlock-players', { players:[player, second] })).status, 200);
+    for (const id of [player, second]) {
+      const unlocked = await (await apply('player', { player:id })).json();
+      assert.equal(unlocked.slots, 20);
+      assert.equal(unlocked.inventory.filter(item => item.count >= 20).length, 1030);
+    }
+    const saved = new DatabaseSync(database);
+    assert.equal(saved.prepare('SELECT experience FROM profiles WHERE account=?')
+      .get(selectedIdentity).experience, 43191237795805);
+    assert.equal(saved.prepare('SELECT count FROM inventory WHERE account=? AND type=1 AND rarity=0')
+      .get(selectedIdentity).count, 41);
+    assert.equal(saved.prepare('SELECT count(*) AS n FROM inventory WHERE account=?')
+      .get(otherIdentity).n, 0);
+    saved.close();
     const rock = metadata.mobs.find((definition) => definition.name === 'Rock');
     assert.ok(rock);
     const spawned = await apply('spawn-mob', { map:'garden', type:rock.id, rarity:rock.rarities[0] });

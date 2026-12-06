@@ -11,6 +11,7 @@
 #include <array>
 #include <charconv>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -150,6 +151,33 @@ AdminReply AdminActions::execute(std::string_view payload) {
       return {200, out.str()};
     }
     if (request.at("epoch").as_string() != epoch_) return error(409, "reload-admin");
+    if (action == "unlock-players") {
+      const auto& selected = request.at("players").items();
+      if (selected.empty() || selected.size() > 100) return error(400, "invalid-player-selection");
+      std::set<std::int64_t> ids;
+      for (const auto& value : selected) ids.insert(player_number(value));
+      std::vector<std::string> players;
+      for (const auto id : ids) {
+        const auto identity = guests_.admin_player_token(id);
+        if (!identity) return error(404, "player-not-found");
+        players.push_back(*identity);
+      }
+      std::vector<store::InventoryEntry> items;
+      for (const auto& petal : catalog_.petals()) {
+        if (petal.kind == world::Petal::none) continue;
+        for (const auto& tier : world::rarity_registry) {
+          const auto& row = petal.rarities[tier.kind];
+          if (row && row->exported)
+            items.push_back({world::client_petal(petal.kind), static_cast<int>(tier.client_id), 20});
+        }
+      }
+      const auto adjusted = guests_.admin_unlock_players(players, items);
+      if (!adjusted) return error(404, "player-not-found");
+      for (const auto& identity : players) sessions_.refresh_admin_equipment(identity, true);
+      out << "{\"players\":" << players.size() << ",\"variants\":" << items.size()
+          << ",\"adjustedTalents\":" << *adjusted << '}';
+      return {200, out.str()};
+    }
     if (action == "player" || action == "set-item" || action == "clear-slot") {
       const auto identity = guests_.admin_player_token(player_number(request.at("player")));
       if (!identity) return error(404, "player-not-found");
