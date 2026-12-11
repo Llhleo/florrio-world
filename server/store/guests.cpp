@@ -1,6 +1,7 @@
 #include "store/guests.hpp"
 
 #include "core/hash.hpp"
+#include "store/password.hpp"
 #include "core/level_stats.hpp"
 
 #include <algorithm>
@@ -357,7 +358,9 @@ constexpr char prerelease_migration_13[] =
 constexpr char compatible_server_settings[] =
     "CREATE TABLE IF NOT EXISTS server_settings(id INTEGER PRIMARY KEY CHECK(id=1),"
     "talent_limit INTEGER NOT NULL CHECK(talent_limit BETWEEN 45 AND 10000));"
-    "INSERT OR IGNORE INTO server_settings VALUES(1,399);";
+    "INSERT OR IGNORE INTO server_settings VALUES(1,399);"
+    "CREATE TABLE IF NOT EXISTS full_unlock_accounts("
+    "account TEXT PRIMARY KEY REFERENCES guests(token) ON DELETE CASCADE);";
 
 std::uint32_t read_talent_limit(sqlite3* db) {
   Statement query(db, "SELECT talent_limit FROM server_settings WHERE id=1");
@@ -367,6 +370,23 @@ std::uint32_t read_talent_limit(sqlite3* db) {
   const auto limit = sqlite3_column_int64(query.value, 0);
   if (limit < 45 || limit > 10000) throw std::runtime_error("Invalid talent limit");
   return static_cast<std::uint32_t>(limit);
+}
+
+std::uint32_t full_tree_talent_limit() {
+  static const auto cost = [] {
+    std::uint32_t total{};
+    for (const auto& talent : core::talent_definitions()) total += talent.cost;
+    return total;
+  }();
+  return cost;
+}
+
+std::uint32_t account_talent_limit(sqlite3* db, const std::string& token) {
+  const auto global = read_talent_limit(db);
+  if (!bounded_text(token, 64) || global >= full_tree_talent_limit()) return global;
+  Statement query(db, "SELECT 1 FROM full_unlock_accounts WHERE account=?1");
+  query.text(db, 1, token);
+  return query.step(db) == SQLITE_ROW ? full_tree_talent_limit() : global;
 }
 
 void normalize_prerelease_settings_schema(sqlite3* db) {
@@ -490,6 +510,15 @@ Guests::Guests(const std::filesystem::path& path) {
     // without reverting any progress made while running the new server.
     execute(db_, compatible_server_settings);
     (void)read_talent_limit(db_);
+    // Keep additive settings outside the versioned account schema, including server_settings:
+    // older versions INSERT into that original table without an explicit column list.
+    execute(db_, "CREATE TABLE IF NOT EXISTS drop_settings("
+                 "id INTEGER PRIMARY KEY CHECK(id=1),base_multiplier INTEGER NOT NULL "
+                 "CHECK(typeof(base_multiplier)='integer' AND base_multiplier BETWEEN 1 AND 4294967295));"
+                 "INSERT OR IGNORE INTO drop_settings(id,base_multiplier) VALUES(1,1);");
+    Statement drop_config(db_, "SELECT base_multiplier FROM drop_settings WHERE id=1");
+    if (drop_config.step(db_) != SQLITE_ROW) throw std::runtime_error("Missing drop settings");
+    drop_multiplier_.store(static_cast<std::uint32_t>(sqlite3_column_int64(drop_config.value, 0)));
     migration.commit();
   } catch (...) {
     sqlite3_close(db_);
@@ -527,6 +556,78 @@ Guest Guests::identify(const std::string& token) {
   transaction.commit();
   ensure_starter_locked(guest.token);
   return guest;
+}
+
+void Guests::enable_password_accounts() {
+  std::lock_guard lock(mutex_);
+  execute(db_, "CREATE TABLE IF NOT EXISTS account_passwords("
+               "account TEXT PRIMARY KEY REFERENCES profiles(account),"
+               "scheme TEXT NOT NULL CHECK(scheme='scrypt/1'),"
+               "salt TEXT NOT NULL CHECK(length(salt)=32),"
+               "digest TEXT NOT NULL CHECK(length(digest)=64));");
+}
+
+AccountResult Guests::register_account(const std::string& value, const std::string& password) {
+  if (!valid_nickname(value)) {
+    return {false, {}, {}, "invalid-name"};
+  }
+  if (!valid_password(password)) {
+    return {false, {}, {}, "invalid-password"};
+  }
+  // Password work must happen outside the shared store lock.
+  const auto verifier = hash_password(password);
+  std::lock_guard lock(mutex_);
+  const auto token = new_password_account_token();
+  {
+    Transaction transaction(db_);
+    Statement taken(db_, "SELECT account FROM profiles WHERE name=?1 COLLATE NOCASE");
+    taken.text(db_, 1, value);
+    if (taken.step(db_) == SQLITE_ROW) {
+      return {false, {}, {}, "name-taken"};
+    }
+    Statement guest(db_, "INSERT INTO guests(token) VALUES(?1)");
+    guest.text(db_, 1, token);
+    guest.step(db_);
+    Statement profile(db_, "INSERT INTO profiles(account,name,version) VALUES(?1,?2,1)");
+    profile.text(db_, 1, token);
+    profile.text(db_, 2, value);
+    profile.step(db_);
+    Statement credential(db_, "INSERT INTO account_passwords(account,scheme,salt,digest) "
+                              "VALUES(?1,'scrypt/1',?2,?3)");
+    credential.text(db_, 1, token);
+    credential.text(db_, 2, verifier.salt);
+    credential.text(db_, 3, verifier.digest);
+    credential.step(db_);
+    transaction.commit();
+  }
+  ensure_starter_locked(token);
+  return {true, token, value, {}};
+}
+
+AccountResult Guests::account_token(const std::string& value, const std::string& password) const {
+  if (!valid_nickname(value) || !valid_password(password)) {
+    return {false, {}, {}, "invalid-credentials"};
+  }
+  AccountResult result;
+  // Unknown names take the same password derivation path as registered names.
+  PasswordHash verifier{std::string(32, '0'), std::string(64, '0')};
+  {
+    std::lock_guard lock(mutex_);
+    Statement query(db_, "SELECT p.account,p.name,a.salt,a.digest FROM profiles p "
+                         "JOIN account_passwords a ON a.account=p.account "
+                         "WHERE p.name=?1 COLLATE NOCASE AND a.scheme='scrypt/1'");
+    query.text(db_, 1, value);
+    if (query.step(db_) == SQLITE_ROW) {
+      result.token = column_text(query.value, 0);
+      result.name = column_text(query.value, 1);
+      verifier = {column_text(query.value, 2), column_text(query.value, 3)};
+    }
+  }
+  if (!verify_password(password, verifier) || result.token.empty()) {
+    return {false, {}, {}, "invalid-credentials"};
+  }
+  result.success = true;
+  return result;
 }
 
 bool Guests::has_passkey(const std::string& token) const {
@@ -671,11 +772,27 @@ std::int64_t Guests::public_player_id(const std::string& token) const {
   return query.step(db_) == SQLITE_ROW ? sqlite3_column_int64(query.value, 0) : 0;
 }
 
-std::vector<AdminPlayer> Guests::admin_players(std::int64_t after) const {
+AdminRosterCounts Guests::admin_roster_counts() const {
   std::lock_guard lock(mutex_);
-  Statement query(db_, "SELECT g.rowid,coalesce(p.name,'') FROM guests g "
-                       "JOIN profiles p ON p.account=g.token WHERE g.rowid>?1 "
-                       "ORDER BY g.rowid LIMIT 100");
+  // profiles.account references guests.token. A token without a saved profile is
+  // absent from the editable roster; an old max-level profile is not a grant.
+  // Both counts see the same SQLite snapshot. COUNT(*) on profiles avoids
+  // checking every player's inventory or performing a per-player entitlement lookup.
+  Statement query(db_, "SELECT (SELECT count(*) FROM profiles),"
+                       "(SELECT count(*) FROM full_unlock_accounts u "
+                       "JOIN profiles p ON p.account=u.account)");
+  if (query.step(db_) != SQLITE_ROW) throw std::runtime_error("Missing roster totals");
+  return {sqlite3_column_int64(query.value, 0), sqlite3_column_int64(query.value, 1)};
+}
+
+std::vector<AdminPlayer> Guests::admin_players(std::int64_t after, bool locked_only) const {
+  std::lock_guard lock(mutex_);
+  Statement query(db_, locked_only
+      ? "SELECT g.rowid,coalesce(p.name,'') FROM guests g JOIN profiles p ON p.account=g.token "
+        "WHERE g.rowid>?1 AND NOT EXISTS(SELECT 1 FROM full_unlock_accounts u WHERE u.account=g.token) "
+        "ORDER BY g.rowid LIMIT 100"
+      : "SELECT g.rowid,coalesce(p.name,'') FROM guests g JOIN profiles p ON p.account=g.token "
+        "WHERE g.rowid>?1 ORDER BY g.rowid LIMIT 100");
   query.integer(db_, 1, after);
   std::vector<AdminPlayer> players;
   while (query.step(db_) == SQLITE_ROW) {
@@ -755,9 +872,23 @@ core::TalentSet Guests::talents(const std::string& token) const {
   return read_talents(db_, token);
 }
 
-std::uint32_t Guests::talent_limit() const {
+std::uint32_t Guests::talent_limit(const std::string& token) const {
   std::lock_guard lock(mutex_);
-  return read_talent_limit(db_);
+  return account_talent_limit(db_, token);
+}
+
+bool Guests::set_base_drop_multiplier(std::uint32_t expected, std::uint32_t value) {
+  if (!expected || !value) return false;
+  std::lock_guard lock(mutex_);
+  Transaction transaction(db_);
+  Statement update(db_, "UPDATE drop_settings SET base_multiplier=?1 WHERE id=1 AND base_multiplier=?2");
+  update.integer(db_, 1, value);
+  update.integer(db_, 2, expected);
+  update.step(db_);
+  if (sqlite3_changes(db_) != 1) return false;
+  transaction.commit();
+  drop_multiplier_.store(value);
+  return true;
 }
 
 bool Guests::set_talent_limit(std::uint32_t limit) {
@@ -778,7 +909,9 @@ std::optional<std::size_t> Guests::admin_unlock_players(
   const core::TalentSet all_slots{7, 8, 9, 10, 11};
   std::lock_guard lock(mutex_);
   Transaction transaction(db_);
-  const auto talent_budget = read_talent_limit(db_);
+  const auto talent_budget = std::max(read_talent_limit(db_), full_tree_talent_limit());
+  Statement grant_limit(db_, "INSERT INTO full_unlock_accounts(account) VALUES(?1) "
+                             "ON CONFLICT(account) DO NOTHING");
   Statement profile(db_, "SELECT experience FROM profiles WHERE account=?1");
   Statement balance(db_, "INSERT INTO inventory(account,type,rarity,count) VALUES(?1,?2,?3,?4) "
                          "ON CONFLICT(account,type,rarity) DO UPDATE SET count=excluded.count "
@@ -791,6 +924,10 @@ std::optional<std::size_t> Guests::admin_unlock_players(
     if (profile.step(db_) != SQLITE_ROW) return std::nullopt;
     bool changed = sqlite3_column_int64(profile.value, 0) < maximum_level_xp;
     check(sqlite3_reset(profile.value), db_);
+    grant_limit.text(db_, 1, token);
+    grant_limit.step(db_);
+    changed |= sqlite3_changes(db_) != 0;
+    check(sqlite3_reset(grant_limit.value), db_);
     const auto before = read_talents(db_, token);
     auto after = all_slots;
     auto budget = talent_budget;
@@ -880,7 +1017,7 @@ EconomyResult Guests::change_talents(const std::string& token, const std::string
     }
     const auto level = core::level_from_experience(sqlite3_column_int64(profile.value, 0));
     const auto earned = static_cast<std::uint32_t>(level - 1 + level / 5 + 8 * (level / 10));
-    const auto cap = read_talent_limit(db_);
+    const auto cap = account_talent_limit(db_, token);
     const auto available = level >= 200 ? cap : std::min(earned, cap);
     if (spent > available) {
       return {false, false, false, 0, 0, 0, "insufficient-talent-points"};

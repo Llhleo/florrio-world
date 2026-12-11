@@ -66,6 +66,36 @@ test('a running client picks up the latest TP cap and ignores invalid results', 
   assert.equal(flag.value, 45);
 });
 
+test('a stale high TP response cannot update the next account', async () => {
+  const grants = [];
+  const boosted = 'a'.repeat(64);
+  const ordinary = 'b'.repeat(64);
+  const flag = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+  const { window, storage } = environment('http://localhost:8490/', {
+    fetch: (_url, options) => new Promise(resolve => {
+      grants.push({ authorization: options.headers?.Authorization,
+        send: cap => resolve({ ok: true, json: async () => ({ talentLimit: cap }) }) });
+    }),
+    setInterval() {},
+    Module: { asm: { world_talent_cap: flag } },
+  });
+  const anon = window.__worldLocal.refreshTalentBudget();
+  assert.equal(grants[0].authorization, undefined);
+  grants[0].send(399);
+  await anon;
+  storage.set('cp6_player_id', boosted);
+  const old = window.__worldLocal.refreshTalentBudget();
+  assert.equal(grants[1].authorization, 'Bearer ' + boosted);
+  storage.set('cp6_player_id', ordinary);
+  const active = window.__worldLocal.refreshTalentBudget();
+  assert.equal(grants[2].authorization, 'Bearer ' + ordinary);
+  grants[2].send(399);
+  await active;
+  grants[1].send(993);
+  await old;
+  assert.equal(flag.value, 399);
+});
+
 test('the original talent UI and buy gate share the server budget calculation', () => {
   const original = readFileSync(new URL('../reference/2026-12-04/client.wasm', import.meta.url));
   const module = new WebAssembly.Module(adaptWorldWasm(original, { testTalentBudget: true }));
@@ -93,6 +123,7 @@ test('the original talent UI and buy gate share the server budget calculation', 
   memory.setUint8(5154088, 128); // allocated talent 7
   memory.setUint32(5529764 + 7 * 56, 5, true);
   assert.equal(remaining(200, 650), 645);
+  assert.equal(remaining(200, 993), 988);
   assert.equal(remaining(1, 45), 0); // no underflow when point cap is lowered
 });
 

@@ -26,6 +26,7 @@ export const client_command = Object.freeze({
   "fingerprint": 100,
   "continue_after_death": 57,
   "chat": 74,
+  "chat_command": 56,
   "reset_talents": 13,
   "passkey_challenge": 3,
   "passkey_create": 89,

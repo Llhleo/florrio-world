@@ -5,6 +5,7 @@
 #include "core/talents.hpp"
 #include "core/player_options.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -30,6 +31,11 @@ struct Guest {
   bool restored;
 };
 
+struct AccountResult {
+  bool success{};
+  std::string token, name, error;
+};
+
 struct Passkey {
   std::string credential_id, account, public_key, user_handle;
   std::int32_t algorithm{};
@@ -46,6 +52,10 @@ struct InventoryEntry {
   std::uint32_t type{};
   int rarity{};
   std::int64_t count{};
+};
+
+struct AdminRosterCounts {
+  std::int64_t total{}, unlocked{};
 };
 
 struct AdminPlayer {
@@ -122,6 +132,9 @@ class Guests {
   ~Guests();
   Guests(const Guests&) = delete;
   Guests& operator=(const Guests&) = delete;
+  void enable_password_accounts();
+  AccountResult register_account(const std::string& name, const std::string& password);
+  [[nodiscard]] AccountResult account_token(const std::string& name, const std::string& password) const;
   Guest identify(const std::string& token);
   [[nodiscard]] bool has_passkey(const std::string& token) const;
   [[nodiscard]] std::optional<Passkey> passkey(const std::string& credential_id) const;
@@ -155,7 +168,8 @@ class Guests {
                       const std::string& rules_version = "w2-local-pickup/1");
   [[nodiscard]] std::vector<InventoryEntry> inventory(const std::string& token) const;
   [[nodiscard]] std::int64_t public_player_id(const std::string& token) const;
-  [[nodiscard]] std::vector<AdminPlayer> admin_players(std::int64_t after) const;
+  [[nodiscard]] std::vector<AdminPlayer> admin_players(std::int64_t after, bool locked_only = false) const;
+  [[nodiscard]] AdminRosterCounts admin_roster_counts() const;
   [[nodiscard]] std::optional<std::string> admin_player_token(std::int64_t id) const;
   EconomyResult admin_set_item(const std::string& token, const std::string& operation,
                                std::uint32_t type, int rarity, std::uint32_t count,
@@ -163,7 +177,11 @@ class Guests {
   std::optional<std::size_t> admin_unlock_players(const std::vector<std::string>& players,
                                                   const std::vector<InventoryEntry>& items,
                                                   bool fill_talents = false);
-  [[nodiscard]] std::uint32_t talent_limit() const;
+  // Empty/unknown identity receives the global default. Only the account's
+  // own guest token can look up the private full-unlock entitlement.
+  [[nodiscard]] std::uint32_t talent_limit(const std::string& token = {}) const;
+  [[nodiscard]] std::uint32_t base_drop_multiplier() const { return drop_multiplier_.load(); }
+  bool set_base_drop_multiplier(std::uint32_t expected, std::uint32_t value);
   bool set_talent_limit(std::uint32_t limit);
   void record_mob_defeat(const std::string& token, const std::string& key, std::uint32_t type,
                          std::uint8_t rarity, std::uint32_t experience);
@@ -189,6 +207,7 @@ class Guests {
   void save_world_progress(const std::string& token, const WorldProgress& progress);
 
  private:
+  std::atomic<std::uint32_t> drop_multiplier_{1};
   sqlite3* db_{};
   mutable std::mutex mutex_;
   bool ensure_starter_locked(const std::string& token);

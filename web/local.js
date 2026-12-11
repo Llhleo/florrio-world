@@ -71,6 +71,7 @@
       pendingDiscovery = undefined;
       attempts = 0;
       discoveryStatus('');
+      void refreshTalentBudget();
     }
     mapped.protocol = local.protocol === 'https:' ? 'wss:' : 'ws:';
     observe({ kind: 'socket', original: value, mapped: mapped.href });
@@ -88,26 +89,44 @@
     const flag = window.Module?.asm?.world_hide_rare_petal_particles;
     if (flag) flag.value = window.localStorage.getItem(particleSetting) === '1' ? 1 : 0;
   }
-  let talentLimit = 0, talentRequest;
+  const playerIdentityKey = 'cp6_player_id';
+  function currentPlayerIdentity() {
+    const value = window.localStorage?.getItem(playerIdentityKey);
+    return /^[0-9a-f]{64}$/.test(value ?? '') ? value : '';
+  }
+  let talentLimit = 0, talentRequest, talentIdentity = currentPlayerIdentity();
   function applyTalentBudget() {
     const cap = window.Module?.asm?.world_talent_cap;
-    if (cap) cap.value = talentLimit;
+    if (cap) cap.value = currentPlayerIdentity() === talentIdentity ? talentLimit : 0;
   }
   function refreshTalentBudget() {
     if (!window.fetch) return Promise.resolve();
-    if (!talentRequest) {
-      talentRequest = window.fetch('/world/client-config', { cache: 'no-store', signal: globalThis.AbortSignal?.timeout?.(4000) })
-        .then(response => response.ok ? response.json() : null)
-        .then(config => {
-          const cap = config?.talentLimit;
-          if (!Number.isInteger(cap) || cap < 45 || cap > 10000) return;
-          talentLimit = cap;
-          applyTalentBudget();
-        })
-        .catch(() => {}) // Keep the last confirmed budget during a short outage.
-        .finally(() => { talentRequest = undefined; });
+    const identity = currentPlayerIdentity();
+    if (identity !== talentIdentity) {
+      talentIdentity = identity;
+      talentLimit = 0;
+      applyTalentBudget();
     }
-    return talentRequest;
+    if (talentRequest?.identity === identity) return talentRequest.promise;
+    const request = { identity, promise: undefined };
+    talentRequest = request;
+    request.promise = window.fetch('/world/client-config', {
+      cache: 'no-store',
+      mode: 'same-origin', redirect: 'error',
+      signal: globalThis.AbortSignal?.timeout?.(4000),
+      ...(identity ? { headers: { Authorization: 'Bearer ' + identity } } : {}),
+    })
+      .then(response => response.ok ? response.json() : null)
+      .then(config => {
+        if (talentRequest !== request || currentPlayerIdentity() !== identity) return;
+        const cap = config?.talentLimit;
+        if (!Number.isInteger(cap) || cap < 45 || cap > 10000) return;
+        talentLimit = cap;
+        applyTalentBudget();
+      })
+      .catch(() => {}) // Keep this account's confirmed budget during a short outage.
+      .finally(() => { if (talentRequest === request) talentRequest = undefined; });
+    return request.promise;
   }
   if (window.fetch) {
     void refreshTalentBudget();
@@ -122,6 +141,7 @@
   }
   window.addEventListener('storage', event => {
     if (event.key === particleSetting) applyGraphics();
+    if (event.key === playerIdentityKey || event.key === null) void refreshTalentBudget();
   });
   Object.defineProperty(window, '__worldNetworkLog', { value: log });
   Object.defineProperty(window, '__worldLocal', { value: Object.freeze({ http, socket, allowNavigation, applyGraphics, applyTalentBudget, refreshTalentBudget }) });

@@ -39,3 +39,5 @@ npm run test:browser      # 原版浏览器验收
 浏览器验收使用已安装的 Chrome，可通过 `WORLD_BROWSER` 指定路径；报告保存到 `reports/local/`。其余命令见 [package.json](package.json)。
 
 原始游戏资源归其原权利人，仅作为兼容性研究输入；字体许可随快照保存。
+
+独立密码账号页（可选，默认仍为游客）：[配置与存档兼容说明](docs/optional-accounts.md)。

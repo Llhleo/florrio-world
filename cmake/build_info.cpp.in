@@ -8,6 +8,8 @@ constexpr BuildInfo kIdentity{
     "@WORLD_REVISION_SOURCE@",
     "@WORLD_BUILD_TYPE@",
     "@WORLD_COMPILER@",
+    "@WORLD_SOURCE_SHA256@",
+    "@WORLD_BUILD_TIME@",
 };
 }  // namespace
 

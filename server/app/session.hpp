@@ -47,12 +47,17 @@ struct LogicalSession {
   std::uint32_t epoch{}, world_tick{}, last_confirmed_tick{}, request_ack{}, reliable_sequence{2};
   std::uint32_t last_projection_tick{};
   std::int64_t public_player_id{};
-  std::deque<std::string> chat_inbox;
+  std::deque<Bytes> chat_inbox;  // Pre-encoded native notice commands, bounded per logical client.
   std::chrono::steady_clock::time_point last_chat{};
+  // Reply only resolves an online public ID in the sender's current world.
+  std::int64_t last_whisper_sender{};
+  bool receive_whispers{true}, receive_nearby_chat{true};
   // The original client opens on a start page until it asks to play. This
   // session state is the server's authority over that transition; it is not
   // inferred from a view flag or written into browser memory.
   bool playing{}, spawn_pending{}, start_page_pending{}, start_page_map_pending{};
+  // Once per entry/reconnect, not once per socket, transfer, or post-death Ready.
+  bool login_notice_pending{true};
   world::JoinSpawn next_spawn{world::JoinSpawn::regular};
   bool start_map_selected{};
   core::AccountId account;
@@ -79,6 +84,7 @@ struct LogicalSession {
   struct RetiringEntity {
     double expires{};
     core::EntityId pickup_target;
+    std::optional<core::Vec2> pickup_position;
   };
   std::map<core::EntityId, RetiringEntity> retiring_entities;
   std::uint64_t profile_version{}, sent_profile_version{}, event_cursor{};
@@ -153,6 +159,10 @@ class Sessions {
   bool commit_checkpoint(core::AccountId account, const world::CheckpointProgress& progress);
   bool commit_pickup(core::AccountId account, const world::DroppedItem& drop);
   bool commit_mob_defeat(const world::MobDefeat& defeat);
+  // Current connected, playing logical groups across all maps; includes a newly accepted Ready.
+  [[nodiscard]] std::size_t online_players() const;
+  // Returns online logical recipients (including lobby), or nullopt for invalid text.
+  std::optional<std::size_t> broadcast_notice(std::string_view text, std::array<std::uint8_t, 3> color);
   void refresh_admin_equipment(const std::string& identity, bool progression = false);
 
  private:
@@ -184,6 +194,9 @@ class Session {
   Result receive(std::span<const std::uint8_t> bytes);
   Result tick();
   bool publishes() const;
+  bool in_game_publisher() const {
+    return publishes() && state_->playing && sessions_.current(state_);
+  }
   Result notice(std::string message);
   Result drain_chat();
   Result project(ProjectionStep step);
@@ -211,7 +224,7 @@ class Session {
   std::uint64_t received_{}, sent_{};
   Result unsupported(std::uint64_t code, std::string reason);
   void leave_world(bool return_to_garden);
-  void submit_chat(std::span<const std::uint8_t> payload);
+  void submit_chat(std::span<const std::uint8_t> payload, bool command_only);
   Result tick_world();
   Result resume_world();
   void append_profile_update(std::vector<Bytes>& frames, std::uint32_t tick);

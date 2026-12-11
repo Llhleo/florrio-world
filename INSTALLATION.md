@@ -250,3 +250,26 @@ npm start
 ```
 
 将 `/absolute/path/to/boost_1_86_0.tar.bz2` 替换为实际文件路径；包含空格时给整个路径加双引号。macOS 首次配置时还需加上前文的 OpenSSL / SQLite 参数。CMake 会按锁文件验证 SHA-256；此方式仅替代 Boost 下载，其他依赖仍需事先安装。
+
+### Optional native simulation settings (private server)
+
+Omit all three options to retain the private defaults: 50 ms simulation and publication, one
+simulation thread. To try an alternative in a staging instance:
+
+```sh
+npm start -- --tick-ms 30 --publish-ms 50 --world-threads 2
+```
+
+The native `world_host` accepts the same flags. Use decimal integers: `--tick-ms` 1–1000,
+`--publish-ms` 1–86400000, `--world-threads` 1–64; no implicit CPU-based thread count.
+Publishing happens at most once a tick; non-multiple periods carry forward the remainder.
+The idle-map optimization skips coalescing if four steps would exceed the 1 s physics bound.
+Workers advance different maps, not players within one map. Durable/session callbacks remain
+ordered on the host thread; transfers and projections run after all workers finish.
+Check CPU, simulation deadline overruns and client feel in staging before changing a live unit.
+No service configuration is changed by building this version.
+
+`/world/health` reports the effective settings, compiled UTC timestamp, revision and one
+SHA-256 of sorted relative source/build-recipe paths plus their file SHA-256s, alongside the
+separate data package digests. It does not report runtime paths, process IDs or host details.
+Changing files on a running host does not change that binary's source identity.

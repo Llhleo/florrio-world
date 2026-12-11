@@ -197,6 +197,9 @@ inline ReliableRequestBatch parse_client_requests(std::span<const std::uint8_t> 
         (void)reader.take(8);
         break;
       }
+      case protocol::client_command::chat_command:
+        (void)reader.cstring();
+        break;
       case protocol::client_command::chat:  // f2028 chat submission: message, numeric selector,
                                             // target.
         (void)reader.cstring();

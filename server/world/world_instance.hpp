@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -107,10 +108,18 @@ struct EntityProfile {
   // velocity when calculating the next contact impulse.
   core::Vec2 knockback_displacement;
   core::Vec2 previous_position;
+  // Last position checked against this instance's immutable terrain. Revalidate
+  // the current radius and mob-only restrictions before using it for recovery.
+  core::Vec2 reachable_position;
+  double reachable_radius{-1};
+  bool separating_crowded_landing{};
+  std::uint32_t drop_count{1};
   double lifetime{};
   double next_action_time{};
   std::optional<std::pair<Mob, Rarity>> killer_mob;
   std::optional<std::size_t> spawn_area;  // Set for mobs counted in a spawn area's population.
+  core::Vec2 birth_position;  // Immutable admin diagnostics, never a movement constraint.
+  bool admin_spawned{};
   // Combat and status state shared by every body kind. Armor is catalogue
   // Armor for mobs, and equipped-petal armor for flowers. Evasion is 0..1.
   double armor{};
@@ -287,6 +296,10 @@ struct WorldEntityView {
   std::uint8_t mob_state{};
   core::EntityId segment_leader;
   bool segmented{};
+  std::uint32_t drop_count{1};
+  double mana{};
+  double max_mana{};
+  std::uint8_t petal_flags{};
 };
 
 struct PetalStateView {
@@ -328,6 +341,9 @@ struct DroppedItem {
   std::string key;
   Petal kind{Petal::none};
   std::uint64_t count{1};
+  core::Vec2 destination;
+  double next_merge_time{};
+  bool pickup_attempted{};
 };
 
 // One queued damage application. Mitigation (armor, evasion, shield, status)
@@ -360,6 +376,8 @@ struct DamageEvent {
   double interval_start{};
   Mob poison_mob{Mob::none};
   bool armor_debuff_stacks{};
+  core::EntityId contact_petal;
+  core::EntityId contact_mob;
 };
 
 enum class JoinSpawn { regular, respawn, garden_respawn };
@@ -438,6 +456,7 @@ struct TransferPlayer {
   TalentSet talents;
   std::uint32_t level{1};
   double second_chance_remaining{};
+  double mana{};
 };
 
 class WorldInstance {
@@ -464,6 +483,13 @@ class WorldInstance {
   [[nodiscard]] const std::vector<DroppedItem>& drops() const { return drops_; }
   [[nodiscard]] std::uint64_t event_cursor() const { return event_sequence_; }
   [[nodiscard]] double elapsed() const { return elapsed_; }
+  // A dispatcher must complete the call (or rethrow its exception) before
+  // returning. The router uses it to keep external handlers on its own thread.
+  using CallbackDispatcher = std::function<void(std::function<void()>)>;
+  void set_callback_dispatcher(CallbackDispatcher dispatcher) {
+    callback_dispatcher_ = std::move(dispatcher);
+  }
+
   [[nodiscard]] std::vector<PetalStateView> petal_states() const;
   [[nodiscard]] std::array<PetalSlotStatus, active_loadout_slots>
   petal_slot_status(core::LifeId life) const;
@@ -489,6 +515,10 @@ class WorldInstance {
   using MobDefeatHandler = std::function<bool(const MobDefeat&)>;
   void set_mob_defeat_handler(MobDefeatHandler handler) {
     mob_defeat_handler_ = std::move(handler);
+  }
+  using BaseDropMultiplierHandler = std::function<std::uint32_t()>;
+  void set_base_drop_multiplier_handler(BaseDropMultiplierHandler handler) {
+    base_drop_multiplier_handler_ = std::move(handler);
   }
   using PickupHandler = std::function<bool(core::AccountId, const DroppedItem&)>;
   void set_pickup_handler(PickupHandler handler) { pickup_handler_ = std::move(handler); }
@@ -523,6 +553,7 @@ class WorldInstance {
 
   [[nodiscard]] std::optional<WorldEntityView> view(core::EntityId id) const;
   [[nodiscard]] std::vector<WorldEntityView> visible_entities() const;
+  [[nodiscard]] std::size_t admin_super_population() const;
   [[nodiscard]] std::vector<WorldEntityView> entities_in_interest(core::Vec2 center,
                                                                   double radius) const;
   [[nodiscard]] const EntityProfile* profile(core::EntityId id) const;
@@ -543,7 +574,7 @@ class WorldInstance {
                                           core::Vec2 position, double orbit_radius,
                                           double orbit_phase);
   core::EntityId spawn_drop(Petal kind, Rarity rarity, core::Vec2 position,
-                            core::LifeId owner = {});
+                            core::LifeId owner = {}, std::uint32_t count = 1);
   bool erase_entity(core::EntityId entity);
   void ensure_dev_fixture(core::Vec2 spawn);
 
@@ -585,7 +616,11 @@ class WorldInstance {
     int charges{};
     core::EntityId placed{};
     core::EntityId anchor{};
+    std::vector<core::EntityId> summons;
+    // Keep an existing petal as the phase anchor when an Egg shell returns.
+    bool entering_orbit{};
     bool disabled{};
+    bool mimic{};
   };
 
   [[nodiscard]] PetalSlot* active_root(core::LifeId life);
@@ -604,10 +639,11 @@ class WorldInstance {
                   core::Vec2 position, bool swapped);
   [[nodiscard]] unsigned petal_copies(core::LifeId life, Petal kind, Rarity rarity,
                                        std::size_t slot) const;
-  void space_equipped_petals(core::LifeId life, double phase);
+  void space_equipped_petals(core::LifeId life, double phase, bool preserve_phase = false);
   core::EntityId materialize_petal(PetalSlot& slot);
   void break_petal(core::EntityId entity, std::string cause, core::QuadTree* placement = nullptr);
   void remove_slot_summons(core::LifeId life, std::size_t slot);
+  void remove_petal_summons(PetalSlot& slot);
   void remove_owned_entities(core::LifeId life);
   void remove_orphans();
   void update_petals(double dt);
@@ -626,7 +662,7 @@ class WorldInstance {
   core::EntityId spawn_mob_projectile(core::EntityId source, EntityProfile& mob,
                                       const MobAbility& ability, core::Vec2 direction,
                                       core::EntityId reuse = {});
-  void spawn_lightning(core::EntityId source, core::AccountId owner, core::LifeId life,
+  bool spawn_lightning(core::EntityId source, core::AccountId owner, core::LifeId life,
                        core::Vec2 position, double damage, int bounces, double radius,
                        double shock_seconds, core::EntityId first_target = {});
   void apply_damage(const DamageEvent& event);
@@ -641,8 +677,9 @@ class WorldInstance {
   void recompute_player_stats(core::LifeId life);
   void update_mana(double dt);
   void resolve_mimics(core::LifeId life);
-  [[nodiscard]] bool is_magic_petal(Petal kind) const;
   [[nodiscard]] double mana_cost(const PetalSlot& slot) const;
+  bool spend_mana(const PetalSlot& slot, double cost, std::string_view cause);
+  void configure_petal(PetalSlot& slot, Petal kind, Rarity rarity);
   void apply_petal_on_death(core::LifeId life);
   void apply_petal_on_hit(core::LifeId life, core::EntityId attacker);
   void trigger_web_contact(core::EntityId entity, EntityProfile& web, EntityProfile& other);
@@ -668,6 +705,8 @@ class WorldInstance {
   void apply_health_changes();
   void settle_deaths();
   void commit_mob_defeats();
+  std::uint32_t base_drop_multiplier() const;
+  void update_drops(double dt);
   void collect_drops();
   void update_spawn_areas();
   void update_checkpoints();
@@ -694,6 +733,9 @@ class WorldInstance {
   void apply_fixture(std::string_view name);
   void rebuild_index(bool include_dead) const;
   std::optional<core::Vec2> available_spawn(core::AccountId account = {}) const;
+  std::optional<core::Vec2> checkpoint_respawn(core::AccountId account) const;
+  void consume_checkpoint_respawn(core::AccountId account);
+  void clear_damage_credit(core::AccountId account);
   std::optional<core::Vec2> garden_respawn();
   std::optional<core::Vec2> safe_near(core::Vec2 center, double radius,
                                       const MapShape* region = nullptr,
@@ -710,6 +752,17 @@ class WorldInstance {
   sim::EntityStore store_;
   sim::LifeAuthority authority_;
   sim::PlayerRegistry players_;
+  template <typename Callback>
+  auto external_call(Callback&& callback) const {
+    if (!callback_dispatcher_) {
+      return callback();
+    }
+    std::optional<std::invoke_result_t<Callback>> result;
+    callback_dispatcher_([&] { result.emplace(callback()); });
+    return std::move(*result);
+  }
+
+  CallbackDispatcher callback_dispatcher_;
   core::RngStreams rng_;
   CombatRules combat_rules_;
   std::map<core::EntityId, EntityProfile> profiles_;
@@ -723,6 +776,7 @@ class WorldInstance {
   std::map<core::AccountId, double> second_chance_ready_;
   std::map<core::AccountId, std::string> names_, pending_names_;
   std::map<core::AccountId, CheckpointProgress> checkpoints_;
+  std::map<core::AccountId, std::map<int, std::string>> touched_checkpoints_;
   CheckpointHandler checkpoint_handler_;
   struct RescueRequest {
     core::ConnectionId rescuer;
@@ -748,6 +802,7 @@ class WorldInstance {
   std::vector<DamageEvent> pending_health_;
   std::map<core::EntityId, std::map<core::AccountId, double>> contributions_;
   std::map<core::EntityId, DamageEvent> last_damage_;
+  BaseDropMultiplierHandler base_drop_multiplier_handler_;
   PickupHandler pickup_handler_;
   MobDefeatHandler mob_defeat_handler_;
   std::deque<MobDefeat> pending_mob_defeats_;

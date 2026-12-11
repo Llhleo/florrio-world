@@ -14,6 +14,7 @@ namespace florr::app {
 // Everything the host must log before it accepts a socket: build/revision
 // identity plus the exact rules, map and client packages it loaded.
 struct StartupIdentity {
+  std::size_t simulation_threads{1};
   catalog::ClientSnapshot client;
   catalog::RulesPackage rules;
   catalog::MapPackage map;

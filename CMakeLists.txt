@@ -56,13 +56,17 @@ add_library(
   world_server STATIC
   server/auth/passkey.cpp
   server/app/admin.cpp
+  server/app/performance.cpp
   server/app/session.cpp
   server/app/world_router.cpp
   server/app/startup.cpp
   server/catalog/package.cpp
   server/store/guests.cpp
-  "${CMAKE_CURRENT_BINARY_DIR}/generated/build_info.cpp"
+  server/store/password.cpp
+  server/net/account_routes.cpp
+  "${WORLD_BUILD_INFO_SOURCE}"
 )
+add_dependencies(world_server world_build_identity)
 target_link_libraries(
   world_server
   PUBLIC world_core SQLite::SQLite3 Threads::Threads OpenSSL::Crypto
@@ -88,6 +92,16 @@ target_link_libraries(world_host_dev PRIVATE world_server world_boost_headers)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(world_parallel_test tests/native/world_parallel_test.cpp)
+  target_link_libraries(world_parallel_test PRIVATE world_server)
+  target_compile_definitions(world_parallel_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME world_parallel COMMAND world_parallel_test)
+  set_tests_properties(world_parallel PROPERTIES TIMEOUT 45)
+
+  add_executable(world_admin_performance_test tests/native/admin_performance_test.cpp)
+  target_link_libraries(world_admin_performance_test PRIVATE world_server)
+  add_test(NAME world_admin_performance COMMAND world_admin_performance_test)
+
   add_executable(world_core_test tests/native/core_test.cpp)
   target_link_libraries(world_core_test PRIVATE world_core)
   target_compile_definitions(
@@ -163,6 +177,13 @@ if(BUILD_TESTING)
     world_behavior_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
   )
   add_test(NAME world_behavior COMMAND world_behavior_test)
+
+  add_executable(world_magic_mimic_test tests/native/magic_mimic_test.cpp)
+  target_link_libraries(world_magic_mimic_test PRIVATE world_core)
+  target_compile_definitions(
+    world_magic_mimic_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(NAME world_magic_mimic COMMAND world_magic_mimic_test)
 
   add_executable(world_petal_recording_test tests/native/petal_recording_test.cpp)
   target_link_libraries(world_petal_recording_test PRIVATE world_core)

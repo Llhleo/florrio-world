@@ -1,5 +1,6 @@
 #include "world/world_instance.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -17,16 +18,17 @@ void check(bool condition, const std::string& message) {
   }
 }
 
-w::GardenMap fixture(std::string_view biome, std::string_view mobs) {
+w::GardenMap fixture(std::string_view biome, std::string_view mobs, double difficulty = 0,
+                     std::string_view extra = R"("forceRarity":0,)", double density = 1.4) {
   std::ostringstream text;
   text << R"({"schema":"world.compiled-map/1","mapId":")" << biome << R"(",
     "source":{"sha256":"fixture"},"grid":{"width":16,"height":16,"tileWidth":512},
     "bounds":{"minX":0,"minY":0,"maxX":8192,"maxY":8192},
     "playableRegion":{"minX":0,"minY":0,"maxX":8192,"maxY":8192},
-    "spawn":[500,500],"collision":[],"checkpoints":[],"warps":[],"respawnAreas":[],
+    "spawn":[3500,3500],"collision":[],"checkpoints":[],"warps":[],"respawnAreas":[],
     "spawnAreas":[{"id":"pool","points":[[1000,1000],[6000,1000],[6000,6000],[1000,6000]],
       "mobs":")"
-       << mobs << R"(","density":1.4,"difficulty":0,"forceRarity":0,
+       << mobs << R"(","density":)" << density << R"(,"difficulty":)" << difficulty << ',' << extra << R"(
       "team":0,"extraSpawnDelay":0}]
   })";
   return w::GardenMap::load_from_text(text.str());
@@ -62,7 +64,7 @@ void pool_contract() {
   check(weight(forest, w::Mob::termite_baby) == 0 && weight(forest, w::Mob::termite_worker) == 0 &&
             weight(forest, w::Mob::termite_soldier) == 0,
         "termites stay in explicit outdoor zones and mounds instead of the ordinary pool");
-  for (const auto pool : {"desert", "ocean", "sewers"}) {
+  for (const auto pool : {"ocean", "sewers"}) {
     const auto map = fixture("fixture", pool);
     const auto& choices = map.spawn_areas().front().mobs;
     for (const auto& choice : choices) {
@@ -119,6 +121,157 @@ void sample_pool(std::string_view biome, std::size_t expected_capacity,
             << " segments=" << segments << '\n';
 }
 
+void regional_births(const std::shared_ptr<const w::WorldCatalog>& catalog) {
+  const auto desert = std::make_shared<const w::GardenMap>(w::GardenMap::load(
+      std::string(WORLD_SOURCE_ROOT) + "/data/maps/world/desert.compiled.json"));
+  bool soldier_zone{}, normal_zone{};
+  for (const auto& area : desert->spawn_areas()) {
+    check(weight(area, w::Mob::fire_ant_baby) == 0 && weight(area, w::Mob::fire_ant_worker) == 0,
+          "ordinary Desert pools must not leak Ant Hell baby/worker fire ants");
+    const bool dedicated = area.id == "desert/5/412";
+    check((weight(area, w::Mob::fire_ant_soldier) > 0) == dedicated,
+          "only the authored Desert soldier polygon spawns wild fire soldiers");
+    soldier_zone |= dedicated;
+    normal_zone |= weight(area, w::Mob::centipede_desert) > 0;
+  }
+  check(soldier_zone && normal_zone, "dedicated fire soldiers and ordinary desert centipedes remain");
+  w::WorldInstance real(core::WorldInstanceId(1), desert, 31, catalog);
+  real.set_ecology_budget(desert->spawn_areas().size() * 3);
+  real.step(0.05);
+  bool spawned{};
+  for (const auto& event : real.events()) {
+    if (event.type != "mob-spawn") continue;
+    const auto* value = real.profile(event.entity);
+    check(value && value->spawn_area.has_value(), "natural birth retains originating spawner");
+    const auto& area = desert->spawn_areas().at(*value->spawn_area);
+    check(area.contains(event.position) && area.id == event.cause && weight(area, value->mob) > 0,
+          "natural birth is inside its own polygon with its own species pool");
+    check(!value->admin_spawned && (event.position - value->birth_position).squared_length() == 0,
+          "birth diagnostics use the creation coordinate, not a later view of the mob");
+    spawned = true;
+  }
+  check(spawned, "seeded real-map ecology actually spawned heads");
+
+  const auto point = [](std::string_view extra) {
+    std::string raw = R"({"schema":"world.compiled-map/1","mapId":"desert",
+      "source":{"sha256":"test"},"grid":{"width":16,"height":16,"tileWidth":512},
+      "bounds":{"minX":0,"minY":0,"maxX":8192,"maxY":8192},
+      "playableRegion":{"minX":0,"minY":0,"maxX":8192,"maxY":8192},
+      "spawn":[500,500],"collision":[],"checkpoints":[],"warps":[],"respawnAreas":[],
+      "spawnAreas":[{"id":"one","points":[[4000,4000]],"mobs":"rock","density":0,
+      "difficulty":75,"team":0,"extraSpawnDelay":0)";
+    return w::GardenMap::load_from_text(raw + std::string(extra) + "}]}");
+  };
+  // This seed draws an eligible Ultra (0.813...), then a promotion (0.000082...).
+  const auto at_point = [&](std::string_view extra) {
+    w::WorldInstance world(core::WorldInstanceId(1), point(extra), 3391, catalog);
+    world.step(0.05);
+    const auto mobs = world.visible_entities();
+    check(mobs.size() == 1, "the authored point produces one head");
+    return mobs.front().rarity;
+  };
+  check(at_point("") == w::Rarity::super, "natural Super can replace an eligible Ultra");
+  check(at_point(R"(,"maxRarity":6)") == w::Rarity::ultra, "Ultra cap excludes promotion");
+  check(at_point(R"(,"forceRarity":6)") == w::Rarity::ultra, "forced Ultra is not promoted");
+  check(at_point(R"(,"forceRarity":7)") == w::Rarity::super, "forced Super is preserved");
+
+  w::WorldInstance manual(core::WorldInstanceId(1), point(R"(,"maxRarity":1)"), 3391, catalog);
+  manual.step(0.05);
+  const auto id = manual.admin_spawn_mob(w::Mob::fire_ant_worker, w::Rarity::super, {6500,6500});
+  check(id.valid() && !manual.profile(id)->spawn_area && manual.profile(id)->admin_spawned &&
+            manual.profile(id)->rarity == w::Rarity::super,
+        "manual Super remains possible outside the natural pool and area");
+}
+
+// Exercise the ordinary spawner, placement, catalog and final projected mob
+// rarities, not just a standalone implementation of the fitted curve.
+struct Sample { std::size_t heads{}, mythic{}, ultra_plus{}, common{}, above_legendary{}; };
+
+Sample sample_rarity(const std::shared_ptr<const w::WorldCatalog>& catalog, double difficulty,
+                     std::string_view extra = "", double density = 1.4, bool nearby_party = false) {
+  const auto map = std::make_shared<const w::GardenMap>(
+      fixture("garden", "rock", difficulty, extra, density));
+  Sample count;
+  for (std::uint64_t seed = 1; seed <= 128; ++seed) {
+    w::WorldInstance world(core::WorldInstanceId(1), map, seed, catalog);
+    world.set_ecology_budget(1536);
+    if (nearby_party)
+      for (unsigned id = 1; id <= 3; ++id)
+        world.enqueue_join(core::AccountId(id), core::ConnectionId(id));
+    world.step(0.05);
+    const auto status = world.spawn_area_status().front();
+    check(status.capacity == (density ? 32u : 1u), "rarity tuning changed area capacity");
+    const auto entities = world.visible_entities();
+    std::vector<core::Vec2> party;
+    for (const auto& e : entities) if (e.kind == w::EntityKind::player) party.push_back(e.position);
+    if (nearby_party) check(party.size() == 3, "three base-luck players must be present");
+    for (const auto& e : entities) {
+      if (!world.profile(e.id)->spawn_area) continue;
+      if (!std::ranges::all_of(party, [&](auto p) { return (e.position - p).length() < 3000; }))
+        continue;
+      ++count.heads;
+      count.mythic += e.rarity == w::Rarity::mythic;
+      count.ultra_plus += e.rarity >= w::Rarity::ultra; // includes a promoted Ultra
+      count.common += e.rarity == w::Rarity::common;
+      count.above_legendary += e.rarity > w::Rarity::legendary;
+    }
+  }
+  check(count.heads > 0, "rarity sampling produced no natural heads");
+  return count;
+}
+
+void high_band_contract(const std::shared_ptr<const w::WorldCatalog>& catalog) {
+  const auto share = [](const Sample& s, std::size_t Sample::*field) {
+    return static_cast<double>(s.*field) / static_cast<double>(s.heads);
+  };
+  const auto low = sample_rarity(catalog, 10);
+  const auto m45 = sample_rarity(catalog, 45), m55 = sample_rarity(catalog, 55);
+  const auto last_m = sample_rarity(catalog, 62.5), first_u = sample_rarity(catalog, 65);
+  const auto mid_u = sample_rarity(catalog, 70), upper_u = sample_rarity(catalog, 75);
+  // Three nearby flowers supply enough default Luck to move a real D75
+  // polygon above D80 (+log_1.3(1+3)); no authored D80 polygon is required.
+  const auto luck_u = sample_rarity(catalog, 75, "", 1.4, true);
+  check(!low.above_legendary, "low-difficulty fixture must not inherit the high-band boost");
+  check(share(m45, &Sample::mythic) > 0.22 && share(m55, &Sample::mythic) > 0.77,
+        "Mythic zones should contain more Mythics without increasing capacity");
+  check(share(last_m, &Sample::ultra_plus) > 0.025 && share(last_m, &Sample::ultra_plus) < 0.075 &&
+            share(first_u, &Sample::ultra_plus) > 0.15 && share(first_u, &Sample::ultra_plus) < 0.25,
+        "Ultra share must not jump early in the final Mythic zone");
+  check(share(mid_u, &Sample::ultra_plus) > 0.46 && share(mid_u, &Sample::ultra_plus) < 0.54 &&
+            share(upper_u, &Sample::ultra_plus) > 0.70 && share(upper_u, &Sample::ultra_plus) < 0.80 &&
+            luck_u.ultra_plus == luck_u.heads, "Ultra band must progress through D70 and D80");
+  const auto forced = sample_rarity(catalog, 80, R"("forceRarity":0,)");
+  const auto capped = sample_rarity(catalog, 80, R"("maxRarity":4,)");
+  const auto singleton = sample_rarity(catalog, 80, "", 0);
+  check(forced.common == forced.heads && !capped.above_legendary &&
+            singleton.ultra_plus < singleton.heads,
+        "forced, capped and zero-density spawns keep their own policies");
+}
+
+// Counts read authoritative birth provenance: not the broad wire entity kind,
+// the UI filter, the natural spawn capacity, or the number of centipede bodies.
+void admin_super_counts(const std::shared_ptr<const w::WorldCatalog>& catalog) {
+  w::WorldInstance world(core::WorldInstanceId(1), fixture("garden", "rock", 80,
+      R"("forceRarity":7,)", 0), 1, catalog);
+  check(world.admin_super_population() == 0, "unstarted ecology contributes no bodies");
+  world.step(0.05);
+  check(world.admin_super_population() == 1, "a natural Super in area index zero counts");
+  const auto test_head = world.admin_spawn_mob(w::Mob::worm, w::Rarity::super, {6500, 5500});
+  check(test_head.valid() && world.admin_super_population() == 2, "a manual segmented Super counts once");
+  auto* p = world.profile(test_head);
+  p->owner = core::AccountId(123);
+  check(world.admin_super_population() == 1, "even a marked body with a summon owner is excluded");
+  p->owner = {};
+  p->admin_spawned = false;
+  check(world.admin_super_population() == 1, "unmarked scripted children do not count");
+  p->admin_spawned = true;
+  p->rarity = w::Rarity::eternal;
+  check(world.admin_super_population() == 1, "higher rarities are not Super");
+  p->rarity = w::Rarity::super;
+  world.bodies().find(test_head)->alive = false;
+  check(world.admin_super_population() == 1, "dead Super is excluded before its slot is erased");
+}
+
 void original_map_pools() {
   for (const std::string biome : {"garden", "jungle"}) {
     const auto path =
@@ -145,6 +298,9 @@ int main() {
     original_map_pools();
     const auto catalog = std::make_shared<const w::WorldCatalog>(
         w::WorldCatalog::load(std::string(WORLD_SOURCE_ROOT) + "/data/catalog/catalog.json"));
+    admin_super_counts(catalog);
+    regional_births(catalog);
+    high_band_contract(catalog);
     sample_pool("garden", 32, catalog);
     sample_pool("jungle", 34, catalog);
     w::WorldInstance unchanged(core::WorldInstanceId(1), fixture("fixture", "rock"), 1, catalog);

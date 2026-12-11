@@ -1,8 +1,10 @@
 #include "sim/player_input.hpp"
 #include "world/garden_map.hpp"
+#include "world/drop_rolls.hpp"
 #include "world/world_instance.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -101,11 +103,11 @@ void catalog_enum_rarity_lifecycle() {
     launched |= entity.kind == w::EntityKind::projectile &&
                 entity.petal == w::Petal::missile && entity.rarity == w::Rarity::rare;
   }
-  check(launched && !instance->bodies().find(missile),
-        "launch copies petal enum and rarity into the projectile");
+  check(launched && instance->view(missile)->kind == w::EntityKind::projectile,
+        "launch preserves the petal entity, enum and rarity in the projectile");
 
   action(*instance, 2, sim::input_baseline_bit);
-  check(!instance->bodies().find(missile) &&
+  check(instance->view(missile)->kind == w::EntityKind::projectile &&
             events(*instance, "petal-recharged") == 0,
         "a higher-rarity missile waits for its inherited recharge duration");
   step(*instance, static_cast<unsigned>(
@@ -119,6 +121,82 @@ void catalog_enum_rarity_lifecycle() {
   check(recharged, "recharge retains the selected rarity in the replacement petal");
 }
 
+void independent_drop_batches_and_retry() {
+  const auto catalog = std::make_shared<w::WorldCatalog>(*content_catalog());
+  auto& rock = const_cast<w::MobDefinition&>(catalog->mob(w::Mob::rock));
+  auto table = rock.drops.at(0);
+  for (auto& row : table.chances) { row.fill(0); row[0] = .25; row[1] = .50; }
+  for (const auto attempts : {512ull, 4294967295ull}) {
+    core::RngStreams rng(101), replay(101);
+    auto rolled = w::roll_drop_batch(rng, table, w::Rarity::common, {}, attempts);
+    check(rolled == w::roll_drop_batch(replay, table, w::Rarity::common, {}, attempts),
+          "Independent drop rolls are deterministic for both sampling paths");
+    double count0 = 0, count1 = 0;
+    for (const auto& [key, count] : rolled) {
+      if (key.second == w::Rarity::common) count0 += count;
+      if (key.second == w::Rarity::unusual) count1 += count;
+    }
+    check(std::abs(count0 / attempts - .25) < .09 && std::abs(count1 / attempts - .50) < .09,
+          "High rates include independent misses and both rarities, not copies of one result");
+    if (attempts > 1024) check(rng.draws(core::RngStream::effects) < 1024,
+        "Even UINT32_MAX rates should not require billions of random draws");
+  }
+  for (auto& row : table.chances) { row.fill(0); row[0] = 1; }
+  table.petal = w::Petal::rose;
+  rock.drops = {table,table};
+  table.petal = w::Petal::light;
+  rock.drops.push_back(table);
+
+  auto instance = make_world();
+  instance->set_catalog(catalog);
+  const auto pos = instance->bodies().find(player(*instance).body)->position;
+  instance->set_base_drop_multiplier_handler([] { return 7u; });
+  instance->spawn_mob(w::Mob::rock, pos + core::Vec2{45, 0}, 35, 30);
+  instance->step(.05);
+  const auto& cards = instance->drops();
+  check(cards.size() == 2, "Successful rolls combined on creation across repeated loot entries");
+  if (cards.size() != 2) return;
+  check(cards[0].count == 14 && cards[1].count == 7 && cards[0].position == cards[1].position &&
+        std::abs((cards[0].destination - cards[1].destination).length() - 150) < 1e-6 &&
+        instance->view(cards[0].entity)->drop_count == 14,
+        "Grouped rewards have native stack counts and a shared center with polygon destinations");
+  step(*instance, 10);
+  check((cards[0].position - cards[0].destination).length() < 1,
+        "Cards ease toward the polygon vertex and publish their actual pickup position");
+
+  // Adjacent cards must not transfer ownership or silently wrap the native count.
+  const auto origin = pos + core::Vec2{400, 0};
+  const auto spawn_card = [&](w::Petal type, w::Rarity tier, core::LifeId who, std::uint32_t count) {
+    return instance->spawn_drop(type, tier, origin, who, count);
+  };
+  const auto full = spawn_card(w::Petal::basic, w::Rarity::common, {}, UINT32_MAX);
+  const auto overflow = spawn_card(w::Petal::basic, w::Rarity::common, {}, 1);
+  const auto owned = spawn_card(w::Petal::basic, w::Rarity::common, player(*instance).life, 4);
+  const auto other_tier = spawn_card(w::Petal::basic, w::Rarity::rare, {}, 1);
+  const auto other_kind = spawn_card(w::Petal::leaf, w::Rarity::common, {}, 1);
+  step(*instance, 11);
+  check(instance->view(full)->drop_count == UINT32_MAX && instance->view(overflow)->drop_count == 1 &&
+        instance->view(owned)->drop_count == 4 && instance->view(other_tier) && instance->view(other_kind),
+        "Merging respects owner life, tier, petal identity and wire quantity bounds");
+
+  auto pending = make_world();
+  const auto at = pending->bodies().find(player(*pending).body)->position;
+  const auto a = pending->spawn_drop(w::Petal::basic, w::Rarity::common, at, {}, 2);
+  const auto b = pending->spawn_drop(w::Petal::basic, w::Rarity::common, at + core::Vec2{100, 0}, {}, 3);
+  std::string key;
+  unsigned calls = 0;
+  pending->set_pickup_handler([&](auto, const auto& drop) {
+    if (key.empty()) key = drop.key;
+    check(key == drop.key && drop.count == 2, "Retry must retain the attempted key and amount");
+    return ++calls > 1;
+  });
+  step(*pending, 11);
+  check(calls == 1 && pending->view(a)->drop_count == 2 && pending->view(b)->drop_count == 3,
+        "A failed claim cannot absorb a stack or be merged into another outstanding key");
+  step(*pending, 6);
+  check(calls == 2 && !pending->view(a) && pending->view(b)->drop_count == 3,
+        "A retried pickup commits its original quantity once");
+}
 void collision_death_recharge_and_pickup() {
   auto instance = make_world();
   const auto life = player(*instance).life;
@@ -558,6 +636,40 @@ void summon_pursuit_and_mjolnir() {
         }) == 1, "maximum Duplicator still produces exactly one Mjolnir per slot");
 }
 
+void ordinary_respawn_clears_mob_credit() {
+  auto instance = make_world();
+  const auto owner = player(*instance).account;
+  const auto connection = player(*instance).controller;
+  const auto old_life = player(*instance).life;
+  const auto position = instance->spawn_point() + core::Vec2{300, 0};
+  const auto target = instance->spawn_mob(w::Mob::ant_worker, position, 30, 100);
+  instance->profile(target)->armor = 0;
+  instance->profile(target)->status.shock_until = instance->elapsed() + 2;
+  const auto hit = [&](core::LifeId life) {
+    const auto summon = instance->spawn_mob(w::Mob::ant_soldier, position, 30, 100);
+    auto* value = instance->profile(summon);
+    value->owner = owner;
+    value->owner_life = life;
+    value->damage = 15;
+    value->status.shock_until = instance->elapsed() + 2;
+    instance->bodies().find(target)->position = position;
+    instance->step(0.05);
+  };
+  hit(old_life);
+  check(instance->profile(target)->health == 85, "old life earned 15 applied damage credit");
+  instance->enqueue_kill(old_life);
+  instance->step(0.05);
+  instance->enqueue_respawn(connection, old_life);
+  instance->step(0.05);
+  check(player(*instance).life != old_life, "ordinary respawn creates a fresh owner life");
+  instance->profile(target)->health = 11;
+  hit(player(*instance).life);
+  check(std::ranges::any_of(instance->events(), [&](const auto& event) {
+          return event.type == "reward-contribution" && event.entity == target &&
+                 event.owner == owner && event.value == 11;
+        }), "only post-respawn damage counts toward the surviving mob reward");
+}
+
 void summon_body_contacts() {
   auto instance = make_world();
   const auto owner = player(*instance).account;
@@ -653,7 +765,7 @@ void summon_body_contacts() {
     }
     for (const auto ally : friends) {
       check(peaceful->profile(ally)->health == 100,
-            "summons sharing or differing in owner do not damage each other");
+            "summons in this PvE world do not damage each other");
     }
     for (std::size_t index = 0; index < wild.size(); ++index) {
       check(peaceful->profile(wild[index])->health == 100,
@@ -671,6 +783,30 @@ void summon_body_contacts() {
   check((peaceful->bodies().find(wild[0])->position -
          peaceful->bodies().find(wild[1])->position).length() >= 60,
         "wild mobs fully separate over successive ticks");
+}
+
+void sandstorm_phase_retains_contact_damage() {
+  auto instance = make_world();
+  const auto center = instance->spawn_point() + core::Vec2{300, 0};
+  const auto sandstorm = instance->spawn_mob(w::Mob::sandstorm, center, 30, 1000);
+  instance->profile(sandstorm)->owner = player(*instance).account;
+  instance->profile(sandstorm)->owner_life = player(*instance).life;
+  instance->profile(sandstorm)->damage = 15;
+  const auto target = instance->spawn_mob(w::Mob::ant_worker, center, 30, 1000);
+  instance->profile(target)->damage = 7;
+  for (const auto entity : {sandstorm, target}) {
+    instance->profile(entity)->armor = 0;
+    instance->profile(entity)->status.shock_until = instance->elapsed() + 2;
+  }
+  for (unsigned tick = 1; tick <= 4; ++tick) {
+    instance->step(0.05);
+    check(instance->bodies().find(sandstorm)->position == center &&
+              instance->bodies().find(target)->position == center,
+          "Sandstorm keeps phasing through a stationary non-flower contact");
+    check(instance->profile(sandstorm)->health == 1000 - 7 * tick &&
+              instance->profile(target)->health == 1000 - 15 * tick,
+          "phasing Sandstorm and wild mob retain one damage exchange per touching tick");
+  }
 }
 
 void retaliation_targets_current_owner() {
@@ -769,6 +905,7 @@ void pursuit_determinism_and_event_bounds() {
 int main() {
   try {
     catalog_enum_rarity_lifecycle();
+    independent_drop_batches_and_retry();
     collision_death_recharge_and_pickup();
     petals_follow_all_movement();
     depleted_petal_recharge();
@@ -778,7 +915,9 @@ int main() {
     sparse_equipment_orbit();
     continuous_contacts_knockback_and_death_life();
     summon_body_contacts();
+    ordinary_respawn_clears_mob_credit();
     summon_pursuit_and_mjolnir();
+    sandstorm_phase_retains_contact_damage();
     retaliation_targets_current_owner();
     pursuit_determinism_and_event_bounds();
   } catch (const std::exception& error) {

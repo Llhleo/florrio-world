@@ -551,6 +551,102 @@ void swap_equipment_session(florr::app::Sessions& sessions) {
               client.session.diagnostic().find("\"unsupportedTypes\":0") != std::string::npos,
           "Known petal-slot request was not cumulatively acknowledged");
 }
+void login_presence(florr::app::Sessions& sessions, florr::store::Guests& guests) {
+  Client lobby(sessions), stale(sessions), alice(sessions), pool(sessions), bob(sessions);
+  lobby.identify();
+  const auto token = stale.identify();
+  auto enter = [](Client& c) {
+    c.consume(c.send(batch(0, {{1, client_command::ready, {1}}})));
+    require(c.session.drain_chat().frames.empty(), "Welcome preceded first world projection");
+    c.tick_ack();
+  };
+  auto welcome = [&](Client& c, std::size_t count, const std::string& identity) {
+    const auto frames = c.consume(c.session.drain_chat());
+    require(frames.size() == 1, "A single private login summary was not delivered");
+    wire::Reader envelope(frames.front());
+    require(envelope.u8() == transport::server_reliable && envelope.varuint() == 0,
+            "Login summary is not native reliable chat");
+    const auto cipher = envelope.take(envelope.remaining());
+    Bytes plain(cipher.begin(), cipher.end());
+    for (std::size_t i = 0; i < plain.size(); ++i) plain[i] ^= wire::reliable_payload_key[i & 255];
+    wire::Reader body(plain);
+    const auto expected = "当前在线：" + std::to_string(count) + " 人｜你的 ID：#" +
+                          std::to_string(guests.public_player_id(identity));
+    require(body.varuint() != 0 && body.varuint() == server_command::notice &&
+                body.cstring(512) == expected, "Incorrect count or public ID in login summary");
+    (void)body.take(3);
+    require(body.empty() && c.session.drain_chat().frames.empty(), "Repeated login summary");
+  };
+  enter(stale);
+  alice.identify(token);  // Replaces a still-connected, actively playing older tab.
+  require(sessions.online_players() == 0 && stale.session.drain_chat().frames.empty(),
+          "Superseded document was counted or received its pending summary");
+  const auto resume = wire::Writer{}.u8(transport::resume_hello).cstring(alice.connection_token).bytes;
+  pool.consume(pool.send(resume));
+  // Ready can arrive on any socket; only the elected publisher may issue the welcome.
+  pool.consume(pool.send(batch(0, {{1, client_command::ready, {1}}})));
+  alice.tick_ack();
+  require(sessions.online_players() == 1 && pool.session.drain_chat().frames.empty(),
+          "Secondary socket was counted or received login summary");
+  welcome(alice, 1, token);
+  const auto other = bob.identify();
+  enter(bob);
+  welcome(bob, 2, other);
+  require(alice.session.drain_chat().frames.empty() && lobby.session.drain_chat().frames.empty(),
+          "Login summary leaked to another player or lobby");
+  alice.session.disconnect();
+  pool.consume(pool.session.tick());  // Publisher handoff while a socket remains live.
+  require(sessions.online_players() == 2 && pool.session.drain_chat().frames.empty(),
+          "Pool handoff changed online count or replayed login summary");
+  pool.session.disconnect();
+  require(sessions.online_players() == 1, "Retained but disconnected player counted");
+  Client back(sessions), extra(sessions);
+  back.consume(back.send(resume));  // Full reconnect; no new Ready is needed.
+  extra.consume(extra.send(resume));
+  welcome(back, 2, token);
+  require(extra.session.drain_chat().frames.empty() && bob.session.drain_chat().frames.empty(),
+          "Reconnect welcome reached a bystander or a secondary socket");
+}
+void live_notices(florr::app::Sessions& sessions) {
+  Client lobby(sessions), old(sessions), playing(sessions), offline(sessions), pooled(sessions);
+  lobby.identify();
+  playing.identify(old.identify());  // Newest document owns this identity.
+  playing.consume(playing.send(batch(0, {{1, client_command::ready, {1}}})));
+  playing.tick_ack();
+  playing.consume(playing.session.drain_chat());  // Ready includes the private login summary.
+  const auto offline_id = offline.identify();
+  offline.session.disconnect();
+  pooled.consume(pooled.send(wire::Writer{}.u8(transport::resume_hello)
+                                .cstring(playing.connection_token).bytes));
+  const std::string text = "公告\nsecond line";
+  const std::array<std::uint8_t, 3> rgb = {18, 171, 239};
+  for (auto bad : {std::string("\xed\xa0\x80"), std::string("\xc0\x80"), std::string(513, 'a')})
+    require(!sessions.broadcast_notice(bad, rgb), "Malformed or over-budget notice accepted");
+  require(sessions.broadcast_notice(text, rgb) == 2, "Notice counted a physical or stale session");
+  require(pooled.session.drain_chat().frames.empty() && old.session.drain_chat().frames.empty(),
+          "Non-publisher received a duplicate");
+  for (auto* client : {&lobby, &playing}) {
+    const auto frames = client->consume(client->session.drain_chat());
+    require(frames.size() == 1, "Notice missing from lobby or playing client");
+    wire::Reader envelope(frames.front());
+    require(envelope.u8() == transport::server_reliable && envelope.varuint() == 0,
+            "Unexpected notice envelope");
+    const auto cipher = envelope.take(envelope.remaining());
+    Bytes plain(cipher.begin(), cipher.end());
+    for (std::size_t i = 0; i < plain.size(); ++i) plain[i] ^= wire::reliable_payload_key[i & 255];
+    wire::Reader body(plain);
+    (void)body.varuint();
+    require(body.varuint() == server_command::notice && body.cstring(512) == text &&
+            body.u8() == rgb[0] && body.u8() == rgb[1] && body.u8() == rgb[2] && body.empty(),
+            "Private client's native message or selected RGB did not round-trip");
+    require(client->session.drain_chat().frames.empty(), "Repeated notice");
+  }
+  playing.session.disconnect();
+  require(pooled.session.drain_chat().frames.empty(), "Handoff replayed a notice");
+  Client returned(sessions);
+  require(returned.identify(offline_id) == offline_id && returned.session.drain_chat().frames.empty(),
+          "Offline identity replayed an old broadcast");
+}
 void chat_session(florr::app::Sessions& sessions) {
   Client client(sessions);
   client.identify();
@@ -1356,6 +1452,8 @@ int main() {
     swap_equipment_session(sessions);
     nickname_session(sessions, guests);
     talent_session(sessions, guests);
+    login_presence(sessions, guests);
+    live_notices(sessions);
     chat_session(sessions);
     idle_renderer_session(sessions);
     input_button_boundaries_session(sessions);

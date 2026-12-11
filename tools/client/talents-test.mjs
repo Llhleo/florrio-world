@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { readCombatScene } from './w2-observation.mjs';
 import { runtimeLayout } from './runtime-layout.mjs';
 import { observeNativeUi, readNativeUi, skipNativePasskey } from './native-ui.mjs';
 
-// All talent operations use the frozen client's controls. SQLite only seeds
+// Browser controls edit talents and server settings. SQLite only seeds
 // experience in the isolated fixture and observes committed account state.
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'world-talents-browser-'));
 const database = path.join(temporary, 'guests.sqlite');
@@ -23,6 +24,9 @@ const sql = (query, parameters = []) => JSON.parse(execFileSync('python3', [
     ' print(json.dumps(rows))',
   database, query, JSON.stringify(parameters),
 ], { encoding: 'utf8' }));
+const secret = randomBytes(32).toString('hex');
+process.env.WORLD_ADMIN_PORT = '0';
+process.env.WORLD_ADMIN_TOKEN = secret;
 const host = await startWorldHost({
   nativeBinary: path.resolve('build/world/native/world_host_dev'), database,
 });
@@ -187,8 +191,29 @@ try {
   await expectTalents([], 'Reset after reload');
   assert.deepEqual(equipment().at(-1), [5, 5, 0], 'reserve item follows reset main slots');
   await until(labels, value => value.includes('[5]') && !value.includes('[0]'), 'five slots after Reset');
-  // The same setting is exposed by the admin API (covered in admin-http.test).
-  sql('UPDATE server_settings SET talent_limit=650 WHERE id=1');
+  const adminPort = /"event":"admin-listening","port":(\d+)/.exec(host.nativeLog)?.[1];
+  assert.ok(adminPort, 'Admin listener is ready');
+  const adminPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await adminPage.goto(`http://127.0.0.1:${adminPort}/`);
+  await adminPage.getByLabel('管理令牌').fill(secret);
+  await adminPage.getByRole('button', { name: '连接管理服务' }).click();
+  const adminStatus = adminPage.getByRole('status');
+  const statusIs = (message) => adminStatus.filter({ hasText: message }).waitFor();
+  await statusIs('登录成功');
+  const settings = adminPage.getByRole('region', { name: '服务器设置' });
+  const capInput = settings.getByRole('spinbutton', { name: '满级 TP 上限' });
+  const saveButton = settings.getByRole('button', { name: '保存 TP 上限' });
+  await capInput.waitFor({ state: 'visible' });
+  assert.equal(await capInput.inputValue(), '399');
+  assert.equal(await saveButton.isVisible(), true);
+  const setAdminCap = async (cap) => {
+    await capInput.fill(String(cap));
+    await saveButton.click();
+    await statusIs(`已保存满级 TP 上限 ${cap}`);
+    assert.deepEqual(await (await fetch(host.url + 'world/client-config')).json(), { talentLimit: cap });
+    await page.bringToFront();
+  };
+  await setAdminCap(650);
   sql('UPDATE profiles SET experience=43191237795805,version=version+1 WHERE account=?', [token]);
   await page.reload();
   await enter();
@@ -198,7 +223,8 @@ try {
   await hold(188, 675);
   await expectTalents(reload, 'purchase under the increased level-200 cap');
   await until(labels, values => values.includes('500'), 'native counter subtracts committed talent costs');
-  sql('UPDATE server_settings SET talent_limit=45 WHERE id=1');
+  await setAdminCap(45);
+  await adminPage.close();
   await until(labels, values => values.includes('Talents') && values.includes('0'), 'lower cap reaches the same active tab');
   await click(581, 864);
   await expectTalents([], 'reset under the lowered cap');

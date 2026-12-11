@@ -2,7 +2,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
 import { gzip } from 'node:zlib';
-import { promisify } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -20,11 +20,22 @@ export async function startWorldHost({
   database = path.join(root, 'data/local/guests.sqlite'),
   discovery = 'normal',
   guestEntry = process.env.WORLD_REQUIRE_PLAYER_ID === '1',
+  passwordAccounts = process.env.WORLD_ENABLE_PASSWORD_ACCOUNTS === '1',
   quickStartMaps = process.env.WORLD_QUICK_START_MAPS === '1',
   throttleIdle = process.env.WORLD_THROTTLE_IDLE === '1',
+  tickMs, publishMs, worldThreads,
   transport,
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid World port');
+  const flags = [];
+  for (const [name, value, max] of [
+    ['tick-ms', tickMs, 1_000], ['publish-ms', publishMs, 86_400_000], ['world-threads', worldThreads, 64],
+  ]) {
+    if (value === undefined) continue;
+    if (!Number.isInteger(value) || value < 1 || value > max)
+      throw new Error(`--${name} must be a decimal integer in 1..${max}`);
+    flags.push('--' + name, String(value));
+  }
   if (!['normal', 'offline', 'empty'].includes(discovery))
     throw new Error('Invalid discovery fixture');
   const manifest = await verifyReference();
@@ -35,6 +46,12 @@ export async function startWorldHost({
     contentType: 'text/javascript; charset=utf-8',
   });
   resources.set('/graphics', { path: 'web/graphics.html', contentType: 'text/html; charset=utf-8' });
+  if (passwordAccounts && !staticOnly) {
+    for (const route of ['/register', '/register/', '/register.html'])
+      resources.set(route, { path: 'web/register.html', contentType: 'text/html; charset=utf-8' });
+    resources.set('/register.css', { path: 'web/register.css', contentType: 'text/css' });
+    resources.set('/register.js', { path: 'web/register.js', contentType: 'text/javascript' });
+  }
   const adapted = staticOnly ? null : adaptClient({ guestEntry });
   const browserWasm = staticOnly ? null : adaptWorldWasm(
     await readFile(path.join(root, resources.get('/client.wasm').path)), { guestEntry },
@@ -71,7 +88,12 @@ export async function startWorldHost({
         '/world/test/clock',
         '/world/test/saturate',
       ].includes(route);
-    if (!['GET', 'HEAD'].includes(request.method) && !testPost) {
+    const accountRoute = ['/world/accounts/register', '/world/accounts/token'].includes(route);
+    if (accountRoute && (!passwordAccounts || staticOnly || request.url !== route)) {
+      response.writeHead(404).end();
+      return;
+    }
+    if (!['GET', 'HEAD'].includes(request.method) && !testPost && !(accountRoute && request.method === 'POST')) {
       response.writeHead(405).end();
       return;
     }
@@ -93,13 +115,37 @@ export async function startWorldHost({
         response.writeHead(503).end('Local backend unavailable');
         return;
       }
+      // Bound account bodies at the public-facing boundary as well as in Beast;
+      // never forward an oversized/chunked password payload to the game loop.
+      let accountBody;
+      if (accountRoute) {
+        let length = 0;
+        const chunks = [];
+        const rejectSize = () => {
+          response.writeHead(413, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            .end('{"error":"request-too-large"}');
+          request.resume();
+        };
+        if (Number(request.headers['content-length']) > 4096) return rejectSize();
+        try {
+          for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+            if ((length += chunk.length) > 4096) return rejectSize();
+            chunks.push(chunk);
+          }
+        } catch { response.destroy(); return; }
+        accountBody = Buffer.concat(chunks, length);
+      }
       const upstream = http.request(
         {
           hostname: '127.0.0.1',
           port: backendPort,
           path: request.url,
           method: request.method,
-          headers: request.headers,
+          headers: accountBody ? {
+            origin: request.headers.origin || '',
+            'content-type': request.headers['content-type'] || '',
+            'content-length': accountBody.length,
+          } : request.headers,
         },
         (incoming) => {
           response.writeHead(incoming.statusCode, incoming.headers);
@@ -115,7 +161,8 @@ export async function startWorldHost({
       response.on('close', () => {
         if (!response.writableFinished) upstream.destroy();
       });
-      request.pipe(upstream);
+      if (accountBody) upstream.end(accountBody);
+      else request.pipe(upstream);
       return;
     }
     if (route === '/client.wasm' && browserWasm) {
@@ -168,7 +215,10 @@ export async function startWorldHost({
         'Content-Type': resource.contentType,
         'Content-Length': body.length,
         'Cache-Control': 'no-store',
-        'Content-Security-Policy': csp,
+        'Content-Security-Policy': route.startsWith('/register')
+          ? "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+          : csp,
+        ...(route.startsWith('/register') ? { 'Referrer-Policy': 'no-referrer' } : {}),
         'X-Content-Type-Options': 'nosniff',
       });
       response.end(request.method === 'HEAD' ? undefined : body);
@@ -249,11 +299,12 @@ export async function startWorldHost({
     if (!staticOnly) {
       child = spawn(
         nativeBinary,
-        ['--port', '0', '--database', database, '--origin', new URL(url).origin],
+        ['--port', '0', '--database', database, '--origin', new URL(url).origin, ...flags],
         {
           stdio: ['ignore', 'pipe', 'pipe'],
           env: {
             ...process.env,
+            WORLD_ENABLE_PASSWORD_ACCOUNTS: passwordAccounts ? '1' : '0',
             WORLD_REQUIRE_PLAYER_ID: guestEntry ? '1' : '0',
             WORLD_QUICK_START_MAPS: quickStartMaps ? '1' : '0',
             WORLD_THROTTLE_IDLE: throttleIdle ? '1' : '0',
@@ -334,8 +385,20 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const port = Number(process.env.WORLD_PREVIEW_PORT || 8490);
   if (!Number.isInteger(port) || port < 0 || port > 65535)
     throw new Error('Invalid WORLD_PREVIEW_PORT');
+  const { values, tokens } = parseArgs({ tokens: true, options: {
+    static: { type: 'boolean' }, 'tick-ms': { type: 'string' },
+    'publish-ms': { type: 'string' }, 'world-threads': { type: 'string' },
+  } });
+  const read = (name) => {
+    if (values[name] === undefined) return undefined;
+    if (tokens.filter(token => token.kind === 'option' && token.name === name).length !== 1)
+      throw new Error('Duplicate option: --' + name);
+    if (!/^[0-9]+$/.test(values[name])) throw new Error('--' + name + ' must be a decimal integer');
+    return Number(values[name]);
+  };
   const host = await startWorldHost({
-    port, guestEntry: true, quickStartMaps: true, throttleIdle: true, staticOnly: process.argv.includes('--static'),
+    port, guestEntry: true, quickStartMaps: true, throttleIdle: true, staticOnly: values.static,
+    tickMs: read('tick-ms'), publishMs: read('publish-ms'), worldThreads: read('world-threads'),
   });
   console.log(`World original client: ${host.url}`);
   console.log(

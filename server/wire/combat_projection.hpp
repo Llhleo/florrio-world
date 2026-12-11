@@ -279,7 +279,7 @@ inline std::vector<std::uint8_t> damage_number_command(std::uint32_t handle,
 // petal_descriptor reads the current petal ID as varuint (stored u8), then
 // rarity as u8. It selects the original petal renderer. Use after entity style.
 inline std::vector<std::uint8_t> petal_appearance_delta(std::uint32_t handle, std::uint32_t type,
-                                                        std::uint8_t rarity = 0) {
+                                                        std::uint8_t rarity = 0, std::uint8_t flags = 0) {
   if (!handle || type == 0 || type > 118 || rarity >= 10) {
     throw std::runtime_error("Invalid petal appearance projection");
   }
@@ -292,7 +292,7 @@ inline std::vector<std::uint8_t> petal_appearance_delta(std::uint32_t handle, st
       .u8(rarity)
       .varuint((protocol::entity_field::petal_flags - protocol::entity_field::petal_descriptor) ^
                protocol::tags::xor_mask)
-      .u8(0)
+      .u8(flags)
       .varuint(protocol::tags::end)
       .bytes;
 }

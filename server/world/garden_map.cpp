@@ -137,8 +137,9 @@ std::vector<MapMobWeight> parse_mob_weights(std::string_view value) {
         {"hornet", 43}, {"spider", 30}, {"bumble_bee", 8}, {"dandelion", 7}}},
       {"desert",
        {{"cactus", 1}, {"sandstorm", 1}, {"beetle", 1}, {"scorpion", 1},
-        {"ladybug_shiny", 1}, {"fire_ant_baby", 1}, {"fire_ant_worker", 1},
-        {"fire_ant_soldier", 1}}},
+        // Fire soldiers belong to their authored Desert zone and to burrows;
+        // the desert alias must not inject Ant Hell workers/babies everywhere.
+        {"ladybug_shiny", 1}, {"centipede_desert", 0.125}}},
       {"ocean", {{"bubble", 1}, {"jellyfish", 1}, {"sponge", 1}, {"shell", 1},
                  {"starfish", 1}, {"crab", 1}, {"leech", 1}}},
       {"jungle",

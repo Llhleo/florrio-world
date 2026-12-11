@@ -73,16 +73,27 @@ std::string player_label(const LogicalSession& state) {
          std::to_string(state.public_player_id) + ")";
 }
 
-void queue_chat(LogicalSession& state, std::string text) {
-  constexpr std::size_t limit = 24;
-  if (state.chat_inbox.size() == limit) state.chat_inbox.pop_front();
-  state.chat_inbox.push_back(std::move(text));
+// Use the original below-flower nameplate. This is display text, not the
+// permanent nickname, login token, or transient entity/connection handle.
+std::string player_nameplate(const LogicalSession& state) {
+  const auto name = state.name.empty() ? "Local guest" : state.name;
+  return state.public_player_id > 0 ? name + " · #" + std::to_string(state.public_player_id) : name;
 }
 
-bool valid_chat_text(std::string_view text) {
+void queue_notice_command(LogicalSession& state, Bytes command) {
+  constexpr std::size_t limit = 24;
+  if (state.chat_inbox.size() == limit) state.chat_inbox.pop_front();
+  state.chat_inbox.push_back(std::move(command));
+}
+
+void queue_chat(LogicalSession& state, std::string text) {
+  queue_notice_command(state, wire::notice_command(text));
+}
+
+bool valid_chat_text(std::string_view text, bool allow_line_break = false) {
   for (std::size_t i = 0; i < text.size();) {
     const auto first = static_cast<unsigned char>(text[i++]);
-    if (first < 32 || first == 127) return false;
+    if ((first < 32 && !(allow_line_break && first == '\n')) || first == 127) return false;
     if (first < 128) continue;
     const unsigned size = first < 0xc2 ? 0 : first < 0xe0 ? 1 :
                           first < 0xf0 ? 2 : first <= 0xf4 ? 3 : 0;
@@ -215,8 +226,11 @@ wire::GuestProfile stored_profile(store::Guests& guests, const LogicalSession& s
   result.visited_main_maps = home_map_mask(guests, state, router);
   return result;
 }
-wire::PlayerSettings stored_settings(store::Guests& guests, const LogicalSession& state) {
+wire::PlayerSettings stored_settings(store::Guests& guests, LogicalSession& state) {
   const auto saved = guests.settings(state.identity);
+  // Keep inbound delivery independent of what a remote sender claims.
+  state.receive_nearby_chat = !saved.options.contains(14) || saved.options.at(14);
+  state.receive_whispers = !saved.options.contains(15) || saved.options.at(15);
   wire::PlayerSettings result;
   result.auto_save = saved.auto_save;
   result.options = saved.options;
@@ -288,7 +302,7 @@ std::vector<Bytes> spawned_world_records(const LogicalSession& state) {
                                  state.entity_y,
                                  25,
                                  0,
-                                 state.name.empty() ? "Local guest" : state.name,
+                                 player_nameplate(state),
                                  0};
   return {
       wire::full_transform_entity(entity, region_handle),
@@ -502,8 +516,8 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
       if (entity.native_web) records.push_back(wire::entity_render_flags_delta(handle, 8));
     } else if (entity.kind == Kind::petal || entity.kind == Kind::projectile) {
       records.push_back(wire::petal_appearance_delta(handle, content::client_petal(entity.petal),
-                                                     content::client_rarity(entity.rarity)));
-      if (entity.kind == Kind::petal) {
+                                                     content::client_rarity(entity.rarity), entity.petal_flags));
+      if (entity.owner_life.valid()) {
         const auto* owner = state.world->players().find_life(entity.owner_life);
         const auto flower = owner ? state.wire_handles.find(owner->body) : state.wire_handles.end();
         if (flower != state.wire_handles.end())
@@ -526,7 +540,7 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
     } else if (entity.kind == Kind::drop) {
       records.push_back(wire::drop_appearance_delta(handle, content::client_petal(entity.petal),
                                                     content::client_rarity(entity.rarity)));
-      records.push_back(wire::drop_state_delta(handle, false));
+      records.push_back(wire::drop_state_delta(handle, false, entity.drop_count));
     }
     records.push_back(wire::health_delta(handle, entity.health, entity.max_health,
                                          (entity.kind == Kind::mob ? 2 : 0) |
@@ -661,6 +675,12 @@ std::vector<Bytes> world_delta_records(LogicalSession& state) {
               : wire::mob_projectile_appearance_delta(handle, entity.native_projectile_type,
                                                       source_handle, entity.projectile_attached));
     }
+    if (last->petal_flags != entity.petal_flags) {
+      records.push_back(wire::petal_appearance_delta(handle, content::client_petal(entity.petal),
+          content::client_rarity(entity.rarity), entity.petal_flags));
+    }
+    if (last->kind == world::EntityKind::petal && entity.kind == world::EntityKind::projectile)
+      records.push_back(wire::entity_layer_delta(handle, 14));
     if (last->effect_flags != entity.effect_flags) {
       records.push_back(wire::entity_effect_flags_delta(handle, entity.effect_flags));
     }
@@ -704,6 +724,9 @@ std::vector<Bytes> world_delta_records(LogicalSession& state) {
         records.push_back(death_source_record(state));
       }
     }
+    if (entity.kind == world::EntityKind::drop && last->drop_count != entity.drop_count) {
+      records.push_back(wire::drop_state_delta(handle, false, entity.drop_count));
+    }
     *last = entity;
   }
   // Every selected entity has a handle, so the sorted view and handle map can
@@ -716,24 +739,30 @@ std::vector<Bytes> world_delta_records(LogicalSession& state) {
       if (retiring == state.retiring_entities.end() && cached != state.last_entities.end() &&
           cached->second.kind != world::EntityKind::player && !world->view(it->first)) {
         core::EntityId pickup_target;
+        std::optional<core::Vec2> pickup_position;
+        auto pickup_count = cached->second.drop_count;
         for (auto event = world->events_after(state.event_cursor); event != world->events().end();
              ++event) {
-          if (event->entity == it->first && event->type == "pickup") {
+          if (event->entity == it->first &&
+              (event->type == "pickup" || event->type == "drop-merged")) {
             pickup_target = event->attacker;
+            pickup_count = static_cast<std::uint32_t>(event->value);
+            if (event->type == "drop-merged") pickup_position = event->position;
             break;
           }
         }
         retiring = state.retiring_entities
                        .emplace(it->first, LogicalSession::RetiringEntity{world->elapsed() + 0.4,
-                                                                          pickup_target})
+                                                                          pickup_target,
+                                                                          pickup_position})
                        .first;
         // Health rendering has an independent native pass. Clear it in the
         // death update instead of leaving the last living bar during the fade.
         records.push_back(wire::health_delta(it->second, 0, cached->second.max_health));
         if (pickup_target.valid()) {
           const auto target = state.wire_handles.find(pickup_target);
-          if (target != state.wire_handles.end()) {
-            records.push_back(wire::drop_state_delta(it->second, true));
+          if (target != state.wire_handles.end() || pickup_position) {
+            records.push_back(wire::drop_state_delta(it->second, true, pickup_count));
           } else {
             records.push_back(wire::entity_render_flags_delta(it->second, 1));
           }
@@ -744,13 +773,19 @@ std::vector<Bytes> world_delta_records(LogicalSession& state) {
       if (retiring != state.retiring_entities.end() &&
           world->elapsed() < retiring->second.expires) {
         if (retiring->second.pickup_target.valid()) {
-          if (const auto target = world->view(retiring->second.pickup_target)) {
+          auto position = retiring->second.pickup_position;
+          if (!position) {
+            if (const auto target = world->view(retiring->second.pickup_target)) {
+              position = target->position;
+            }
+          }
+          if (position) {
             // Recorded collected drops keep receiving coordinates as they fly.
             // Retain the real native transform and let its interpolation move
-            // toward the collecting flower while component 17 shrinks the card.
+            // toward the flower or retained card while the native loot renderer shrinks it.
             records.push_back(wire::position_delta(
-                {it->second, static_cast<float>(target->position.x),
-                 static_cast<float>(target->position.y), 12, 0, "", 0}));
+                {it->second, static_cast<float>(position->x),
+                 static_cast<float>(position->y), 35, 0, "", 0}));
           }
         }
         ++it;
@@ -824,6 +859,9 @@ void Sessions::bind_identity(LogicalSession& state, const std::string& identity)
   state.name = guests_.name(identity);
   state.public_player_id = guests_.public_player_id(identity);
   state.chat_inbox.clear();
+  state.login_notice_pending = true;
+  state.last_whisper_sender = 0;
+  state.receive_whispers = state.receive_nearby_chat = true;
   state.account = account_from_token(identity);
   load_equipment(guests_, state);
   const auto saved_world = guests_.world_progress(identity);
@@ -850,8 +888,8 @@ void Sessions::bind_identity(LogicalSession& state, const std::string& identity)
                                   saved_world->death_count, saved_world->eligible});
   }
 
-  if (state.world && !state.name.empty()) {
-    state.world->enqueue_name(state.account, state.name);
+  if (state.world) {
+    state.world->enqueue_name(state.account, player_nameplate(state));
   }
   if (state.world && state.world->catalog()) {
     state.world->enqueue_loadout(state.account, world_loadout(state.equipment));
@@ -882,6 +920,28 @@ std::shared_ptr<LogicalSession> Sessions::create(const std::string& account_toke
 bool Sessions::current(const std::shared_ptr<LogicalSession>& state) const {
   const auto found = by_identity_.find(state->identity);
   return found != by_identity_.end() && found->second.lock() == state;
+}
+std::size_t Sessions::online_players() const {
+  // sessions_ is bounded. Superseded documents and retained offline sessions remain
+  // in it for a while; a nonempty current group has exactly one publishing socket.
+  return std::ranges::count_if(sessions_, [this](const auto& entry) {
+    const auto& peer = entry.second;
+    return peer->playing && !peer->connections.empty() && current(peer);
+  });
+}
+std::optional<std::size_t> Sessions::broadcast_notice(std::string_view text,
+                                                       std::array<std::uint8_t, 3> color) {
+  if (text.size() > 512 || text.find_first_not_of(" \n") == text.npos ||
+      !valid_chat_text(text, true)) return std::nullopt;
+  const auto command = wire::notice_command(text, color);
+  std::size_t recipients{};
+  // Iterate the bounded logical session set, not every historical account.
+  for (const auto& [token, peer] : sessions_) {
+    if (peer->connections.empty() || !current(peer)) continue;
+    queue_notice_command(*peer, command);
+    ++recipients;
+  }
+  return recipients;
 }
 void Sessions::refresh_admin_equipment(const std::string& identity, bool progression) {
   const auto found = by_identity_.find(identity);
@@ -962,7 +1022,8 @@ bool Sessions::commit_mob_defeat(const world::MobDefeat& defeat) {
     for (const auto& [token, state] : sessions_) {
       (void)token;
       if (state->account == defeat.account && state->world && current(state)) {
-        state->world->enqueue_level(defeat.account, level);
+        if (router_) router_->enqueue_level(defeat.account, level);
+        else state->world->enqueue_level(defeat.account, level);
       }
     }
     return true;
@@ -988,6 +1049,10 @@ void Session::disconnect() {
   if (state_ && connection_) {
     const auto connection = connection_;
     state_->connections.erase(connection_);
+    if (state_->connections.empty()) {
+      state_->chat_inbox.clear();  // Live feed, never replay offline.
+      state_->login_notice_pending = true;  // A full reconnect is a new online event.
+    }
     state_->last_seen = std::chrono::steady_clock::now();
     if (auto* world = state_->world; world != nullptr && state_->account.valid()) {
       world->enqueue_leave(core::ConnectionId(connection), sim::LeaveKind::disconnected);
@@ -1050,6 +1115,8 @@ void Session::leave_world(bool return_to_garden) {
   state_->body = {};
   state_->pending_input.reset();
   state_->playing = false;
+  if (return_to_garden) state_->login_notice_pending = true;  // Explicit quit, not death.
+  state_->last_whisper_sender = 0;
   state_->next_spawn = return_to_garden ? world::JoinSpawn::garden_respawn : world::JoinSpawn::respawn;
   state_->start_map_selected = false;
   state_->last_confirmed_tick = 0;
@@ -1084,11 +1151,11 @@ std::string Session::select_start_map(std::uint32_t selector) {
   sync_world();
   return {};
 }
-void Session::submit_chat(std::span<const std::uint8_t> payload) {
+void Session::submit_chat(std::span<const std::uint8_t> payload, bool command_only) {
   wire::Reader fields(payload);
   auto text = fields.cstring();
-  const auto channel = fields.varuint();
-  const auto target = fields.cstring();
+  auto channel = command_only ? 0u : fields.varuint();
+  auto target = command_only ? std::string{} : fields.cstring();
   const auto start = text.find_first_not_of(' ');
   if (start == std::string::npos || text.size() > 240 || !valid_chat_text(text)) return;
   text = text.substr(start, text.find_last_not_of(' ') - start + 1);
@@ -1096,26 +1163,74 @@ void Session::submit_chat(std::span<const std::uint8_t> payload) {
   if (now - state_->last_chat < std::chrono::milliseconds(900)) return;
   state_->last_chat = now;
   if (!state_->playing || !state_->world) return;
-  if (channel != 0 || !target.empty()) {
-    queue_chat(*state_, "Chat supports the Local channel.");
-    return;
-  }
-  // Native text supports markup. Chat text is literal and cannot set styles.
-  std::replace(text.begin(), text.end(), '<', '[');
-  std::replace(text.begin(), text.end(), '>', ']');
-  const auto line = player_label(*state_) + ": " + text;
   const auto* sender = state_->world->bodies().find(state_->body);
   if (!sender) return;
-  constexpr double local_radius = 1800;
+  const bool print_players = command_only && text == "/print-players";
+  const bool reply = !command_only && channel == 0 && target.empty() && text.starts_with("!r ");
+  // Guest clients may suppress /map or /r locally. These explicit aliases
+  // travel through the ordinary, proven Local submitter; do not enable Global.
+  if (reply) {
+    channel = 3;
+    target = "#" + std::to_string(state_->last_whisper_sender);
+    text.erase(0, 3);
+  } else if (!command_only && channel == 0 && target.empty() && text.starts_with("!map ")) {
+    channel = 4;
+    text.erase(0, 5);
+  } else if (!print_players && (command_only || (channel == 0 && text.starts_with("/")))) {
+    queue_chat(*state_, "Use /print-players, /w #ID message, !r message or !map message.");
+    return;
+  }
+  if ((channel != 0 && channel != 3 && channel != 4) || (channel != 3 && !target.empty())) {
+    queue_chat(*state_, "This chat channel is unavailable.");
+    return;
+  }
+  if (channel == 3 && (!state_->receive_whispers || target.empty() || target.size() > 64)) {
+    queue_chat(*state_, "Whisper unavailable.");
+    return;
+  }
+  std::replace(text.begin(), text.end(), '<', '[');
+  std::replace(text.begin(), text.end(), '>', ']');
+  const auto ascii_equal = [](std::string_view lhs, std::string_view rhs) {
+    const auto lower = [](unsigned char x) -> unsigned { return x >= 'A' && x <= 'Z' ? x + 32 : x; };
+    return lhs.size() == rhs.size() && std::equal(lhs.begin(), lhs.end(), rhs.begin(),
+        [&](char a, char b) { return lower(a) == lower(b); });
+  };
+  const auto line = (channel == 4 ? "[Map] " : "") + player_label(*state_) + ": " + text;
+  std::vector<std::pair<std::int64_t, std::string>> nearby;
   for (const auto& [identity, weak] : sessions_.by_identity_) {
     (void)identity;
     const auto peer = weak.lock();
     if (!peer || !peer->playing || peer->connections.empty() || peer->world != state_->world)
       continue;
     const auto* receiver = peer->world->bodies().find(peer->body);
-    if (receiver && (receiver->position - sender->position).length() <= local_radius) {
-      queue_chat(*peer, line);
+    if (!receiver) continue;
+    if (channel == 3) {
+      if (peer == state_ || !peer->receive_whispers) continue;
+      // Do not resolve by bearer token, connection handle, or a synthetic
+      // "Guest" name shared by multiple players. Permanent names are unique.
+      if (target.starts_with("#") ? target != "#" + std::to_string(peer->public_player_id)
+                                  : peer->name.empty() || !ascii_equal(target, peer->name)) continue;
+      queue_chat(*peer, "[Whisper from " + player_label(*state_) + "] " + text);
+      queue_chat(*state_, "[Whisper to " + player_label(*peer) + "] " + text);
+      peer->last_whisper_sender = state_->public_player_id;
+      return;
     }
+    constexpr double local_radius = 1800;
+    if (channel == 0 && (receiver->position - sender->position).length() > local_radius) continue;
+    if (print_players) nearby.emplace_back(peer->public_player_id, player_label(*peer));
+    else if (peer->receive_nearby_chat) queue_chat(*peer, line);
+  }
+  if (channel == 3) queue_chat(*state_, "Whisper unavailable.");
+  if (print_players) {
+    std::sort(nearby.begin(), nearby.end());
+    // One bounded feed line per command; never include an identity credential.
+    std::string list = "Nearby: ";
+    for (const auto& [id, label] : nearby) {
+      if (list.size() + label.size() > 470) { list += " ..."; break; }
+      if (list.size() > 8) list += ", ";
+      list += label;
+    }
+    queue_chat(*state_, std::move(list));
   }
 }
 
@@ -1378,7 +1493,6 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
               if (sessions_.router_->select_start_map(state_->account, "garden")) sync_world();
             }
             state_->playing = true;
-            queue_chat(*state_, "ID: " + player_label(*state_));
             state_->spawn_pending = true;
             state_->control_connection = connection_;
             if (auto* world = state_->world; world != nullptr) {
@@ -1449,7 +1563,8 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
               settings_changed = true;
             }
           }
-          if (request.command == client_command::chat) submit_chat(request.payload);
+          if (request.command == client_command::chat || request.command == client_command::chat_command)
+            submit_chat(request.payload, request.command == client_command::chat_command);
           if (request.command == client_command::nickname) {
             // The original title dialog submits its permanent nickname as one
             // C string. Accept it once, persist it, and project the accepted
@@ -1466,7 +1581,7 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
                 state_->profile_version = outcome.version;
                 name_changed = true;
                 if (auto* world = state_->world; world != nullptr) {
-                  world->enqueue_name(state_->account, outcome.name);
+                  world->enqueue_name(state_->account, player_nameplate(*state_));
                 }
               } else {
                 name_error = outcome.error;
@@ -1722,6 +1837,7 @@ void Session::sync_world() {
     state_->pending.clear();
     state_->pending_input.reset();
     state_->world_baseline = false;
+    state_->last_whisper_sender = 0;
     state_->world = destination;
     const auto spawn = destination->spawn_point();
     state_->entity_x = static_cast<float>(spawn.x);
@@ -1740,7 +1856,7 @@ void Session::sync_world() {
     destination->enqueue_talents(state_->account, sessions_.guests_.talents(state_->identity));
     destination->enqueue_level(state_->account,
         world::level_from_experience(sessions_.guests_.experience(state_->identity)));
-    destination->enqueue_name(state_->account, state_->name);
+    destination->enqueue_name(state_->account, player_nameplate(*state_));
     destination->enqueue_loadout(state_->account, world_loadout(state_->equipment));
     if (const auto progress = sessions_.guests_.world_progress(state_->identity);
         progress && !progress->checkpoint_id.empty()) {
@@ -1820,6 +1936,7 @@ void Session::sync_world() {
   state_->transfer_pending = true;
   state_->transfer_source_handle = state_->entity_handle;
   state_->transfer_animation = LogicalSession::TransferAnimation::queued;
+  state_->last_whisper_sender = 0;
   state_->world = destination;
   destination->enqueue_talents(state_->account, sessions_.guests_.talents(state_->identity));
   destination->enqueue_level(
@@ -2368,12 +2485,24 @@ Result Session::tick() {
   return {std::move(frames), false, {}};
 }
 Result Session::drain_chat() {
-  if (!publishes() || !sessions_.current(state_) || state_->chat_inbox.empty()) return {};
+  if (!publishes() || !sessions_.current(state_)) return {};
+  // Host drains after tick(): wait for the original world projection on this publisher.
+  // Keep the welcome separate from the bounded user-chat queue so a burst cannot evict it.
+  const bool welcome = state_->login_notice_pending && state_->playing &&
+                       !state_->spawn_pending && state_->publisher_connection == connection_;
+  if (!welcome && state_->chat_inbox.empty()) return {};
   // Command 46 appends a line to the frozen client's native chat feed.
   std::vector<wire::ReliableCommand> commands;
-  commands.reserve(state_->chat_inbox.size());
-  for (const auto& line : state_->chat_inbox) {
+  commands.reserve(state_->chat_inbox.size() + welcome);
+  if (welcome) {
+    const auto id = state_->public_player_id;
+    const auto line = "当前在线：" + std::to_string(sessions_.online_players()) +
+                      " 人｜你的 ID：" + (id > 0 ? "#" + std::to_string(id) : "暂不可用");
     commands.push_back({++state_->reliable_sequence, wire::notice_command(line)});
+    state_->login_notice_pending = false;
+  }
+  for (auto& command : state_->chat_inbox) {
+    commands.push_back({++state_->reliable_sequence, std::move(command)});
   }
   state_->chat_inbox.clear();
   ++sent_;

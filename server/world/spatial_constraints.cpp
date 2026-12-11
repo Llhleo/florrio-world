@@ -120,13 +120,18 @@ core::EntityId WorldInstance::spawn_mob_near(Mob kind, Rarity rarity, core::Vec2
 void WorldInstance::resolve_body_collisions(double dt) {
   // Repair external attachment/teleport writes independently of contact response.
   std::vector<core::EntityId> misplaced;
-  for (const auto& [id, value] : profiles_) {
-    if (!solid(value)) {
-      continue;
-    }
+  for (auto& [id, value] : profiles_) {
+    if (!solid(value)) continue;
     const auto* body = store_.find(id);
-    if (body && body->alive && !map_->reachable(body->position, value.radius)) {
+    if (!body || !body->alive) continue;
+    if (value.reachable_radius == value.radius && value.reachable_position == body->position) {
+      continue;  // The terrain did not change under this stationary body.
+    }
+    if (!map_->reachable(body->position, value.radius)) {
       misplaced.push_back(id);
+    } else {
+      value.reachable_position = body->position;
+      value.reachable_radius = value.radius;
     }
   }
   // Only a repair needs an index of all solids, including bodies excluded
@@ -142,18 +147,32 @@ void WorldInstance::resolve_body_collisions(double dt) {
       }
     }
   }
+  std::optional<core::QuadTree> terrain_only;
   for (const auto id : misplaced) {
     auto* body = store_.find(id);
     auto* value = profile(id);
     if (!body || !value) continue;
-    if (const auto point = free_near(body->position, value->radius, id, &entity_index_,
-                                     mob_underground(id))) {
+    const bool underground = mob_underground(id);
+    auto point = free_near(body->position, value->radius, id, &entity_index_, underground);
+    const bool crowded_landing = !point;
+    if (!point && value->reachable_radius >= 0 &&
+        map_->reachable(value->reachable_position, value->radius) &&
+        !map_->mob_blocked(value->reachable_position, value->radius)) {
+      point = value->reachable_position;
+    }
+    if (!point) {
+      // No vacant disc: keep terrain/shortcut clearance, then let ordinary
+      // body contacts separate the overlap. Placement failure isn't a death.
+      if (!terrain_only) terrain_only.emplace(map_->bounds());
+      point = free_near(body->position, value->radius, id, &*terrain_only, underground);
+    }
+    if (point) {
       value->knockback_displacement += *point - body->position;
       body->position = *point;
+      value->reachable_position = *point;
+      value->reachable_radius = value->radius;
+      value->separating_crowded_landing = crowded_landing && value->radius < player_radius;
       entity_index_.update(id.slot, core::aabb_around(*point, value->radius));
-    } else if (value->kind == EntityKind::mob) {
-      erase_entity(id);
-      entity_index_.remove(id.slot);
     }
   }
 
@@ -164,6 +183,7 @@ void WorldInstance::resolve_body_collisions(double dt) {
     bool dynamic;
     bool underground;
     bool allied_mob;
+    bool separating_crowded_landing;
   };
   std::vector<ContactBody> bodies;
   std::vector<std::size_t> body_by_slot(
@@ -206,7 +226,9 @@ void WorldInstance::resolve_body_collisions(double dt) {
         : value.kind == EntityKind::petal && !value.web_flight
             ? value.orbit_velocity * 1000 : value.velocity;
     body_by_slot[id.slot] = bodies.size() + 1;
-    bodies.push_back({body, &value, velocity, !fixed, underground, is_allied_mob_body(value)});
+    bodies.push_back({body, &value, velocity, !fixed, underground, is_allied_mob_body(value),
+                      value.separating_crowded_landing});
+    value.separating_crowded_landing = false;  // Renew only while contacts actually push it.
     entity_index_.insert(id.slot, core::aabb_around(body->position, value.radius));
   }
 
@@ -237,9 +259,15 @@ void WorldInstance::resolve_body_collisions(double dt) {
   const auto push = [&](ContactBody& entry, core::Vec2 displacement) {
     if (!entry.dynamic) return;
     auto& body = *entry.body;
-    const auto& value = *entry.profile;
+    auto& value = *entry.profile;
     if (value.kind == EntityKind::mob) {
-      body.position = map_->resolve_mob_move(body.position, displacement, value.radius);
+      // This fork's navigation requires a flower-width corridor even for a
+      // smaller mob. During crowded recovery, don't let contact push a mob
+      // immediately off the reachable terrain we just found.
+      const double clearance = entry.separating_crowded_landing
+          ? std::max(player_radius, value.radius) : value.radius;
+      body.position = map_->resolve_mob_move(body.position, displacement, clearance);
+      if (entry.separating_crowded_landing) value.separating_crowded_landing = true;
     } else if (value.kind == EntityKind::player) {
       body.position = map_->resolve_move(body.position, displacement, value.radius);
     } else {
@@ -286,6 +314,10 @@ void WorldInstance::resolve_body_collisions(double dt) {
       // through other friendly bodies, while two flowers still collide.
       if ((left.allied_mob && (right.allied_mob || b.kind == EntityKind::player)) ||
           (right.allied_mob && a.kind == EntityKind::player)) continue;
+      // Native en_US/changelog.txt, February 6th 2025: Sandstorms phase
+      // through non-flower entities while retaining their contact damage.
+      if ((a.mob == Mob::sandstorm && b.kind != EntityKind::player) ||
+          (b.mob == Mob::sandstorm && a.kind != EntityKind::player)) continue;
       // Garden-3 pins flower contacts to holeRadius + flowerRadius. Wild
       // mobs, including the hole's centre-spawned ants, share its allegiance
       // and can cross it; a summoned enemy mob still meets the solid rim.
