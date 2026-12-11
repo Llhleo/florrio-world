@@ -14,6 +14,8 @@ import { discoveryResponse } from './discovery.mjs';
 import { createNetworkFixture } from '../../tests/browser/network-fixture.mjs';
 
 export async function startWorldHost({
+  host = '127.0.0.1',
+  publicHost,
   port = 0,
   staticOnly = false,
   nativeBinary = path.join(root, 'build/world/native/world_host'),
@@ -26,6 +28,15 @@ export async function startWorldHost({
   tickMs, publishMs, worldThreads,
   transport,
 } = {}) {
+  if (typeof host !== 'string' || (!net.isIP(host) && host !== 'localhost'))
+    throw new Error('Invalid preview host; expected localhost or an IP literal');
+  const wildcard = host === '0.0.0.0' || net.isIP(host) === 6 && new URL(`http://[${host}]/`).hostname === '[::]';
+  if (wildcard && publicHost === undefined) throw new Error('Wildcard preview requires an advertised IP');
+  const advertised = publicHost ?? (host === '127.0.0.1' ? 'localhost' : host);
+  if (typeof advertised !== 'string' ||
+      (publicHost !== undefined && (!net.isIP(advertised) || advertised === '0.0.0.0' ||
+       (net.isIP(advertised) === 6 && new URL(`http://[${advertised}]/`).hostname === '[::]'))))
+    throw new Error('Invalid advertised IP; expected a non-wildcard IP literal');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid World port');
   const flags = [];
   for (const [name, value, max] of [
@@ -54,17 +65,16 @@ export async function startWorldHost({
     resources.set('/register.js', { path: 'web/register.js', contentType: 'text/javascript' });
   }
   const adapted = staticOnly ? null : adaptClient({ guestEntry });
-  const browserWasm = staticOnly ? null : adaptWorldWasm(
-    await readFile(path.join(root, resources.get('/client.wasm').path)), { guestEntry },
-  );
+  const originalWasm = await readFile(path.join(root, resources.get('/client.wasm').path));
+  const browserWasm = staticOnly ? originalWasm : adaptWorldWasm(originalWasm, { guestEntry });
   // Encode once at startup. A version-specific ETag makes repeat opens
   // cheap while still checking for a newer private-client adaptation.
-  const wasmGzip = browserWasm && await promisify(gzip)(browserWasm, { level: 5 });
-  const wasmIdentity = browserWasm && createHash('sha256').update(browserWasm).digest('hex');
+  const wasmGzip = !staticOnly && await promisify(gzip)(browserWasm, { level: 5 });
+  const wasmIdentity = createHash('sha256').update(browserWasm).digest('hex');
   const networkFixture = transport === undefined ? null : createNetworkFixture(transport);
   const csp =
     "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'";
-  let backendPort, child;
+  let backendPort, child, allowedOrigin, backendOrigin;
   const sockets = new Set();
   const upstreamSockets = new Set();
   const server = http.createServer(async (request, response) => {
@@ -157,7 +167,7 @@ export async function startWorldHost({
         if (!response.headersSent) response.writeHead(503);
         response.end();
       });
-      upstream.setTimeout(10000, () => upstream.destroy(new Error('Local backend timeout')));
+      upstream.setTimeout(45_000, () => upstream.destroy(new Error('Local backend timeout')));
       request.on('aborted', () => upstream.destroy());
       response.on('close', () => {
         if (!response.writableFinished) upstream.destroy();
@@ -166,8 +176,8 @@ export async function startWorldHost({
       else request.pipe(upstream);
       return;
     }
-    if (route === '/client.wasm' && browserWasm) {
-      const encoded = (request.headers['accept-encoding'] || '').split(',').some(entry => {
+    if (route === '/client.wasm') {
+      const encoded = !staticOnly && (request.headers['accept-encoding'] || '').split(',').some(entry => {
         const [encoding, ...parameters] = entry.trim().toLowerCase().split(';');
         if (encoding !== 'gzip') return false;
         const quality = parameters.find(value => value.trim().startsWith('q='));
@@ -176,15 +186,18 @@ export async function startWorldHost({
       const body = encoded ? wasmGzip : browserWasm;
       const etag = `"${wasmIdentity}${encoded ? '-gzip' : ''}"`;
       const headers = {
-        'Cache-Control': 'no-cache',
-        Vary: 'Accept-Encoding',
+        'Cache-Control': staticOnly ? 'public, max-age=0, must-revalidate' : 'no-cache',
+        ...(staticOnly ? { 'Content-Security-Policy': csp } : { Vary: 'Accept-Encoding' }),
         ETag: etag,
         'Content-Type': 'application/wasm',
         'X-Content-Type-Options': 'nosniff',
         ...(encoded ? { 'Content-Encoding': 'gzip' } : {}),
       };
+      // If-None-Match on GET/HEAD uses weak comparison, but never reuse a
+      // tag from the original asset or a different Content-Encoding variant.
       const unchanged = (request.headers['if-none-match'] || '').split(',')
-        .some(value => value.trim() === etag || value.trim() === '*');
+        .map(value => value.trim())
+        .some(value => value === '*' || value === etag || value === 'W/' + etag);
       if (unchanged) {
         response.writeHead(304, headers).end();
       } else {
@@ -242,7 +255,15 @@ export async function startWorldHost({
       fail('404 Not Found');
       return;
     }
-    if (request.headers.origin !== `http://localhost:${server.address().port}`) {
+    // Default loopback listens for localhost and its literal IPv4 alias.
+    // Explicit binding never dynamically trusts Host or forwarded headers.
+    const ipHost = `127.0.0.1:${server.address().port}`;
+    const defaultLoopback = (host === '127.0.0.1' || host === 'localhost') && publicHost === undefined;
+    const ipOrigin = defaultLoopback && request.headers.host === ipHost &&
+      request.headers.origin === `http://${ipHost}`;
+    const configuredOrigin = request.headers.origin === allowedOrigin &&
+      (advertised === 'localhost' || request.headers.host === new URL(allowedOrigin).host);
+    if (!configuredOrigin && !ipOrigin) {
       fail('403 Forbidden');
       return;
     }
@@ -250,8 +271,13 @@ export async function startWorldHost({
     socket.pause();
     const upstream = net.connect({ port: backendPort, host: '127.0.0.1', noDelay: true }, () => {
       let handshake = `${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`;
-      for (let i = 0; i < request.rawHeaders.length; i += 2)
-        handshake += `${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}\r\n`;
+      for (let i = 0; i < request.rawHeaders.length; i += 2) {
+        const name = request.rawHeaders[i];
+        // The exact public origin was validated above. Only translate the upgrade
+        // header; never rewrite account requests or signed WebAuthn client data.
+        const value = name.toLowerCase() === 'origin' ? backendOrigin : request.rawHeaders[i + 1];
+        handshake += `${name}: ${value}\r\n`;
+      }
       upstream.write(handshake + '\r\n');
       if (networkFixture) networkFixture.pipe(socket, upstream, head);
       else {
@@ -271,9 +297,12 @@ export async function startWorldHost({
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', resolve);
+    server.listen(port, host === 'localhost' ? '127.0.0.1' : host, resolve);
   });
-  const url = `http://localhost:${server.address().port}/`;
+  const authority = net.isIP(advertised) === 6 ? `[${advertised}]` : advertised;
+  const url = new URL(`http://${authority}:${server.address().port}/`).href;
+  allowedOrigin = new URL(url).origin;
+  backendOrigin = `http://localhost:${server.address().port}`;
   let nativeLog = '';
   let closePromise;
   let childExit;
@@ -300,7 +329,7 @@ export async function startWorldHost({
     if (!staticOnly) {
       child = spawn(
         nativeBinary,
-        ['--port', '0', '--database', database, '--origin', new URL(url).origin, ...flags],
+        ['--port', '0', '--database', database, '--origin', backendOrigin, ...flags],
         {
           stdio: ['ignore', 'pipe', 'pipe'],
           env: {
@@ -387,7 +416,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (!Number.isInteger(port) || port < 0 || port > 65535)
     throw new Error('Invalid WORLD_PREVIEW_PORT');
   const { values, tokens } = parseArgs({ tokens: true, options: {
-    static: { type: 'boolean' }, 'tick-ms': { type: 'string' },
+    static: { type: 'boolean' }, host: { type: 'string' }, 'public-host': { type: 'string' },
+    'tick-ms': { type: 'string' },
     'publish-ms': { type: 'string' }, 'world-threads': { type: 'string' },
   } });
   const read = (name) => {
@@ -398,6 +428,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     return Number(values[name]);
   };
   const host = await startWorldHost({
+    host: values.host ?? process.env.WORLD_PREVIEW_HOST ?? '127.0.0.1',
+    publicHost: values['public-host'] ?? process.env.WORLD_PREVIEW_PUBLIC_HOST,
     port, guestEntry: true, quickStartMaps: true, throttleIdle: true, staticOnly: values.static,
     tickMs: read('tick-ms'), publishMs: read('publish-ms'), worldThreads: read('world-threads'),
   });

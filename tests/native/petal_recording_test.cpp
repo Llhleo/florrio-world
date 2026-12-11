@@ -57,13 +57,87 @@ void steps(w::WorldInstance& world, unsigned count, double dt = .05) {
 void action(w::WorldInstance& world, std::uint32_t sequence, std::uint8_t flags) {
   world.enqueue_input(core::ConnectionId(1), player(world).life,
                        {sequence, static_cast<std::uint8_t>(sim::input_baseline_bit | flags),
-                        0.0, 0, 0, 1});
+                        0.0, 0, 255, 1});
 }
 core::EntityId spawn(w::WorldInstance& world, w::Petal kind,
                      w::Rarity rarity = w::Rarity::common) {
   return world.spawn_petal_from_catalog(player(world).life, kind, rarity,
       world.bodies().find(player(world).body)->position, 65, 0);
 }
+void rotation_input(w::WorldInstance& world, std::uint32_t sequence, std::uint8_t flags,
+                    std::uint8_t speed) {
+  world.enqueue_input(core::ConnectionId(1), player(world).life,
+                     {sequence, flags, 0, 0, speed, 1});
+}
+void native_rotation_control_and_cog() {
+  auto world = make_world();
+  const auto basic = spawn(*world, w::Petal::basic);
+  rotation_input(*world, 1, 0, 0);
+  world->step(.1);
+  check(near(world->profile(basic)->orbit_phase, .075),
+        "field3 zero retains .75 rad/s rather than stopping the normal orbit");
+  check(near(world->view(player(*world).body)->orbit_speed, .75),
+        "the native dial receives the actual slow rotation speed");
+  rotation_input(*world, 2, 0, 255);
+  world->step(.1);
+  check(near(world->profile(basic)->orbit_phase, .325),
+        "field3 255 restores the recorded 2.5 rad/s rotation");
+  check(near(world->view(player(*world).body)->orbit_speed, 2.5),
+        "the native dial receives the updated full rotation speed");
+  world->step(.2);
+  check(near(world->profile(basic)->orbit_phase, .825),
+        "rotation control persists between native input packets");
+  auto boosted_world = make_world();
+  boosted_world->enqueue_talents(core::AccountId(1), {52});
+  boosted_world->step(.01);
+  const auto boosted_basic = spawn(*boosted_world, w::Petal::basic);
+  spawn(*boosted_world, w::Petal::faster);
+  boosted_world->step(.01);
+  const double boosted = 3.1 +
+      catalog()->petal(w::Petal::faster).rarities[w::Rarity::common]->attributes.at("rotation_speed");
+  check(near(boosted_world->view(player(*boosted_world).body)->orbit_speed, boosted),
+        "the dial includes Rotation talents and Faster's exported speed bonus");
+  const double phase = boosted_world->profile(boosted_basic)->orbit_phase;
+  spawn(*boosted_world, w::Petal::yin_yang);
+  boosted_world->step(.01);
+  check(near(boosted_world->view(player(*boosted_world).body)->orbit_speed, -boosted) &&
+            near(boosted_world->profile(boosted_basic)->orbit_phase - phase, -.01 * boosted),
+        "the dial and actual orbit both reverse with Yin Yang");
+
+  const auto first_yin_phase = boosted_world->profile(boosted_basic)->orbit_phase;
+  spawn(*boosted_world, w::Petal::yin_yang);
+  boosted_world->step(.01);
+  check(near(boosted_world->view(player(*boosted_world).body)->orbit_speed, boosted) &&
+            near(boosted_world->profile(boosted_basic)->orbit_phase - first_yin_phase, .01 * boosted),
+        "a second enabled Yin Yang refreshes the owner stats and restores forward orbit");
+
+  auto stepped = make_world();
+  const std::array wheel{spawn(*stepped, w::Petal::basic),
+                         spawn(*stepped, w::Petal::cog),
+                         spawn(*stepped, w::Petal::cog)};
+  rotation_input(*stepped, 1, 0, 0);
+  for (int i = 0; i < 4; ++i) stepped->step(.25);
+  stepped->step(.3);
+  for (const auto entity : wheel) {
+    check(near(stepped->profile(entity)->orbit_phase, 0),
+          "slow rotation delays the shared Cog step past 1.3 seconds");
+  }
+  stepped->step(.05);
+  for (const auto entity : wheel) {
+    check(near(stepped->profile(entity)->orbit_phase, 1),
+          "two Cogs share one step after the slow setting accumulates one radian");
+  }
+  rotation_input(*stepped, 2, 0, 255);
+  stepped->step(.3);
+  check(near(stepped->profile(wheel[0])->orbit_phase, 1),
+        "changing Cog rotation speed preserves its fractional progress");
+  stepped->step(.1);
+  for (const auto entity : wheel) {
+    check(near(stepped->profile(entity)->orbit_phase, 2),
+          "full-speed control applies before the shared Cog step threshold");
+  }
+}
+
 std::unique_ptr<w::WorldInstance> make_attraction_world() {
   auto world = make_world();
   auto rules = world->combat_rules();
@@ -387,6 +461,81 @@ void egg_spacing_updates_with_rotation() {
   steps(*world, 6);
   check(near(std::remainder(world->petal_states()[4].phase - cog_phase, tau), -1),
         "spacing recomputation retains Cog's one-radian step and Yin Yang's reverse direction");
+}
+
+void equipment_and_talent_changes_preserve_phase() {
+  constexpr double tau = 2 * std::numbers::pi;
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::basic, w::Rarity::common};
+  loadout[1] = {w::Petal::light, w::Rarity::unusual};
+  loadout[2] = {w::Petal::rock, w::Rarity::common};
+  auto world = make_world(loadout);
+  steps(*world, 13);
+  const auto survivor = world->petal_states()[1].entity;
+  auto phase = world->profile(survivor)->orbit_phase;
+  loadout[0] = {};
+  world->enqueue_loadout(core::AccountId(1), loadout);
+  world->step(.01);
+  check(near(std::remainder(world->profile(survivor)->orbit_phase - phase, tau), .025),
+        "removing the first slot preserves a surviving non-first petal's phase");
+
+  phase = world->profile(survivor)->orbit_phase;
+  loadout[0] = {w::Petal::pollen, w::Rarity::common};
+  world->enqueue_loadout(core::AccountId(1), loadout);
+  world->step(.01);
+  check(near(std::remainder(world->profile(survivor)->orbit_phase - phase, tau), .025),
+        "a new earlier slot cannot displace an existing phase anchor");
+
+  phase = world->profile(survivor)->orbit_phase;
+  world->enqueue_talents(core::AccountId(1), {52});
+  world->step(.01);
+  check(near(std::remainder(world->profile(survivor)->orbit_phase - phase, tau), .031),
+        "buying Rotation advances from the existing phase at the new speed");
+  phase = world->profile(survivor)->orbit_phase;
+  world->enqueue_talents(core::AccountId(1), {52, 85});
+  world->step(.01);
+  check(near(std::remainder(world->profile(survivor)->orbit_phase - phase, tau), .031),
+        "Duplicator re-spacing keeps an existing live petal's phase");
+  phase = world->profile(survivor)->orbit_phase;
+  world->enqueue_talents(core::AccountId(1), {});
+  world->step(.01);
+  check(near(std::remainder(world->profile(survivor)->orbit_phase - phase, tau), .025),
+        "refunding Rotation and Duplicator preserves phase while changing speed and spacing");
+
+  for (const auto& state : world->petal_states()) {
+    if (state.entity.valid()) world->profile(state.entity)->health = 0;
+  }
+  world->step(.01);
+  const auto cooling = world->petal_states();
+  const auto anchor = std::ranges::find_if(cooling,
+      [](const auto& state) { return state.loadout_slot == 1; });
+  phase = anchor->phase;
+  loadout[0] = {};
+  world->enqueue_loadout(core::AccountId(1), loadout);
+  world->step(.01);
+  const auto after = world->petal_states();
+  const auto retained = std::ranges::find_if(after,
+      [](const auto& state) { return state.loadout_slot == 1; });
+  check(!retained->entity.valid() &&
+            near(std::remainder(retained->phase - phase, tau), .025),
+        "re-spacing an entirely recharging loadout preserves a surviving slot's phase");
+}
+
+void simultaneous_buttons_activate_petals() {
+  for (const auto kind : {w::Petal::missile, w::Petal::ankh, w::Petal::bubble, w::Petal::web}) {
+    auto world = make_world();
+    const auto petal = spawn(*world, kind);
+    action(*world, 1, sim::input_attack_bit | sim::input_defend_bit);
+    steps(*world, 20);
+    const char* event = kind == w::Petal::missile ? "projectile-launched"
+                        : kind == w::Petal::ankh ? "petal-anchor"
+                        : kind == w::Petal::web ? "web-launched" : "petal-propel";
+    const bool activated = std::ranges::any_of(world->events(), [&](const auto& value) {
+      return value.type == event && value.entity == petal;
+    });
+    check(activated, "both buttons activate attack, defend and either-button petals: " +
+          std::string(w::petal_sid(kind)));
+  }
 }
 
 void summon_cleanup_follows_equipped_slots() {
@@ -839,12 +988,15 @@ void special_orbits() {
   const auto faster = spawn(*faster_world, w::Petal::faster);
   const auto control = spawn(*faster_world, w::Petal::basic);
   double largest_offset = 0;
-  for (unsigned i = 0; i < 80; ++i) {
-    faster_world->step(.05);
+  // This synthetic jitter check uses the recording's typical 30 ms cadence.
+  // Large native intervals are covered separately by recorded spring endpoints.
+  for (unsigned i = 0; i < 134; ++i) {
+    faster_world->step(.03);
     const double offset = (faster_world->bodies().find(faster)->position -
                            faster_world->bodies().find(control)->position).length();
     largest_offset = std::max(largest_offset, offset);
-    check(offset < 10, "Faster's irregular motion stays bounded around the shared orbit");
+    check(offset < 10, "Faster's irregular motion stays bounded around the shared orbit; offset=" +
+          std::to_string(offset));
   }
   check(largest_offset > 0.5, "Faster makes small irregular movements rather than a perfect orbit");
 }
@@ -979,7 +1131,7 @@ void support_petals_catch_a_retreating_flower() {
     const auto previous_phase = world->petal_states().back().phase;
     const auto move = [&](std::uint32_t sequence) {
       world->enqueue_input(core::ConnectionId(1), player(*world).life,
-                           {sequence, sim::input_baseline_bit, 0, 100, 0, 1});
+                           {sequence, sim::input_baseline_bit, 0, 100, 255, 1});
       world->step(.05);
     };
     move(1);
@@ -1200,10 +1352,71 @@ void uranium_deploys_before_shovel() {
   }
 }
 
+void sewers_bubble_trajectory() {
+  const auto evidence = core::load_json(std::string(WORLD_SOURCE_ROOT) +
+      "/docs/protocol/evidence/sewers-bubble-impulse.json");
+  const auto vector = [](const core::JsonValue& row) {
+    return core::Vec2{row.at(0).as_number(), row.at(1).as_number()};
+  };
+  for (const auto& test : evidence.at("cases").items()) {
+    auto world = make_world();
+    const auto flower = player(*world).body;
+    std::vector<core::EntityId> bubbles;
+    for (const auto& bubble : test.at("bubbles").items()) {
+      (void)bubble;
+      bubbles.push_back(spawn(*world, w::Petal::bubble, w::Rarity::mythic));
+    }
+    // Moon's documented response uses the same summed impulse. It was not
+    // equipped in this nine-burst capture; the flower endpoints are recorded.
+    const auto moon = spawn(*world, w::Petal::moon);
+    steps(*world, 5);
+    const auto& samples = test.at("ownerEndpoints").items();
+    const auto& before = samples.at(1);
+    const auto translation = core::Vec2{3000, 3000} - vector(before.at("position"));
+    world->bodies().find(flower)->position = {3000, 3000};
+    world->bodies().find(moon)->position = {3000, 3000};
+    const auto previous_recoil = vector(test.at("retainedVelocityBeforePop"));
+    world->profile(flower)->knockback = previous_recoil;
+    world->profile(moon)->knockback = previous_recoil;
+    for (std::size_t i = 0; i < bubbles.size(); ++i) {
+      world->bodies().find(bubbles[i])->position =
+          vector(test.at("bubbles").at(i).at("before").at("position")) + translation;
+    }
+    const auto initial_gap = (world->bodies().find(moon)->position - world->bodies().find(flower)->position).length();
+    action(*world, 1, sim::input_defend_bit | sim::input_baseline_bit);
+    for (std::size_t i = 2; i < samples.size(); ++i) {
+      const auto& after = samples.at(i);
+      const double elapsed = (after.at("serverTimeMs").as_number() -
+                              before.at("serverTimeMs").as_number()) / 1000;
+      const double dt = (after.at("serverTimeMs").as_number() -
+                          samples.at(i - 1).at("serverTimeMs").as_number()) / 1000;
+      world->step(dt);
+      // Remove fitted constant steering to isolate the recorded recoil.
+      const auto expected = vector(after.at("position")) + translation -
+                            vector(test.at("decayFit").at("driftVelocity")) * elapsed;
+      const auto actual = world->bodies().find(flower)->position;
+      const double tolerance = i == 2 ? .12 : .95;
+      check((actual - expected).length() < tolerance,
+            "Sewers Bubble impulse/integration tick " +
+            std::to_string(after.at("tick").as_integer()));
+      // This fork also drifts Moon continuously; the same recoil must be
+      // superimposed without erasing the independent 12.5 units/s drift.
+      const auto* moon_body = world->bodies().find(moon);
+      const auto* moon_profile = world->profile(moon);
+      check(moon_profile && (moon_profile->knockback - world->profile(flower)->knockback).length() < 1e-7 &&
+                (moon_body->position - actual).length() <= initial_gap + 12.5 * elapsed + 1e-6,
+            "Moon retains the same Bubble impulse plus its independent drift");
+    }
+    check(std::none_of(bubbles.begin(), bubbles.end(), [&](auto id) {
+            return world->bodies().find(id) != nullptr;
+          }), "Every popped Bubble enters its own reload");
+  }
+}
+
 void natural_petal_attraction() {
-  // The base is an explicit fit (27), not an independent no-Lentil observation.
+  // Sewers isolates the no-Lentil base independently in both observed stances.
   for (const double radius : {1.0, 100.0}) {
-    for (const double gap : {26.0, 27.0, 28.0}) {
+    for (const double gap : {60.0, 61.0}) {
       auto world = make_attraction_world();
       const auto basic = spawn(*world, w::Petal::basic);
       const auto position = world->bodies().find(player(*world).body)->position + core::Vec2{200, 0};
@@ -1212,15 +1425,15 @@ void natural_petal_attraction() {
           position + core::Vec2{0, -radius - gap}, radius, 100000);
       world->profile(rock)->damage = 0;
       world->step(.01);
-      check((world->profile(basic)->orbit_velocity.y < -.01) == (gap < 27),
-            "the fitted base range compares the orbit point to the mob edge");
+      check((world->profile(basic)->orbit_velocity.y < -.01) == (gap < 60.5),
+            "the radius-200 base range compares the orbit point to the mob edge");
     }
   }
 }
 
 void fang_petal_attraction() {
   for (const bool lentil : {false, true}) {
-    for (const double gap : {26.0, 30.0}) {
+    for (const double gap : {60.0, 65.0}) {
       auto world = make_attraction_world();
       const auto fang = spawn(*world, w::Petal::fang);
       if (lentil) spawn(*world, w::Petal::lentil);
@@ -1230,7 +1443,7 @@ void fang_petal_attraction() {
           position + core::Vec2{0, -100 - gap}, 100, 100000);
       world->profile(rock)->damage = 0;
       steps(*world, 20);
-      check((world->profile(rock)->health < 100000) == (gap < 27 || lentil),
+      check((world->profile(rock)->health < 100000) == (gap < 60.5 || lentil),
             "Fang receives the fitted base and additive Lentil attraction");
       check(world->bodies().find(fang) != nullptr,
             "contact does not consume Fang when the target deals no damage");
@@ -1301,7 +1514,7 @@ void recorded_attraction_motion() {
         test.at("dummyRadius").as_number(), 1e9);
     world->profile(dummy)->map_object = w::MapObjectKind::target_dummy;
     world->profile(dummy)->damage = 0;  // Isolate recorded motion from health/reload simulation.
-    world->enqueue_input(core::ConnectionId(1), life, {1, 2, 0, 0, 0, 1});
+    world->enqueue_input(core::ConnectionId(1), life, {1, 2, 0, 0, 255, 1});
     for (std::size_t i = 1; i < samples.size(); ++i) {
       const auto& before = samples[i - 1];
       const auto& after = samples[i];
@@ -1397,11 +1610,14 @@ void honey_ground_lure() {
 }  // namespace
 
 int main() {
+  native_rotation_control_and_cog();
   compact_summon_radii();
   egg_summons_hold_slots_until_death();
   hatched_eggs_release_orbit_positions();
   egg_spacing_handles_swap_and_yin_yang();
   egg_spacing_updates_with_rotation();
+  equipment_and_talent_changes_preserve_phase();
+  simultaneous_buttons_activate_petals();
   summon_cleanup_follows_equipped_slots();
   mimic_reconfiguration_removes_its_summons();
   removed_egg_copies_clear_their_hatchlings();
@@ -1427,6 +1643,7 @@ int main() {
   uranium_ground_lifecycle();
   uranium_owner_groups_and_poison_talent();
   uranium_deploys_before_shovel();
+  sewers_bubble_trajectory();
   natural_petal_attraction();
   fang_petal_attraction();
   petal_attraction_uses_orbit_target();

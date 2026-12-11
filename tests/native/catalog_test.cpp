@@ -3,6 +3,8 @@
 #include "core/hash.hpp"
 #include "core/json.hpp"
 
+#include <array>
+#include <cmath>
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
@@ -142,6 +144,46 @@ void petal_reload_contract(const w::WorldCatalog& catalog) {
         "rarity-specific durations and absent rarity rows remain intact");
 }
 
+void radius_and_missile_catalog_contract(const w::WorldCatalog& catalog) {
+  // These Base/Sewers/Desert values come from validated native recordings.
+  for (const auto& [kind, radius] : std::array<std::pair<w::Petal, double>, 8>{{
+           {w::Petal::battery, 10}, {w::Petal::bulb, 5}, {w::Petal::bur, 9},
+           {w::Petal::dust, 7}, {w::Petal::nazar, 10}, {w::Petal::rubber, 12},
+           {w::Petal::sponge, 12}, {w::Petal::totem, 13}}}) {
+    check(catalog.petal(kind).simulation_radius == radius,
+          std::string(w::petal_sid(kind)) + " uses the recorded petal body radius");
+  }
+  for (const auto& [kind, radius] : std::array<std::pair<w::Mob, double>, 11>{{
+           {w::Mob::beetle_nazar, 40}, {w::Mob::cactus, 50}, {w::Mob::centipede_desert, 35},
+           {w::Mob::centipede_desert_body, 35}, {w::Mob::fire_ant_burrow, 20},
+           {w::Mob::fire_ant_soldier, 20}, {w::Mob::fly, 14}, {w::Mob::garbage, 40},
+           {w::Mob::moth, 15}, {w::Mob::sandstorm, 62.5}, {w::Mob::scorpion, 40}}}) {
+    check(catalog.mob(kind).simulation_radius == radius,
+          std::string(w::mob_sid(kind)) + " uses the recorded mob body radius");
+  }
+  const auto& cactus = catalog.mob(w::Mob::cactus);
+  const auto& sandstorm = catalog.mob(w::Mob::sandstorm);
+  check(cactus.simulation_radius_min == 40 && cactus.simulation_radius_max == 60 &&
+            sandstorm.simulation_radius_min == 50 && sandstorm.simulation_radius_max == 75,
+        "wild cactus and desert sandstorm have distinct calibrated variation bounds");
+
+  const auto& scorpion = catalog.mob(w::Mob::scorpion);
+  double value_multiplier = 1.0;
+  for (const auto& rarity : w::rarity_registry) {
+    if (rarity.kind == w::Rarity::unique) continue;
+    const auto& values = scorpion.rarities[rarity.kind]->attributes;
+    const auto total = values.find("missile_poison_total");
+    const auto rate = values.find("missile_poison_per_second");
+    const auto duration = values.find("missile_poison_duration_seconds");
+    check(total != values.end() && total->second == 40 * value_multiplier &&
+              rate != values.end() && rate->second == 15 * value_multiplier &&
+              duration != values.end() && std::abs(duration->second - 8.0 / 3.0) < 1e-9,
+          "Scorpion tail missile poison keeps total, rate and duration separate at " +
+              std::string(rarity.sid));
+    value_multiplier *= 3;
+  }
+}
+
 void malformed_enum_packages() {
   struct TemporaryDirectory {
     std::filesystem::path path =
@@ -227,6 +269,7 @@ int main() {
     enum_contracts(*identity.content);
     drop_chance_contract(*identity.content);
     petal_reload_contract(*identity.content);
+    radius_and_missile_catalog_contract(*identity.content);
     malformed_enum_packages();
 
     // The rules package must declare every cadence it is used for, and unknown

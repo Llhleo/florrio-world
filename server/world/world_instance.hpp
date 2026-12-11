@@ -80,6 +80,12 @@ struct CombatRules {
   double transfer_protection{2};
 };
 
+struct SpongeDamage {
+  double remaining{};
+  double per_second{};
+  bool lightning{};
+};
+
 struct EntityProfile {
   EntityKind kind{EntityKind::mob};
   std::string name;
@@ -103,6 +109,11 @@ struct EntityProfile {
   core::Vec2 velocity;
   // Orbit spring velocity uses legacy's units/millisecond.
   core::Vec2 orbit_velocity;
+  core::EntityId attraction_target{};
+  double attraction_until{};
+  std::vector<SpongeDamage> sponge_damage;
+  std::vector<double> healing_stack_expiry;
+  double petal_counter{};
   core::Vec2 knockback;
   // Travel already integrated from knockback this tick, excluded from control
   // velocity when calculating the next contact impulse.
@@ -168,6 +179,9 @@ struct EntityProfile {
   // the existing constant-velocity path for other projectile families.
   double projectile_cruise_speed{};
   double projectile_speed_response{};
+  // Non-owning pointer into this world's immutable map, only for an armed
+  // source entrance. Arrival never inherits this body-local state.
+  const MapWarp* charging_portal{};
 };
 
 // Per-mob decision state. Kept outside EntityProfile so projection code never
@@ -198,6 +212,7 @@ struct MobBrain {
   double dash_cooldown{};
   core::Vec2 dash_direction{1, 0};
   bool underground{};
+  double burrow_state_changed_at{};
   double burrow_until{};
   double surface_at{};
   double trail_timer{};
@@ -215,12 +230,14 @@ struct MobBrain {
   double follow_distance{};
   double undead_until{};
   bool fled{};
+  bool mitigation_initialized{};
   int mitigation_charges{};
   double mitigation_timer{};
   double last_damage_time{};
   // Wild summons belong to one spawning mob, independently of petal owners.
   core::EntityId summoner;
   Mob summoner_kind{Mob::none};
+  std::vector<core::EntityId> summons;  // Only children of this wild mob.
   double hatch_at{};
   double hatch_time{};
   double lay_pause_until{};
@@ -300,6 +317,7 @@ struct WorldEntityView {
   double mana{};
   double max_mana{};
   std::uint8_t petal_flags{};
+  double orbit_speed{};
 };
 
 struct PetalStateView {
@@ -617,7 +635,7 @@ class WorldInstance {
     core::EntityId placed{};
     core::EntityId anchor{};
     std::vector<core::EntityId> summons;
-    // Keep an existing petal as the phase anchor when an Egg shell returns.
+    // New petals and returning Egg shells cannot displace an existing phase anchor.
     bool entering_orbit{};
     bool disabled{};
     bool mimic{};
@@ -627,6 +645,7 @@ class WorldInstance {
   [[nodiscard]] const PetalSlot* active_root(core::LifeId life) const;
   [[nodiscard]] bool petal_enabled(const PetalSlot& slot) const;
   [[nodiscard]] bool petals_disabled(core::LifeId life) const;
+  [[nodiscard]] double petal_rotation_speed(core::LifeId life) const;
   void apply_join(const JoinQueueEntry& entry);
   void apply_leave(const LeaveQueueEntry& entry);
   void apply_death(core::LifeId life);
@@ -674,6 +693,7 @@ class WorldInstance {
                                     core::Vec2 position, double radius, core::Vec2 velocity,
                                     double lifetime, core::LifeId owner_life,
                                     core::AccountId owner);
+  void release_petal_effects(core::EntityId entity);
   void recompute_player_stats(core::LifeId life);
   void update_mana(double dt);
   void resolve_mimics(core::LifeId life);
@@ -681,7 +701,7 @@ class WorldInstance {
   bool spend_mana(const PetalSlot& slot, double cost, std::string_view cause);
   void configure_petal(PetalSlot& slot, Petal kind, Rarity rarity);
   void apply_petal_on_death(core::LifeId life);
-  void apply_petal_on_hit(core::LifeId life, core::EntityId attacker);
+  void apply_petal_on_hit(core::LifeId life);
   void trigger_web_contact(core::EntityId entity, EntityProfile& web, EntityProfile& other);
   void trigger_lightning_petal(core::EntityId entity, EntityProfile& petal, EntityProfile& target);
   void explode_petal(core::EntityId entity, EntityProfile& petal, core::Vec2 position);

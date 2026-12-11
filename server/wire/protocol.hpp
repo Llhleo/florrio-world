@@ -63,6 +63,7 @@ inline constexpr std::uint32_t passkey_failed = 84U;
 
 namespace entity_field {
 inline constexpr std::uint32_t flower_flags = 15U;
+inline constexpr std::uint32_t orbit_speed = 19U;
 inline constexpr std::uint32_t gaze = 14U;
 inline constexpr std::uint32_t talents = 25U;
 inline constexpr std::uint32_t equipment = 22U;

@@ -251,6 +251,15 @@ constexpr std::uint32_t region_handle = 32771;
 constexpr std::uint32_t view_handle = 32770;
 constexpr std::uint8_t flower_layer = 16;
 constexpr std::uint8_t petal_layer = 15;
+std::uint8_t mob_render_layer(world::Mob kind) {
+  switch (kind) {
+    case world::Mob::ant_hole: return 4;
+    case world::Mob::garbage:
+    case world::Mob::rock:
+    case world::Mob::dandelion: return 9;
+    default: return 12;
+  }
+}
 // Field 89 bit 2 is the original client's start-page gate: with this bit set
 // and no local player entity the title screen reaches status 0 and draws the
 // Ready button. Clearing it enters the world. This is an observed consumer
@@ -271,7 +280,7 @@ void append_transfer_motion(LogicalSession& state, double seconds, std::vector<B
     return core::Vec2{value.x * c - value.y * s, value.x * s + value.y * c};
   };
   auto position = state.transfer_source_position;
-  if (state.transfer_source_portal) {
+  if (state.transfer_source_portal && seconds > 0) {
     // Recording ticks41671337..43 settle near radius48 and -10.6 rad/s.
     // Preserve the entry point and ease its radius into that measured orbit.
     // This is a presentation trajectory, not a second authoritative body.
@@ -481,7 +490,9 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
                                     wire_angle(entity),
                                     entity.name,
                                     0};
-  const auto arriving = entity.kind == world::EntityKind::drop;
+  // Only the placed ground net unfolds. The Web carried or flying as a
+  // regular petal continues to use its existing transform and native handle.
+  const auto arriving = entity.kind == world::EntityKind::drop || entity.native_web;
   std::vector<Bytes> records{wire::full_transform_entity(projected, parent, arriving)};
   if (appearance) {
     using Kind = world::EntityKind;
@@ -489,7 +500,7 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
                        : entity.native_projectile_type
                            ? entity.native_projectile_type == 5 ? 11 : 14
                        : entity.kind == Kind::petal ? petal_layer
-                       : entity.kind == Kind::mob   ? entity.mob == world::Mob::ant_hole ? 4 : 12
+                       : entity.kind == Kind::mob   ? mob_render_layer(entity.mob)
                        : entity.kind == Kind::drop  ? 10
                        : entity.kind == Kind::projectile ? 14
                                                          : 0;
@@ -534,6 +545,11 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
                                     entity.owner.valid() ? 1 : 0));
       if (entity.mob != world::Mob::leech_body && entity.mob_state)
         records.push_back(wire::mob_state_delta(handle, entity.mob_state));
+      if (entity.projectile_attached) {
+        const auto carrier = state.wire_handles.find(entity.projectile_source);
+        records.push_back(wire::entity_attachment_delta(
+            handle, carrier == state.wire_handles.end() ? 0 : carrier->second));
+      }
       if (entity.segmented) {
         const auto leader = state.wire_handles.find(entity.segment_leader);
         records.push_back(wire::segment_leader_delta(
@@ -553,6 +569,7 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
       records.push_back(death_source_record(state));
     }
     if (entity.kind == Kind::player) {
+      records.push_back(wire::player_orbit_speed_delta(handle, entity.orbit_speed));
       records.push_back(wire::player_face_delta(handle, entity.attack, entity.defend, entity.facing,
                                                 entity.appearance_flags));
       const auto talents = projected_talents(state, entity);
@@ -705,6 +722,17 @@ std::vector<Bytes> world_delta_records(LogicalSession& state) {
     if (entity.kind == world::EntityKind::mob && entity.mob != world::Mob::leech_body &&
         last->mob_state != entity.mob_state) {
       records.push_back(wire::mob_state_delta(handle, entity.mob_state));
+    }
+    if (entity.kind == world::EntityKind::player && last->orbit_speed != entity.orbit_speed) {
+      records.push_back(wire::player_orbit_speed_delta(handle, entity.orbit_speed));
+    }
+    if (entity.kind == world::EntityKind::mob &&
+        (last->projectile_attached != entity.projectile_attached ||
+         last->projectile_source != entity.projectile_source ||
+         (entity.projectile_attached && entered_view(entity.projectile_source)))) {
+      const auto carrier = state.wire_handles.find(entity.projectile_source);
+      records.push_back(wire::entity_attachment_delta(handle,
+          entity.projectile_attached && carrier != state.wire_handles.end() ? carrier->second : 0));
     }
     if (entity.kind == world::EntityKind::player && last->alive != entity.alive) {
       records.push_back(wire::entity_layer_delta(handle, entity.alive ? flower_layer : 6));
@@ -1899,12 +1927,14 @@ void Session::sync_world() {
   }
   state_->transfer_source_position = {state_->entity_x, state_->entity_y};
   state_->transfer_source_portal.reset();
+  state_->transfer_source_spin_completed = false;
   for (const auto& [identity, operation] : sessions_.router_->operations()) {
     (void)identity;
     if (operation.account == state_->account && operation.source_life == state_->life &&
         operation.committed()) {
       state_->transfer_source_position = operation.source_position;
       state_->transfer_source_portal = operation.source_portal;
+      state_->transfer_source_spin_completed = operation.source_spin_completed;
       break;
     }
   }
@@ -2107,19 +2137,29 @@ Result Session::tick_world() {
   auto* world = state_->world;
   std::vector<Bytes> records;
   std::vector<Bytes> commands;
+  constexpr auto cosmetic_spin_duration = std::chrono::milliseconds(980);
+  constexpr auto fade_duration = std::chrono::milliseconds(1040);
   if (state_->transfer_animation == LogicalSession::TransferAnimation::queued) {
     state_->transfer_animation_started = std::chrono::steady_clock::now();
-    records.push_back(wire::warp_spin_delta(state_->transfer_source_handle));
+    if (state_->transfer_source_spin_completed) {
+      // Automatic entrances already spun the authoritative source. Publish
+      // its last endpoint before the existing fade, not another second of spin.
+      state_->transfer_animation_started -= cosmetic_spin_duration;
+      append_transfer_motion(*state_, 0, records);
+    } else {
+      records.push_back(wire::warp_spin_delta(state_->transfer_source_handle));
+    }
     state_->transfer_animation = LogicalSession::TransferAnimation::spinning;
   }
   const auto animation_elapsed =
       std::chrono::steady_clock::now() - state_->transfer_animation_started;
-  if (state_->transfer_animation == LogicalSession::TransferAnimation::spinning) {
+  if (state_->transfer_animation == LogicalSession::TransferAnimation::spinning &&
+      !state_->transfer_source_spin_completed) {
     append_transfer_motion(*state_,
         std::min(0.98, std::chrono::duration<double>(animation_elapsed).count()), records);
   }
   if (state_->transfer_animation == LogicalSession::TransferAnimation::spinning &&
-      animation_elapsed >= std::chrono::milliseconds(980)) {
+      animation_elapsed >= cosmetic_spin_duration) {
     records.push_back(wire::warp_departure_delta(state_->transfer_source_handle));
     commands.push_back(wire::warp_transition_command(true));
     for (const auto& petal : state_->transfer_source_petals) {
@@ -2135,7 +2175,7 @@ Result Session::tick_world() {
   const bool departing =
       state_->transfer_animation == LogicalSession::TransferAnimation::spinning ||
       (state_->transfer_animation == LogicalSession::TransferAnimation::departing &&
-       animation_elapsed < std::chrono::milliseconds(2020));
+       animation_elapsed < cosmetic_spin_duration + fade_duration);
   if (state_->transfer_animation == LogicalSession::TransferAnimation::departing && !departing) {
     state_->transfer_animation = LogicalSession::TransferAnimation::none;
     state_->receipt_floor = state_->world_tick + 1;

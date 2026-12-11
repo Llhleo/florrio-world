@@ -97,9 +97,11 @@ export async function samplePortalMotion(page, scene, durationMs = 800) {
       const entity = chunk + (slot & (layout.entity.chunkSize - 1)) * layout.entity.bytes;
       if (!chunk || u32(entity + layout.entity.handle) !== handle) return null;
       const transform = u32(entity + layout.entity.transform);
+      const player = handle === handles[0] ? u32(entity + layout.entity.player) : 0;
       return { handle,
         x: Module.HEAPF32[(transform + layout.transform.x) >>> 2],
-        y: Module.HEAPF32[(transform + layout.transform.y) >>> 2] };
+        y: Module.HEAPF32[(transform + layout.transform.y) >>> 2],
+        ...(player ? { rotation: Module.HEAPF32[(player + layout.player.rotation) >>> 2] } : {}) };
     };
     const samples = [];
     const started = performance.now();

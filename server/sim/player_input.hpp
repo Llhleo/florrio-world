@@ -25,12 +25,15 @@ struct PlayerInput {
   std::uint8_t buttons{};
   double angle{};     // radians, atan2(y, x) in simulation space
   double distance{};  // client distance scalar; 100 is the local full-speed scale
-  std::uint8_t field3{};
+  std::uint8_t field3{255};
   double zoom{1};
 
   [[nodiscard]] bool attack() const { return (buttons & input_attack_bit) != 0; }
   [[nodiscard]] bool defend() const { return (buttons & input_defend_bit) != 0; }
   [[nodiscard]] bool baseline() const { return (buttons & input_baseline_bit) != 0; }
+  [[nodiscard]] double orbit_speed_multiplier() const {
+    return 0.3 + 0.7 * static_cast<double>(field3) / 255.0;
+  }
   [[nodiscard]] bool finite() const {
     return std::isfinite(angle) && std::isfinite(distance) && std::isfinite(zoom);
   }

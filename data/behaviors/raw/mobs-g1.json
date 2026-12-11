@@ -318,6 +318,7 @@
     "unknowns": [
       "the summoned-soldier cap (20) is given only on the zh page, not the English page",
       "idle movement is not described; 'wander' is inferred from her roaming aggressive state",
+      "Alert distance150+7.5*bodyRadius is a local center-distance fit to healthy Common/Legendary crossings; target-radius dependence and other rarities are not measured.",
       "Rounded recording fits and unresolved variables are separated in docs/protocol/garden2-calibration.md; these engine values are not recovered official server constants."
     ],
     "evidence": [
@@ -325,6 +326,7 @@
       "reference/wiki/zh/mobs/蚁后.md",
       "docs/protocol/evidence/ant-hell-ai.json",
       "docs/protocol/evidence/ant-hell2-ai.json",
+      "docs/recording/ant-hell-aggro.md",
       "docs/protocol/garden2-calibration.md",
       "docs/protocol/garden-ant-hole-evidence.md"
     ],
@@ -354,7 +356,9 @@
       "eggHatchSeconds": 1.0,
       "eggLayPauseSeconds": 0.3,
       "holeLeashDistance": 1100,
-      "chaseSpeed": 300
+      "chaseSpeed": 300,
+      "aggroRadius": 150,
+      "aggroRadiusPerRadius": 7.5
     },
     "segments": null,
     "family": "ant"
@@ -471,7 +475,12 @@
     "mechanics": {
       "summonChaseSpeed": 350,
       "ownerFollowDistance": 220,
-      "movementResponse": 6
+      "movementResponse": 8,
+      "chaseSpeed": 350,
+      "idleSpeed": 120,
+      "pursuitTurnRate": 1.4,
+      "turnCosineSpeed": true,
+      "faceMovementDrive": true
     },
     "segments": null,
     "family": "beetle"
@@ -802,7 +811,19 @@
       "segmentCount": 10,
       "massiveSegmentMaxCount": 50,
       "burrowIntervalSeconds": null,
-      "burrowRemovesHitbox": true
+      "burrowRemovesHitbox": true,
+      "chaseSpeed": 500,
+      "idleSpeed": 500,
+      "movementResponse": 8,
+      "idleSineAmplitude": 0.6,
+      "idleSineFrequency": 1,
+      "idleContinuousSine": true,
+      "faceMovementDrive": true,
+      "reverseAtWall": true,
+      "burrowSeconds": 3,
+      "surfaceMinSeconds": 7.2,
+      "surfaceMaxSeconds": 9,
+      "segmentBurrowDelaySeconds": 0.05
     },
     "segments": {
       "bodySid": "centipede_desert_body",
@@ -846,7 +867,19 @@
     "mechanics": {
       "segmentCount": 10,
       "burrowRemovesHitbox": true,
-      "respawnsAsHeadWhenCut": true
+      "respawnsAsHeadWhenCut": true,
+      "chaseSpeed": 500,
+      "idleSpeed": 500,
+      "movementResponse": 8,
+      "idleSineAmplitude": 0.6,
+      "idleSineFrequency": 1,
+      "idleContinuousSine": true,
+      "faceMovementDrive": true,
+      "reverseAtWall": true,
+      "burrowSeconds": 3,
+      "surfaceMinSeconds": 7.2,
+      "surfaceMaxSeconds": 9,
+      "segmentBurrowDelaySeconds": 0.05
     },
     "segments": {
       "bodySid": null,

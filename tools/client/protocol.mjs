@@ -52,6 +52,7 @@ export const server_command = Object.freeze({
 });
 export const entity_field = Object.freeze({
   "flower_flags": 15,
+  "orbit_speed": 19,
   "gaze": 14,
   "talents": 25,
   "equipment": 22,

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "buildHash": "367f7f58cf1d58cdab9c5375804f83d84adb471f",
+  "wasmSha256": "0eac9565f03db5cb53bd4efb5eeef9625d5ce96ea39e13d19e122f1ab4d31d10",
+  "artifact": "reference/2026-12-04/client.wasm",
+  "upstreamCommit": "d7e46cfb5f97a9923daebfcb9c06bb751926dec7",
+  "decoder": {
+    "field": 19,
+    "reader": "f1434",
+    "functionLines": [
+      31002,
+      31067
+    ],
+    "componentGetter": "f653",
+    "destinationOffset": 28,
+    "type": "f32"
+  },
+  "consumer": {
+    "function": "f2389",
+    "speedReadLine": 13956,
+    "speedAddress": 5183044,
+    "phaseAddress": 5183048,
+    "dotCount": 5,
+    "unit": "radians per second"
+  },
+  "verification": "WABT 1.0.39 decoded the private build; lines are relative to the function declaration. npm run test:rotation uses original native rendering, actual Q inputs and native numeric labels, without modifying the client."
+}

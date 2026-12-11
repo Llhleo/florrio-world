@@ -69,7 +69,9 @@
         "eternal": 5,
         "unique": 5
       },
-      "copiesShareSlot": false
+      "copiesShareSlot": false,
+      "attackRangeBonus": 15,
+      "attackRangeBonusSource": "Desert native trajectory fit (Ultra); not a client tooltip attribute."
     },
     "buff": null,
     "stackable": true,

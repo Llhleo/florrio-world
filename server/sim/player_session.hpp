@@ -25,6 +25,7 @@ struct PlayerRecord {
   std::uint32_t lastInputSequence{};
   bool attack{};
   bool defend{};
+  double orbit_speed_control{1};
   double aimAngle{};
   double aimDistance{};
 };

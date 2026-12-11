@@ -19,6 +19,7 @@ export const runtimeLayout = Object.freeze({
   }),
   globals: Object.freeze({
     world: 5595152, active: 5595144, connectingAlpha: 5091896,
+    orbitDialSpeed: 5183044, orbitDialPhase: 5183048, // 367f7f58 f2389.
     rechargeWidgetCount: 5170420, rechargeWidgets: 5170428,
     inventory: 5149328, nativeWebPathReady: 5363468,
     transition: 5091328, iris: 5599384,
@@ -48,7 +49,7 @@ export const runtimeLayout = Object.freeze({
     worldValid: 352, worldX: 360, worldY: 368, worldAngle: 376,
   }),
   player: Object.freeze({
-    flags: 16, gaze: 12, equipment: 60, equipmentSlots: 20, descriptorBytes: 2, talents: 185,
+    flags: 16, gaze: 12, orbitSpeed: 28, equipment: 60, equipmentSlots: 20, descriptorBytes: 2, talents: 185,
     mouth: 296, expression: 300, rotation: 308, spin: 312,
     poison: 316, dandelion: 320, otherTint: 324,
   }),

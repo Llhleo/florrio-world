@@ -14,7 +14,7 @@ npm run build
 npm start
 ```
 
-打开 **<http://localhost:8490/>**（请使用 `localhost`，直接访问 `127.0.0.1` 会停在 Loading）。默认存档为 `data/local/guests.sqlite`，端口可通过 `WORLD_PREVIEW_PORT` 修改。
+打开 **<http://localhost:8490/>** 或同端口的 `127.0.0.1`。默认存档为 `data/local/guests.sqlite`，端口可通过 `WORLD_PREVIEW_PORT` 修改。局域网首选显式绑定和固定浏览器来源，详见 [安装指南](INSTALLATION.md)。
 
 ## 主要入口
 

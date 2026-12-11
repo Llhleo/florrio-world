@@ -195,6 +195,16 @@ inline std::vector<std::uint8_t> entity_layer_delta(std::uint32_t handle, std::u
       .u8(layer).varuint(protocol::tags::end).bytes;
 }
 
+// Current f1434 field44 links an entity's local transform to a carrier. Sewers
+// uses the same component for Silverfish's Garbage and attached mob shots.
+inline std::vector<std::uint8_t> entity_attachment_delta(std::uint32_t handle,
+                                                         std::uint32_t source_handle) {
+  if (!handle || handle == source_handle) throw std::runtime_error("Invalid entity attachment");
+  return Writer{}.u32(handle).u8(protocol::entity_header::xor_mask).varuint(protocol::tags::end)
+      .varuint(protocol::entity_field::attached_source ^ protocol::tags::xor_mask)
+      .u32(source_handle).varuint(protocol::tags::end).bytes;
+}
+
 // mob_state controls native mob animation, including Queen Ant's laying bit.
 inline std::vector<std::uint8_t> mob_state_delta(std::uint32_t handle, std::uint8_t state) {
   if (!handle) throw std::runtime_error("Invalid mob state projection");
@@ -298,12 +308,12 @@ inline std::vector<std::uint8_t> petal_appearance_delta(std::uint32_t handle, st
 }
 
 // projectile_type selects the native projectile renderer:
-// 1 Dandelion, 2 Hornet missile, 5 Bumble Bee pollen,
+// 1 Dandelion, 2 Hornet missile, 3 Scorpion tail, 5 Bumble Bee pollen,
 // 6 Mantis pea, 7 Wasp missile, 8 Shell pearl (Jungle/Ocean-2 0x4ea).
 inline std::vector<std::uint8_t> mob_projectile_appearance_delta(
     std::uint32_t handle, std::uint8_t type, std::uint32_t source_handle = 0,
     bool attached = false) {
-  if (!handle || (type != 1 && type != 2 && (type < 5 || type > 8)) ||
+  if (!handle || ((type < 1 || type > 3) && (type < 5 || type > 8)) ||
       (attached && !source_handle)) {
     throw std::runtime_error("Invalid mob projectile appearance");
   }

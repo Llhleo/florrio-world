@@ -1065,6 +1065,7 @@ void WorldInstance::equip_slot(core::LifeId life, std::size_t index, const Loado
     } else if (mana_cost(slot) <= 0 && item.kind != Petal::mimic) {
       materialize_petal(slot);
     }
+    slot.entering_orbit = true;
     petal_slots_.push_back(std::move(slot));
   }
   (void)position;
@@ -1138,6 +1139,7 @@ void WorldInstance::resolve_mimics(core::LifeId life) {
         slot.copy_index = copy;
         slot.copies = copies;
         slot.phase = phase;
+        slot.entering_orbit = true;
         configure_petal(slot, kind, rarity);
         petal_slots_.push_back(std::move(slot));
       }
@@ -1167,6 +1169,7 @@ void WorldInstance::resolve_mimics(core::LifeId life) {
       slot.copy_index = copy;
       slot.copies = copies;
       slot.phase = phase;
+      slot.entering_orbit = true;
       configure_petal(slot, kind, rarity);
       const double reload = slot.reload_seconds * player_stats(life).reload_multiplier;
       const double swap_reload = talent_stats(player->account).swap_reload_seconds;
@@ -1181,10 +1184,7 @@ void WorldInstance::resolve_mimics(core::LifeId life) {
            kind == Petal::mimic ? "inactive" : "copied", {}, player->account, life);
   }
   if (changed) {
-    const auto first = std::ranges::find_if(petal_slots_, [&](const auto& slot) {
-      return slot.owner_life == life;
-    });
-    space_equipped_petals(life, first == petal_slots_.end() ? 0 : first->phase);
+    space_equipped_petals(life, 0, true);
   }
 }
 void WorldInstance::space_equipped_petals(core::LifeId life, double phase, bool preserve_phase) {
@@ -1214,23 +1214,28 @@ void WorldInstance::space_equipped_petals(core::LifeId life, double phase, bool 
   const double step = tau / static_cast<double>(columns);
   double initial_phase = preserve_phase ? equipped.begin()->second.front()->phase : phase;
   if (preserve_phase) {
-    std::size_t orbit_index = 0;
     bool anchored = false;
-    for (const auto& [index, slots] : equipped) {
-      (void)index;
-      const bool separate = slots.front()->kind == Petal::light ||
-                            slots.front()->kind == Petal::ant_egg ||
-                            slots.front()->kind == Petal::pollen;
-      for (const auto* slot : slots) {
-        if (!slot->entering_orbit && store_.find(slot->entity)) {
-          initial_phase = slot->phase - step * static_cast<double>(orbit_index % columns);
-          anchored = true;
-          break;
+    // Prefer a living survivor, then a recharging survivor. New slots must
+    // never move the whole orbit merely because they sort before that anchor.
+    for (const bool require_body : {true, false}) {
+      std::size_t orbit_index = 0;
+      for (const auto& [index, slots] : equipped) {
+        (void)index;
+        const bool separate = slots.front()->kind == Petal::light ||
+                              slots.front()->kind == Petal::ant_egg ||
+                              slots.front()->kind == Petal::pollen;
+        for (const auto* slot : slots) {
+          if (!slot->entering_orbit && (!require_body || store_.find(slot->entity))) {
+            initial_phase = slot->phase - step * static_cast<double>(orbit_index % columns);
+            anchored = true;
+            break;
+          }
+          if (separate) ++orbit_index;
         }
-        if (separate) ++orbit_index;
+        if (anchored) break;
+        if (!separate) ++orbit_index;
       }
       if (anchored) break;
-      if (!separate) ++orbit_index;
     }
   }
   std::size_t orbit_index = 0;
@@ -1287,6 +1292,9 @@ core::EntityId WorldInstance::materialize_petal(PetalSlot& slot) {
     const auto found = rules->attributes.find(std::string(key));
     return found == rules->attributes.end() ? fallback : found->second;
   };
+  if (slot.kind == Petal::battery || slot.kind == Petal::nazar) {
+    slot.charges = std::max(1, static_cast<int>(attribute("charges", 3)));
+  }
   switch (behavior_value.ability) {
     case PetalAbility::poison:
       value.poison_on_hit = attribute("poison_per_second", attribute("poison", 0)) *
@@ -1454,14 +1462,21 @@ void WorldInstance::update_knockback(double dt) {
   const double retention = std::pow(0.992, dt * 1000);
   for (auto& [entity, value] : profiles_) {
     value.knockback_displacement = {};
-    if (value.knockback == core::Vec2{} ||
-        (value.kind != EntityKind::player && value.kind != EntityKind::mob)) {
+    const auto* portal = value.charging_portal;
+    if ((value.knockback == core::Vec2{} && !portal) ||
+        (value.kind != EntityKind::player && value.kind != EntityKind::mob &&
+         value.petal != Petal::moon)) {
       continue;
     }
     auto* body = store_.find(entity);
-    if (!body || !body->alive) {
-      continue;
-    }
+    if (!body || !body->alive) continue;
+    const auto* player = portal && value.kind == EntityKind::player
+        ? players_.find_life(body->life) : nullptr;
+    // Manual movement takes effect before the vortex. Don't pull the player
+    // back into the trigger after their input has already taken them outside.
+    const bool pulling = player && player->phase == sim::PlayerPhase::alive &&
+                         player->controller.valid() && portal->contains(body->position);
+    if (value.knockback == core::Vec2{} && !pulling) continue;
     const auto brain = mob_brains_.find(entity);
     if (value.status.burrow_until > elapsed_ ||
         (value.kind == EntityKind::player && map_->shortcut(body->position)) ||
@@ -1472,13 +1487,42 @@ void WorldInstance::update_knockback(double dt) {
       value.knockback = {};
       continue;
     }
-    const auto travel = value.knockback * ((drag_scale - retention * drag_scale) / 1000);
     const auto before = body->position;
-    body->position = value.kind == EntityKind::mob
-                         ? map_->resolve_mob_move(before, travel, value.radius)
-                         : map_->resolve_move(before, travel, value.radius);
+    if (pulling) {
+      // Battery ticks 4055092..5110 fit a +36-degree inward kick of
+      // 300*(1-r^2/100^2) units/s per source tick and ordinary knockback drag.
+      // Keep the recorded cadence; split/scale at uncommon tick intervals.
+      const bool resample = dt > .045 || dt < .015;
+      const int steps = resample ? std::max(1, static_cast<int>(std::ceil(dt / .03))) : 1;
+      const double seconds = dt / steps;
+      const double weight = resample ? seconds / .03 : 1;
+      const double damping = std::pow(.992, seconds * 1000);
+      auto force_position = value.previous_position;
+      for (int step = 0; step < steps; ++step) {
+        const auto inward = portal->position - force_position;
+        const double distance_squared = inward.squared_length();
+        const auto direction = core::normalized_or(inward, {1, 0}, 1e-9);
+        constexpr double cosine = 0.8090169943749474241;
+        constexpr double sine = 0.5877852522924731292;
+        const core::Vec2 pull{direction.x * cosine - direction.y * sine,
+                              direction.x * sine + direction.y * cosine};
+        if (portal->contains(body->position)) {
+          value.knockback += pull * (300 * weight * std::max(0.0, 1 - distance_squared / 10000));
+        }
+        const auto travel = value.knockback * (drag_scale * (1 - damping) / 1000);
+        body->position = map_->resolve_move(body->position, travel, value.radius);
+        value.knockback = value.knockback * damping;
+        force_position = body->position;
+      }
+    } else {
+      const auto travel = value.knockback * ((drag_scale - retention * drag_scale) / 1000);
+      body->position = value.petal == Petal::moon ? before + travel
+                         : value.kind == EntityKind::mob
+                           ? map_->resolve_mob_move(before, travel, value.radius)
+                           : map_->resolve_move(before, travel, value.radius);
+      value.knockback = value.knockback * retention;
+    }
     value.knockback_displacement = body->position - before;
-    value.knockback = value.knockback * retention;
     if (std::abs(value.knockback.x) < velocity_epsilon_seconds) value.knockback.x = 0;
     if (std::abs(value.knockback.y) < velocity_epsilon_seconds) value.knockback.y = 0;
   }
@@ -1871,10 +1915,11 @@ void WorldInstance::step(double dt) {
             slot.loadout_slot = index;
             slot.copy_index = copy;
             slot.copies = copies;
+            slot.entering_orbit = true;
             petal_slots_.push_back(std::move(slot));
           }
         }
-        space_equipped_petals(life, 0);
+        space_equipped_petals(life, 0, true);
         resolve_mimics(life);
       }
       recompute_player_stats(life);
@@ -1889,15 +1934,11 @@ void WorldInstance::step(double dt) {
     if (player && body && player->phase == sim::PlayerPhase::alive) {
       const auto* previous = loadout(account);
       const auto position = body->position;
-      std::optional<double> phase;
       for (std::size_t index = 0; index < talent_stats(account).slots; ++index) {
         const auto found =
             std::find_if(petal_slots_.begin(), petal_slots_.end(), [&](const auto& slot) {
               return slot.owner_life == player->life && slot.loadout_slot == index;
             });
-        if (!phase && found != petal_slots_.end()) {
-          phase = found->phase;
-        }
         if (found != petal_slots_.end()) {
           const auto equipped = previous ? (*previous)[index] : LoadoutPetal{found->kind, found->rarity};
           if (equipped == next[index]) continue;
@@ -1924,7 +1965,7 @@ void WorldInstance::step(double dt) {
         });
         if (next[index].kind != Petal::none) equip_slot(player->life, index, next[index], position, true);
       }
-      space_equipped_petals(player->life, phase.value_or(0));
+      space_equipped_petals(player->life, 0, true);
       resolve_mimics(player->life);
     }
     loadouts_[account] = next;
@@ -2030,7 +2071,9 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
                          value->name,
                          body->position,
                          attached
-                             ? core::normalized_or(value->projectile_offset, {1, 0}, 1e-9)
+                             ? value->native_projectile_type == 3
+                                   ? core::Vec2{1, 0}
+                                   : core::normalized_or(value->projectile_offset, {1, 0}, 1e-9)
                              : body->facing,
                          value->display_radius,
                          value->health,
@@ -2046,7 +2089,8 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
                          player && player->defend,
                          value->map_object,
                          elapsed_ < value->status.second_chance_until,
-                         player ? flower_appearance(body->life) : 0,
+                         player ? flower_appearance(body->life) |
+                                      (value->charging_portal ? 32u : 0u) : 0,
                          value->native_projectile_type,
                          value->projectile_source,
                          value->status.shield,
@@ -2064,7 +2108,8 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
                          player && mana_.contains(body->life) ? mana_.at(body->life) : 0,
                          player ? player_stats(body->life).max_mana : 0,
                          static_cast<std::uint8_t>(value->kind == EntityKind::projectile &&
-                             value->petal == Petal::mecha_missile && value->homing ? 1 : 0)};
+                             value->petal == Petal::mecha_missile && value->homing ? 1 : 0),
+                         player ? petal_rotation_speed(body->life) : 0};
 }
 std::vector<PetalStateView> WorldInstance::petal_states() const {
   std::vector<PetalStateView> result;
@@ -2107,7 +2152,20 @@ WorldInstance::petal_slot_status(core::LifeId life) const {
     }
     if (const auto* petal = profile(slot.entity)) {
       current.health_fraction = petal->health / petal->max_health;
+      if (slot.kind == Petal::battery || slot.kind == Petal::nazar) {
+        const auto* rules = definition_for_rarity(slot.kind, slot.rarity);
+        const auto maximum = rules && rules->attributes.contains("charges") ?
+            rules->attributes.at("charges") : 3.0;
+        current.health_fraction = std::clamp(slot.charges / std::max(1.0, maximum), 0.0, 1.0);
+      }
+      if ((slot.kind == Petal::totem || slot.kind == Petal::sponge) &&
+          petal_enabled(slot) && !suppressed) {
+        current.counter = static_cast<std::uint32_t>(std::clamp(
+            std::round(petal->petal_counter), 0.0,
+            static_cast<double>(std::numeric_limits<std::uint32_t>::max() - 1)));
+      }
     } else {
+      if (slot.kind == Petal::battery || slot.kind == Petal::nazar) current.health_fraction = 0;
       current.recharge_progress = slot.reload_duration > 0 && slot.reload_remaining > 0
           ? 1 - slot.reload_remaining / slot.reload_duration : 0;
     }
@@ -2310,6 +2368,12 @@ double WorldInstance::sample_mob_radius(Mob kind, Rarity rarity, double scale) {
     throw std::invalid_argument("Mob rarity is not present in the catalog: " +
                                 std::string(mob_sid(kind)));
   }
+  // Only petal-owned spawns pass a radius scale other than one. Stick's
+  // compact geometry (Common 7.5, Ultra+ capped at 60) intentionally does
+  // not follow the wild Sandstorm's recorded size or consume an ecology draw.
+  if (kind == Mob::sandstorm && scale != 1.0) {
+    return radius_for_rarity(30.0, rarity) * scale;
+  }
   const double common_radius =
       definition.simulation_radius_min == definition.simulation_radius_max
           ? definition.simulation_radius
@@ -2485,6 +2549,7 @@ core::EntityId WorldInstance::spawn_drop(Petal kind, Rarity rarity, core::Vec2 p
   return entity;
 }
 bool WorldInstance::erase_entity(core::EntityId entity) {
+  release_petal_effects(entity);
   if (!store_.erase(entity)) {
     return false;
   }
@@ -2501,7 +2566,26 @@ bool WorldInstance::erase_entity(core::EntityId entity) {
       slot.active_seconds = 0;
     }
   }
-  mob_brains_.erase(entity);
+  // A Silverfish can die during this tick's contact pass. Release its Garbage
+  // before projecting the snapshot so field44 never names a deleted carrier.
+  if (const auto carrier = mob_brains_.find(entity);
+      carrier != mob_brains_.end() && carrier->second.carrying.valid()) {
+    const auto child = carrier->second.carrying;
+    if (auto* bag = profile(child); bag && bag->mob == Mob::garbage &&
+        bag->projectile_attached && bag->projectile_source == entity) {
+      bag->projectile_attached = false;
+      bag->projectile_source = {};
+      bag->projectile_offset = {};
+      if (const auto brain = mob_brains_.find(child); brain != mob_brains_.end())
+        brain->second.carrier = {};
+    }
+  }
+  if (const auto brain = mob_brains_.find(entity); brain != mob_brains_.end()) {
+    if (const auto parent = mob_brains_.find(brain->second.summoner); parent != mob_brains_.end()) {
+      std::erase(parent->second.summons, entity);
+    }
+    mob_brains_.erase(brain);
+  }
   interest_index_state_ = InterestIndex::unavailable;
   if (const auto found = profiles_.find(entity); found != profiles_.end()) {
     const auto& value = found->second;

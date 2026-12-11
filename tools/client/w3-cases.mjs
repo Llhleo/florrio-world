@@ -491,7 +491,8 @@ export function w3Cases({
         await observed.page.waitForTimeout(1200);
         const before = await session(observed.group);
         await fixture(observed, 'warp', `&object=${edge.sourceId}`);
-        await advance();
+        // One detection tick plus twenty 50ms authoritative charge ticks.
+        await post('clock?mode=step&steps=21');
         const arrived = await until(
           () => session(observed.group),
           (value) => value?.mapId === edge.targetMap,
@@ -581,19 +582,44 @@ export function w3Cases({
       );
       await observed.page.mouse.move(640, 450);
       await observed.page.waitForTimeout(300);
+      // Advance simulation explicitly while inspecting this one-second phase.
+      // Screenshots must not consume the physical entrance timer on a busy host.
+      await post('clock?mode=manual');
       const spinning = await until(
         async () => {
-          await observed.page.mouse.move(1040 + (movement++ % 2) * 10, 450);
-          return readPortalScene(observed.page);
+          const scene = await readPortalScene(observed.page);
+          const gate = scene.portals[0];
+          const dx = gate.x - scene.player.x, dy = gate.y - scene.player.y;
+          const length = Math.max(1, Math.hypot(dx, dy));
+          // Aim at the actual gate. A straight horizontal return can miss a
+          // 100-unit entrance after a Bee's vertical contact impulse. Vary
+          // the magnitude to keep inputs fresh while the manual clock runs.
+          const distance = 350 + (movement++ % 2) * 20;
+          await observed.page.mouse.move(640 + distance * dx / length, 450 + distance * dy / length);
+          await observed.page.evaluate(() => new Promise(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          await post('clock?mode=step&steps=1');
+          return scene;
         },
         (scene) => Boolean(scene.player?.flags & 96) && scene.player.spin > 0,
         'Original flower departure rotation',
       );
       await observed.page.mouse.move(640, 450);
       assert.equal((await readWorld(observed.page)).mapType, 0);
-      const motionSamples = samplePortalMotion(observed.page, spinning);
+      const motionSamples = samplePortalMotion(observed.page, spinning, 1200);
       const visibleSpin = [];
+      const motionSample = (snapshot) => {
+        const current = sessions(snapshot).find((value) => value.group === observed.group);
+        const petals = worldFor(snapshot, current.mapId).petals
+          .filter(petal => petal.ownerLife === current.life);
+        return { mapId: current.mapId, playing: current.playing,
+          bodyX: current.bodyX, bodyY: current.bodyY, petals };
+      };
+      const sourceMotion = [motionSample(await state())];
       for (let index = 0; index < 4; ++index) {
+        for (let step = 0; step < 2; ++step) {
+          sourceMotion.push(motionSample(await post('clock?mode=step&steps=2')));
+        }
         await observed.page.waitForTimeout(170);
         const frame = await readPortalScene(observed.page);
         visibleSpin.push(frame);
@@ -602,13 +628,10 @@ export function w3Cases({
         assert.equal(frame.player.renderFlags, 0, 'Fade started during the visible rotation');
         if (index === 0 || index === 3) await capture(observed, `W3-portals-spin-${index}`);
       }
-      const rotated = visibleSpin.at(-1);
-      const angles = [spinning, ...visibleSpin].map((frame) => frame.player.rotation);
+      const frames = await motionSamples;
+      const angles = frames.map(frame => frame.player.rotation);
       const totalRotation = angles.slice(1).reduce((total, angle, index) =>
         total + Math.abs(Math.atan2(Math.sin(angle - angles[index]), Math.cos(angle - angles[index]))), 0);
-      assert.ok(totalRotation > 3,
-        'Visible flower did not rotate across multiple canvas frames');
-      const frames = await motionSamples;
       const sweep = (points, center) => {
         const angles = points.map((point, index) =>
           Math.atan2(point.y - center[index].y, point.x - center[index].x));
@@ -617,20 +640,50 @@ export function w3Cases({
       };
       const flowerOrbit = sweep(frames.map((frame) => frame.player),
         frames.map(() => spinning.portals[0]));
+      const sourcePoints = sourceMotion.map(frame => ({ x: frame.bodyX, y: frame.bodyY }));
+      const sourceSweep = sweep(sourcePoints, sourcePoints.map(() => spinning.portals[0]));
+      const radii = sourcePoints.map(point => Math.hypot(
+        point.x - spinning.portals[0].x, point.y - spinning.portals[0].y));
+      const minimumRadius = Math.min(...radii);
+      const closest = radii.indexOf(minimumRadius);
+      const radiusAfterCrossing = Math.max(...radii.slice(closest));
       stages.push({ stage: 'departure', before: spinning, visibleSpin, totalRotation, flowerOrbit,
-        motionSamples: frames });
-      assert.ok(flowerOrbit < -6,
-        `Spinning flower froze instead of orbiting its source portal: ${flowerOrbit}`);
+        radii, sourceSweep, sourceMotion, motionSamples: frames });
+      assert.ok(totalRotation > 1,
+        `Visible flower did not rotate across sampled canvas frames: ${totalRotation}`);
+      // Test true movement from simulation-clock samples, not a fixed angular
+      // speed inferred from wall-clock canvas captures that can skip frames.
+      assert.ok(sourceSweep < -2 && flowerOrbit < -1,
+        `Spinning flower froze or orbited backwards: source=${sourceSweep}, canvas=${flowerOrbit}`);
+      assert.ok(minimumRadius < radii[0] * .6 && radiusAfterCrossing > minimumRadius + 8,
+        `Entrance lost its inward acceleration and overshoot: ${JSON.stringify(radii)}`);
+      assert.ok(sourceMotion.every(value => value.mapId === 'training_grounds' && value.playing),
+        'Source authority left the world before its visible entrance charge');
+      const sourceTravel = Math.max(...sourceMotion.flatMap(a => sourceMotion.map(b =>
+        Math.hypot(a.bodyX - b.bodyX, a.bodyY - b.bodyY))));
+      stages.at(-1).sourceTravel = sourceTravel;
+      assert.ok(sourceTravel > 30,
+        'Only the presentation moved; the authoritative source flower froze');
       assert.equal(spinning.petals.length, 5, 'Expected five source petals before transfer');
-      const petalOrbits = spinning.petals.map(({ handle }) => {
+      for (const { handle } of spinning.petals) {
         const points = frames.map((frame) => frame.petals.find((petal) => petal.handle === handle));
         assert.ok(points.every(Boolean), 'Source petal vanished during visible spin');
-        const angle = sweep(points, frames.map((frame) => frame.player));
-        assert.ok(angle > 0.6, `Petal ${handle} stopped orbiting its flower: ${angle}`);
-        return { handle, angle };
+        assert.ok(points.some(point => Math.hypot(point.x - points[0].x, point.y - points[0].y) > 5),
+          `Projected petal ${handle} stood still during the source spin`);
+      }
+      const petalOrbits = sourceMotion[0].petals.map(({ slot, generation }) => {
+        const phases = sourceMotion.map(frame => frame.petals.find(petal =>
+          petal.slot === slot && petal.generation === generation)?.phase);
+        assert.ok(phases.every(Number.isFinite), 'Authoritative source petal vanished during its spin');
+        const angle = phases.slice(1).reduce((sum, phase, i) =>
+          sum + Math.atan2(Math.sin(phase - phases[i]), Math.cos(phase - phases[i])), 0);
+        assert.ok(angle > 0.6, `Petal ${slot} stopped orbiting its flower: ${angle}`);
+        return { slot, angle };
       });
+      assert.equal(petalOrbits.length, spinning.petals.length);
       stages.at(-1).petalOrbits = petalOrbits;
       await capture(observed, 'W3-portals-departure');
+      await post('clock?mode=realtime');
       const fading = await until(
         () => readPortalScene(observed.page),
         (scene) => Boolean(scene.player?.flags & 64),

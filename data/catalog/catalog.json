@@ -12116,7 +12116,7 @@
       "name": "Sponge",
       "effect": "contact",
       "simulation": {
-        "radius": 16.0
+        "radius": 12.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/petals.jsonl",
@@ -16387,7 +16387,7 @@
       "name": "Bulb",
       "effect": "contact",
       "simulation": {
-        "radius": 16.0
+        "radius": 5.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/petals.jsonl",
@@ -18444,7 +18444,7 @@
       "name": "Rubber",
       "effect": "contact",
       "simulation": {
-        "radius": 16.0
+        "radius": 12.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/petals.jsonl",
@@ -19074,7 +19074,7 @@
       "name": "Bur",
       "effect": "contact",
       "simulation": {
-        "radius": 16.0
+        "radius": 9.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/petals.jsonl",
@@ -20565,7 +20565,7 @@
       "name": "Battery",
       "effect": "contact",
       "simulation": {
-        "radius": 16.0
+        "radius": 10.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/petals.jsonl",
@@ -26778,7 +26778,7 @@
       "name": "Nazar",
       "effect": "contact",
       "simulation": {
-        "radius": 16.0
+        "radius": 10.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/petals.jsonl",
@@ -30111,7 +30111,7 @@
       "name": "Totem",
       "effect": "contact",
       "simulation": {
-        "radius": 16.0
+        "radius": 13.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/petals.jsonl",
@@ -32161,7 +32161,7 @@
       "name": "Dust",
       "effect": "contact",
       "simulation": {
-        "radius": 16.0
+        "radius": 7.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/petals.jsonl",
@@ -34754,7 +34754,9 @@
       "role": "mob",
       "ai": "stationary",
       "simulation": {
-        "radius": 30.0
+        "radius": 50.0,
+        "radiusMin": 40.0,
+        "radiusMax": 60.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",
@@ -39285,7 +39287,7 @@
       "role": "mob",
       "ai": "chase",
       "simulation": {
-        "radius": 30.0
+        "radius": 35.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",
@@ -39640,7 +39642,7 @@
       "parentId": 16,
       "ai": "chase",
       "simulation": {
-        "radius": 30.0
+        "radius": 35.0
       },
       "evidence": {
         "source": "reference/2026-12-04/analysis/catalog-candidates.json",
@@ -41213,7 +41215,7 @@
       "role": "mob",
       "ai": "chase",
       "simulation": {
-        "radius": 30.0
+        "radius": 40.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",
@@ -41278,7 +41280,10 @@
               "missile_poison": [
                 40,
                 15
-              ]
+              ],
+              "missile_poison_total": 40,
+              "missile_poison_per_second": 15,
+              "missile_poison_duration_seconds": 2.6666666666666665
             },
             "body": {
               "health": 100,
@@ -41333,7 +41338,10 @@
               "missile_poison": [
                 120,
                 45
-              ]
+              ],
+              "missile_poison_total": 120,
+              "missile_poison_per_second": 45,
+              "missile_poison_duration_seconds": 2.6666666666666665
             },
             "body": {
               "health": 375,
@@ -41388,7 +41396,10 @@
               "missile_poison": [
                 360,
                 135
-              ]
+              ],
+              "missile_poison_total": 360,
+              "missile_poison_per_second": 135,
+              "missile_poison_duration_seconds": 2.6666666666666665
             },
             "body": {
               "health": 1350,
@@ -41443,7 +41454,10 @@
               "missile_poison": [
                 1080,
                 405
-              ]
+              ],
+              "missile_poison_total": 1080,
+              "missile_poison_per_second": 405,
+              "missile_poison_duration_seconds": 2.6666666666666665
             },
             "body": {
               "health": 5400,
@@ -41498,7 +41512,10 @@
               "missile_poison": [
                 3240,
                 1215
-              ]
+              ],
+              "missile_poison_total": 3240,
+              "missile_poison_per_second": 1215,
+              "missile_poison_duration_seconds": 2.6666666666666665
             },
             "body": {
               "health": 32400,
@@ -41553,7 +41570,10 @@
               "missile_poison": [
                 9720,
                 3645
-              ]
+              ],
+              "missile_poison_total": 9720,
+              "missile_poison_per_second": 3645,
+              "missile_poison_duration_seconds": 2.6666666666666665
             },
             "body": {
               "health": 315900,
@@ -41608,7 +41628,10 @@
               "missile_poison": [
                 29160,
                 10935
-              ]
+              ],
+              "missile_poison_total": 29160,
+              "missile_poison_per_second": 10935,
+              "missile_poison_duration_seconds": 2.6666666666666665
             },
             "body": {
               "health": 14580000,
@@ -41663,7 +41686,10 @@
               "missile_poison": [
                 87480,
                 32805
-              ]
+              ],
+              "missile_poison_total": 87480,
+              "missile_poison_per_second": 32805,
+              "missile_poison_duration_seconds": 2.6666666666666665
             },
             "body": {
               "health": 437400000,
@@ -41716,7 +41742,10 @@
               "missile_poison": [
                 262440,
                 98415
-              ]
+              ],
+              "missile_poison_total": 262440,
+              "missile_poison_per_second": 98415,
+              "missile_poison_duration_seconds": 2.6666666666666665
             },
             "body": {
               "health": 2624399872,
@@ -41739,7 +41768,7 @@
       "role": "mob",
       "ai": "chase",
       "simulation": {
-        "radius": 30.0
+        "radius": 20.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",
@@ -42094,7 +42123,7 @@
       "role": "mob",
       "ai": "stationary",
       "simulation": {
-        "radius": 30.0
+        "radius": 20.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",
@@ -42208,7 +42237,9 @@
       "role": "mob",
       "ai": "chase",
       "simulation": {
-        "radius": 30.0
+        "radius": 62.5,
+        "radiusMin": 50.0,
+        "radiusMax": 75.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",
@@ -48404,7 +48435,7 @@
       "role": "mob",
       "ai": "chase",
       "simulation": {
-        "radius": 30.0
+        "radius": 14.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",
@@ -52511,7 +52542,7 @@
       "role": "mob",
       "ai": "chase",
       "simulation": {
-        "radius": 30.0
+        "radius": 15.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",
@@ -56517,7 +56548,7 @@
       "role": "mob",
       "ai": "chase",
       "simulation": {
-        "radius": 30.0
+        "radius": 40.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",
@@ -61632,7 +61663,7 @@
       "role": "mob",
       "ai": "chase",
       "simulation": {
-        "radius": 30.0
+        "radius": 40.0
       },
       "evidence": {
         "source": "reference/2026-12-04/exports/mobs.jsonl",

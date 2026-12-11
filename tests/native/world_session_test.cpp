@@ -81,7 +81,7 @@ struct Client {
     std::uint32_t handle{};
     std::uint32_t petal_owner{};
     std::uint32_t counter{};
-    float x{}, y{}, radius{}, zoom{1};
+    float x{}, y{}, radius{}, zoom{1}, orbit_speed{};
     double world_time{};
     double monotonic_time{};
     std::uint32_t mob_type{}, petal_type{}, projectile_source{}, projectile_attachment{}, drop_count{};
@@ -238,6 +238,9 @@ struct Client {
           break;
         case entity_field::radius:
           entity.radius = reader.f32();
+          break;
+        case entity_field::orbit_speed:
+          entity.orbit_speed = reader.f32();
           break;
         case entity_field::view_zoom:
           entity.zoom = reader.f32();
@@ -594,11 +597,13 @@ void ready_input_death_continue(w::WorldInstance& world, Client& client) {
               client.diagnostic().at("life").as_integer() == static_cast<std::int64_t>(life.value()),
           "Ready did not join the real world and bind projection to its life");
 
+  require(client.entities.at(handle).orbit_speed == 2.5f, "initial orbit speed");
   client.send(requests({{2, client_command::input, input(0, 100, 5)}}));
   advance(world, client);
   require(world.bodies().find(entity)->position.x > before.x && sole_player(world).attack &&
               client.request_ack == 2,
           "Command 2 did not affect only the authoritative controlled body");
+  require(client.entities.at(handle).orbit_speed == .75f, "accepted minimum dial input");
   const auto after_packet = world.bodies().find(entity)->position;
   advance(world, client);
   const auto held = world.bodies().find(entity)->position;
@@ -789,7 +794,9 @@ void projection_arrivals(const std::filesystem::path& path) {
   for (const auto& [handle, entity] : client.entities) {
     if (!entity.petal) continue;
     const auto distance = std::hypot(entity.x - player.x, entity.y - player.y);
-    require(entity.full && distance > 0 && distance < 65,
+    // The single native spring interval can overshoot the 65-unit target
+    // slightly at 50 ms. Check first-snapshot motion and a bounded release.
+    require(entity.full && distance > 0 && distance < 75,
             "New petal did not leave the flower center on its spring path");
     petals.push_back(handle);
   }
@@ -819,9 +826,9 @@ void projection_arrivals(const std::filesystem::path& path) {
   const auto visible_mob = std::ranges::find_if(client.entities, [](const auto& entry) {
     return entry.second.mob_type == w::client_mob(w::Mob::rock);
   });
-  require(visible_mob != client.entities.end() && visible_mob->second.render_layer == 12 &&
+  require(visible_mob != client.entities.end() && visible_mob->second.render_layer == 9 &&
               visible_mob->second.health == 255 && visible_mob->second.health_flags == 2,
-          "Living mobs must render above loot with native health bars");
+          "Recorded Rock layer 9 must retain the native health bar");
   const auto mob_handle = visible_mob->first;
   world.profile(mob)->health = 0;
   advance(world, client);
@@ -831,6 +838,30 @@ void projection_arrivals(const std::filesystem::path& path) {
           "A dying mob must clear its bar in the same update that starts its native fade");
   for (int tick = 0; tick < 9; ++tick) advance(world, client);
   require(!client.entities.contains(mob_handle), "The faded mob must release its wire handle");
+
+  const auto fish = world.spawn_mob_from_catalog(w::Mob::silverfish, w::Rarity::common,
+                                                  position + core::Vec2{300, 0});
+  world.profile(fish)->status.shock_until = world.elapsed() + 10;
+  advance(world, client);
+  const auto find_mob = [&](w::Mob kind) {
+    return std::ranges::find_if(client.entities, [&](const auto& entry) {
+      return entry.second.mob_type == w::client_mob(kind);
+    });
+  };
+  const auto carrier = find_mob(w::Mob::silverfish);
+  const auto bag = find_mob(w::Mob::garbage);
+  require(carrier != client.entities.end() && bag != client.entities.end() &&
+              bag->second.projectile_attachment == carrier->first && bag->second.render_layer == 9 &&
+              std::abs(bag->second.x - 70) < 1e-4 && std::abs(bag->second.y) < 1e-4,
+          "Held Garbage must identify its carrier and send local, not world, coordinates");
+  const auto bag_handle = bag->first;
+  world.erase_entity(fish);
+  advance(world, client);
+  const auto& released = client.entities.at(bag_handle);
+  require(released.projectile_attachment == 0 &&
+              std::hypot(released.x - position.x, released.y - position.y) > 100 &&
+              std::hypot(released.x - position.x, released.y - position.y) < 500,
+          "Garbage must survive its carrier and return to world coordinates in the same snapshot");
 }
 
 void petal_damage_feedback(const std::filesystem::path& path) {
@@ -869,20 +900,15 @@ void petal_damage_feedback(const std::filesystem::path& path) {
   }
   require(petal_handle && mob_handle, "Combat targets were not projected before their collision");
 
-  for (const double expected : {7.0, 2.0}) {
-    client.hit_flashes.clear();
-    client.damage_numbers.clear();
-    // The slotless contact fixture is pushed out on each hit. Force a new
-    // overlap so this test continues to isolate native damage feedback.
-    world.bodies().find(petal)->position = point;
-    advance(world, client);
-    require(client.damage_numbers.size() == 1 && client.damage_numbers.contains(mob_handle) &&
-                std::abs(client.damage_numbers.at(mob_handle) - expected) < 1e-6,
-            "Only the mob must receive a damage number, using scaled damage after armor");
-    require(std::ranges::find(client.hit_flashes, petal_handle) != client.hit_flashes.end() &&
-                std::ranges::find(client.hit_flashes, mob_handle) != client.hit_flashes.end(),
-            "Petal and mob damage must retain their native hit flash");
-  }
+  advance(world, client);
+  // These two durability-scaled hits now happen in one collision exchange;
+  // the protocol must keep their order instead of merging the two numbers.
+  require(client.damage_numbers.size() == 1 && client.damage_hits.contains(mob_handle) &&
+              client.damage_hits.at(mob_handle) == std::vector<double>{7.0, 2.0},
+          "Only the mob must receive the two scaled contact hits in order");
+  require(std::ranges::find(client.hit_flashes, petal_handle) != client.hit_flashes.end() &&
+              std::ranges::find(client.hit_flashes, mob_handle) != client.hit_flashes.end(),
+          "Petal and mob damage must retain their native hit flash");
   require(!world.profile(petal) && (client.entities.at(petal_handle).style_flags & 1),
           "A broken petal must fade without receiving a damage number on its last hit");
   client.hit_flashes.clear();
@@ -908,8 +934,8 @@ void petal_damage_feedback(const std::filesystem::path& path) {
   lightning->orbit = true;
   lightning->damage = 20;
   advance(world, client);
-  require(client.damage_kinds.at(mob_handle) == std::vector<std::uint8_t>{2},
-          "Mjolnir contact must use native blue kind 2");
+  require(client.damage_kinds.at(mob_handle) == std::vector<std::uint8_t>{2, 2, 2},
+          "Every hit in the Mjolnir contact must use native blue kind 2");
 }
 
 void recorded_damage_feedback(const std::filesystem::path& directory) {
@@ -943,10 +969,12 @@ void recorded_damage_feedback(const std::filesystem::path& directory) {
     std::vector<core::EntityId> sources;
     for (const double damage : {sample.damage, sample.second_damage}) {
       if (damage <= 0) continue;
-      const auto petal = world.spawn_entity(w::EntityKind::petal, "Basic", point, 3, 100,
+      // Glass's cooldown gives one hit per source, isolating the wire
+      // fixtures from the separately tested durability contact exchange.
+      const auto petal = world.spawn_entity(w::EntityKind::petal, "Glass", point, 3, 100,
                                            player.account, player.life);
       auto* source = world.profile(petal);
-      source->petal = w::Petal::basic;
+      source->petal = w::Petal::glass;
       source->orbit = true;
       sources.push_back(petal);
     }
@@ -1109,6 +1137,7 @@ void recorded_native_projection(const std::filesystem::path& path) {
       [](const auto& entry) { return entry.second.native_web &&
           entry.second.native_web_flags == 0 && entry.second.render_layer == 2; });
   require(web != client.entities.end() && !web->second.petal &&
+              web->second.arriving &&
               web->second.native_web_flags == 0 && web->second.style_flags == 8 &&
               client.entities.at(web->second.projectile_source).mob_type == 21,
           "Spider Web did not install native component 28 and its source");
@@ -1118,6 +1147,7 @@ void recorded_native_projection(const std::filesystem::path& path) {
       [](const auto& entry) { return entry.second.native_web &&
           entry.second.native_web_flags == 3 && entry.second.render_layer == 2; });
   require(electric_web != client.entities.end() && !electric_web->second.petal &&
+              electric_web->second.arriving &&
               electric_web->second.style_flags == 8 &&
               electric_web->second.projectile_source == player_handle &&
               std::abs(electric_web->second.radius - 70) < 0.0001,
@@ -1164,7 +1194,7 @@ void recorded_native_projection(const std::filesystem::path& path) {
   }
 }
 
-void web_flight_projection(const std::filesystem::path& path) {
+void web_flight_projection(const std::filesystem::path& path, w::Petal kind) {
   florr::store::Guests guests(path);
   w::WorldInstance world(core::WorldInstanceId(31), garden(), 37, content_catalog());
   world.enqueue_fixture("empty");
@@ -1179,34 +1209,46 @@ void web_flight_projection(const std::filesystem::path& path) {
   world.enqueue_loadout(player.account, {});
   advance(world, client);
   const auto center = world.bodies().find(player.body)->position;
-  const auto petal = world.spawn_petal_from_catalog(player.life, w::Petal::web,
+  const auto petal = world.spawn_petal_from_catalog(player.life, kind,
       w::Rarity::ultra, center + core::Vec2{58, 0}, 58, 0);
   for (unsigned tick = 0; tick < 12; ++tick) advance(world, client);
   const auto orbiting = std::find_if(client.entities.begin(), client.entities.end(),
-      [](const auto& entry) { return entry.second.petal_type == 20; });
+      [kind](const auto& entry) { return entry.second.petal_type == w::client_petal(kind); });
   require(orbiting != client.entities.end(), "Web petal did not reach the native consumer");
   const auto handle = orbiting->first;
+  auto previous = core::Vec2{orbiting->second.x, orbiting->second.y};
   const auto flower_handle =
       static_cast<std::uint32_t>(client.diagnostic().at("entityHandle").as_integer());
   client.send(requests({{2, client_command::input, input(0, 0, 5)}}));
   advance(world, client);
   require(world.profile(petal) && world.profile(petal)->web_flight &&
               client.entities.contains(handle) && client.entities.at(handle).petal &&
-              client.entities.at(handle).petal_type == 20 &&
+              client.entities.at(handle).petal_type == w::client_petal(kind) &&
               client.entities.at(handle).petal_owner == flower_handle &&
               !client.entities.at(handle).projectile_type &&
               !client.entities.at(handle).native_web,
           "Web flight changed its original petal handle, descriptor or owner");
-  for (unsigned tick = 0; tick < 22; ++tick) advance(world, client);
+  for (unsigned tick = 0; tick < 4; ++tick) {
+    const auto& flying = client.entities.at(handle);
+    const auto position = core::Vec2{flying.x, flying.y};
+    require((position - previous).length() > 1 &&
+                std::none_of(client.entities.begin(), client.entities.end(),
+                    [](const auto& entry) { return entry.second.native_web; }),
+            "Web skipped its visible flight and immediately deployed a ground net");
+    previous = position;
+    advance(world, client);
+  }
+  for (unsigned tick = 0; tick < 18; ++tick) advance(world, client);
   const auto ground = std::find_if(client.entities.begin(), client.entities.end(),
-      [](const auto& entry) { return entry.second.native_web &&
-          entry.second.native_web_flags == 1; });
+      [kind](const auto& entry) { return entry.second.native_web &&
+          entry.second.native_web_flags == (kind == w::Petal::electric_web ? 3 : 1); });
   require(!world.profile(petal) && ground != client.entities.end() &&
               ground->first != handle && !ground->second.petal &&
+              ground->second.arriving &&
               ground->second.projectile_source == flower_handle &&
               ground->second.render_layer == 2 && ground->second.style_flags == 8 &&
               std::abs(ground->second.radius - 200) < 1e-5,
-          "Landed Ultra Web lost its separate native ground component, radius or flower source");
+          "Landed Ultra Web lost its native unfolding animation, ground component or flower source");
 }
 
 void ant_hole_overlap_layers(const std::filesystem::path& path) {
@@ -2358,7 +2400,8 @@ int main() {
     recorded_damage_feedback(temporary.path);
     petal_healing_feedback(temporary.path / "petal-healing-feedback.sqlite");
     recorded_native_projection(temporary.path / "recorded-native.sqlite");
-    web_flight_projection(temporary.path / "web-flight.sqlite");
+    web_flight_projection(temporary.path / "web-flight.sqlite", w::Petal::web);
+    web_flight_projection(temporary.path / "electric-web-flight.sqlite", w::Petal::electric_web);
     ant_hole_overlap_layers(temporary.path / "ant-hole-layers.sqlite");
     mecha_flower_projection_has_no_player_nameplate(temporary.path / "mecha-flower.sqlite");
     dandelion_attachment_projection(temporary.path / "dandelion-attachment.sqlite");

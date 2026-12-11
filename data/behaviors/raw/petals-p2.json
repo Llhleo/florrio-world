@@ -710,7 +710,8 @@
       "attackPositionOnly": true,
       "stacksWithReachTalent": true,
       "affectsProjectiles": false,
-      "affectsDefensivePetals": false
+      "affectsDefensivePetals": false,
+      "affectsSawblade": false
     },
     "buff": null,
     "stackable": false,
@@ -776,7 +777,10 @@
       "summonHealth": 30,
       "summonDamage": 30,
       "summonStatsScaleWithPetalRarity": true,
-      "stanceAffectsSummonMovement": true
+      "stanceAffectsSummonMovement": true,
+      "summonBatchCount": 1,
+      "summonIntervalSeconds": 5,
+      "countDescribesSteadyStatePopulation": true
     },
     "buff": null,
     "stackable": true,

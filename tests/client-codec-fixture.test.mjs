@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import * as protocol from '../tools/client/protocol.mjs';
 
+import { runtimeLayout } from '../tools/client/runtime-layout.mjs';
+
 const file = (name) => new URL(`../${name}`, import.meta.url);
 test('C++ and browser protocol registries select the same build and wire IDs', async () => {
   const header = await readFile(file('server/wire/protocol.hpp'), 'utf8');
@@ -56,4 +58,19 @@ test('codec golden fixtures retain frozen-client identity and exact original sam
     tsv.split('\n').filter((s) => s && !s.startsWith('#')),
     rows,
   );
+});
+
+test('367f7f58 orbit speed uses its own native field, storage and rendering layout', async () => {
+  const audit = JSON.parse(await readFile(file('docs/protocol/orbit-speed-367f7f58.json')));
+  const fields = JSON.parse(await readFile(file('docs/protocol/projection-fields.json')));
+  const wasm = await readFile(file(audit.artifact));
+  assert.equal(createHash('sha256').update(wasm).digest('hex'), audit.wasmSha256);
+  assert.equal(audit.buildHash, protocol.buildHash);
+  assert.equal(protocol.entity_field.orbit_speed, audit.decoder.field);
+  assert.notEqual(protocol.entity_field.orbit_speed, protocol.entity_field.health_flags);
+  assert.equal(fields.fields.find(f => f.name === 'orbit_speed')?.id, audit.decoder.field);
+  assert.equal(runtimeLayout.player.orbitSpeed, audit.decoder.destinationOffset);
+  assert.equal(runtimeLayout.globals.orbitDialSpeed, audit.consumer.speedAddress);
+  assert.equal(runtimeLayout.globals.orbitDialPhase, audit.consumer.phaseAddress);
+  assert.equal(audit.consumer.dotCount, 5);
 });

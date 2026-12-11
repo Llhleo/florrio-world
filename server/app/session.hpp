@@ -99,6 +99,7 @@ struct LogicalSession {
   std::uint32_t transfer_source_handle{};
   core::Vec2 transfer_source_position;
   std::optional<core::Vec2> transfer_source_portal;
+  bool transfer_source_spin_completed{};
   double transfer_source_radius{25};
   double transfer_petal_speed{};
   struct TransferPetal {

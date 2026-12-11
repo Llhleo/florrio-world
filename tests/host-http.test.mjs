@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import net from 'node:net';
+import http from 'node:http';
 import path from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -63,7 +64,7 @@ function rawSocket(
   });
   socket.once('connect', () => {
     const request = Buffer.from(
-      `GET ${route} HTTP/1.1\r\nHost: localhost:${parsed.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: ${origin}\r\n\r\n`,
+      `GET ${route} HTTP/1.1\r\nHost: ${parsed.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: ${origin}\r\n\r\n`,
     );
     socket.write(early ? Buffer.concat([request, early]) : request);
   });
@@ -116,7 +117,29 @@ test('World resource host and native socket boundaries', { timeout: 30000 }, asy
       );
       const wasm = await fetch(host.url + 'client.wasm', { method: 'HEAD' });
       assert.equal(wasm.headers.get('content-type'), 'application/wasm');
+      const wasmFile = host.manifest.files.find(file => file.serveAt === '/client.wasm');
+      const etag = `"${wasmFile.sha256}"`;
+      assert.equal(wasm.headers.get('etag'), etag);
+      assert.equal(wasm.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+      assert.equal(wasm.headers.get('content-length'), String(wasmFile.bytes));
       assert.equal((await wasm.arrayBuffer()).byteLength, 0);
+      for (const method of ['GET', 'HEAD']) {
+        for (const validator of [etag, `W/${etag}`, `"old", W/${etag}`, '*']) {
+          const cached = await fetch(host.url + 'client.wasm', {
+            method, headers: { 'If-None-Match': validator },
+          });
+          assert.equal(cached.status, 304);
+          assert.equal(cached.headers.get('etag'), etag);
+          assert.equal(cached.headers.get('cache-control'), wasm.headers.get('cache-control'));
+          assert.equal((await cached.arrayBuffer()).byteLength, 0);
+        }
+      }
+      const fresh = await fetch(host.url + 'client.wasm', { headers: { 'If-None-Match': '"old"' } });
+      assert.equal(fresh.status, 200);
+      assert.equal(createHash('sha256').update(Buffer.from(await fresh.arrayBuffer())).digest('hex'), wasmFile.sha256);
+      const script = await fetch(host.url + 'client.js', { method: 'HEAD', headers: { 'If-None-Match': '*' } });
+      assert.equal(script.status, 200);
+      assert.equal(script.headers.get('cache-control'), 'no-store');
       assert.equal((await fetch(host.url + 'unknown')).status, 404);
       assert.equal((await fetch(host.url, { method: 'POST' })).status, 405);
       const socket = rawSocket(host.url);
@@ -142,6 +165,28 @@ test('World resource host and native socket boundaries', { timeout: 30000 }, asy
         'Accept-Encoding': 'gzip', 'If-None-Match': compressed.headers.get('etag'),
       } });
       assert.equal(cached.status, 304);
+      const adaptedTag = plain.headers.get('etag');
+      const gzipTag = compressed.headers.get('etag');
+      const rawTag = `"${host.manifest.files.find(f => f.serveAt === '/client.wasm').sha256}"`;
+      assert.equal(adaptedTag, `"${host.adaptation.wasm.servedSha256}"`);
+      assert.notEqual(adaptedTag, rawTag);
+      assert.notEqual(gzipTag, adaptedTag);
+      for (const [encoding, tag, other] of [['gzip', gzipTag, adaptedTag], ['identity', adaptedTag, gzipTag]]) {
+        for (const method of ['GET', 'HEAD']) {
+          const hit = await fetch(url, { method, headers: {
+            'Accept-Encoding': encoding, 'If-None-Match': `"old", W/${tag}`,
+          } });
+          assert.equal(hit.status, 304);
+          assert.equal(hit.headers.get('etag'), tag);
+          assert.equal(hit.headers.get('vary'), 'Accept-Encoding');
+          assert.equal((await hit.arrayBuffer()).byteLength, 0);
+        }
+        const miss = await fetch(url, { method: 'HEAD', headers: {
+          'Accept-Encoding': encoding, 'If-None-Match': `${rawTag}, W/${other}`,
+        } });
+        assert.equal(miss.status, 200);
+        assert.equal(miss.headers.get('etag'), tag);
+      }
     });
     await t.test('local discovery and production routes are explicit', async () => {
       const page = await (await fetch(host.url)).text();
@@ -223,6 +268,32 @@ test('World resource host and native socket boundaries', { timeout: 30000 }, asy
       database: path.join(directory, 'dev.sqlite'),
     });
     hosts.push(dev);
+    await t.test('HTTP proxy gives native requests a 45-second idle timeout', async (st) => {
+      const seen = [];
+      const original = http.ClientRequest.prototype.setTimeout;
+      st.mock.method(http.ClientRequest.prototype, 'setTimeout', function(timeout, ...rest) {
+        seen.push(timeout);
+        return original.call(this, timeout, ...rest);
+      });
+      const health = await fetch(new URL('world/health', host.url));
+      assert.equal(health.status, 200);
+      await health.arrayBuffer();
+      assert.deepEqual(seen, [45000]);
+    });
+    await t.test('the literal loopback IP works with its matching origin through the game proxy', async () => {
+      const ip = new URL(host.url);
+      ip.hostname = '127.0.0.1';
+      const socket = rawSocket(ip.href);
+      try {
+        assert.equal((await socket.next()).status, 101);
+        socket.send(2, Buffer.from([0]));
+        assert.deepEqual(await socket.next(), { opcode: 2, bytes: Buffer.from([0]) });
+      } finally { socket.close(); }
+      const mismatched = rawSocket(host.url, { origin: ip.origin });
+      try {
+        assert.equal((await mismatched.next()).status, 403);
+      } finally { mismatched.close(); }
+    });
     await t.test('normal latency close releases its native connection', async () => {
       const socket = rawSocket(dev.url);
       assert.equal((await socket.next()).status, 101);

@@ -231,17 +231,21 @@
     "reference/wiki/zh/mobs/蚁后.md",
     "docs/protocol/evidence/ant-hell-ai.json",
     "docs/protocol/evidence/ant-hell2-ai.json",
+    "docs/recording/ant-hell-aggro.md",
     "docs/protocol/garden2-calibration.md",
     "docs/protocol/garden-ant-hole-evidence.md"
    ],
    "unknowns": [
     "the summoned-soldier cap (20) is given only on the zh page, not the English page",
     "idle movement is not described; 'wander' is inferred from her roaming aggressive state",
+    "Alert distance150+7.5*bodyRadius is a local center-distance fit to healthy Common/Legendary crossings; target-radius dependence and other rarities are not measured.",
     "Rounded recording fits and unresolved variables are separated in docs/protocol/garden2-calibration.md; these engine values are not recovered official server constants."
    ],
    "mechanics": {
     "chaseSpeed": 300,
     "idleSpeed": 90,
+    "aggroRadius": 150,
+    "aggroRadiusPerRadius": 7.5,
     "movementResponse": 10,
     "eggHatchSeconds": 1.0,
     "eggLayPauseSeconds": 0.3,
@@ -344,8 +348,13 @@
     "no numeric speed beyond the 'Moderately Fast' move class"
    ],
    "mechanics": {
+    "pursuitTurnRate": 1.4,
+    "turnCosineSpeed": 1,
+    "chaseSpeed": 350,
     "summonChaseSpeed": 350,
-    "movementResponse": 6,
+    "idleSpeed": 120,
+    "movementResponse": 8,
+    "faceMovementDrive": 1,
     "ownerFollowDistance": 220
    }
   },
@@ -563,6 +572,20 @@
    "segments": {
     "bodySid": "centipede_desert_body",
     "count": 10
+   },
+   "mechanics": {
+    "idleContinuousSine": 1,
+    "reverseAtWall": 1,
+    "surfaceMinSeconds": 7.2,
+    "surfaceMaxSeconds": 9,
+    "segmentBurrowDelaySeconds": 0.05,
+    "chaseSpeed": 500,
+    "idleSpeed": 500,
+    "movementResponse": 8,
+    "faceMovementDrive": 1,
+    "idleSineAmplitude": 0.6,
+    "idleSineFrequency": 1,
+    "burrowSeconds": 3
    }
   },
   "centipede_desert_body": {
@@ -582,7 +605,21 @@
     "idle is inherited from the chain (schema has no 'follow' idle value)",
     "burrow timing per segment is not stated",
     "follow spacing and per-segment turn rate are not stated"
-   ]
+   ],
+   "mechanics": {
+    "idleContinuousSine": 1,
+    "reverseAtWall": 1,
+    "surfaceMinSeconds": 7.2,
+    "surfaceMaxSeconds": 9,
+    "segmentBurrowDelaySeconds": 0.05,
+    "chaseSpeed": 500,
+    "idleSpeed": 500,
+    "movementResponse": 8,
+    "faceMovementDrive": 1,
+    "idleSineAmplitude": 0.6,
+    "idleSineFrequency": 1,
+    "burrowSeconds": 3
+   }
   },
   "square": {
    "aggro": "passive",
@@ -709,7 +746,8 @@
    "abilities": [
     {
      "kind": "poison_missile",
-     "interval": 5,
+     "interval": 4.5,
+     "speed": 1000,
      "poison": true
     }
    ],
@@ -724,7 +762,19 @@
     "aggression radius",
     "poison duration in seconds (wiki gives only total and per-second)",
     "exact stand-off distance kept from the target"
-   ]
+   ],
+   "mechanics": {
+    "retreatSpeed": 250,
+    "missileLaunchSpeed": 2250,
+    "missileSpeedResponse": 8,
+    "chaseSpeed": 375,
+    "idleSpeed": 120,
+    "movementResponse": 8,
+    "faceMovementDrive": 1,
+    "standoff": 500,
+    "missileRecoil": 140,
+    "missileReloadDelay": 4.0
+   }
   },
   "fire_ant_soldier": {
    "aggro": "aggressive",
@@ -741,7 +791,12 @@
    "unknowns": [
     "aggression radius value",
     "passive wander distance"
-   ]
+   ],
+   "mechanics": {
+    "chaseSpeed": 300,
+    "idleSpeed": 120,
+    "movementResponse": 8
+   }
   },
   "fire_ant_burrow": {
    "aggro": "neutral",
@@ -774,7 +829,15 @@
     "spawn interval between Soldier Fire Ants",
     "trigger radius",
     "Digger spawn timing relative to the swarm"
-   ]
+   ],
+   "mechanics": {
+    "maxSpawnedSoldiers": 30,
+    "triggerRadius": 300,
+    "triggeredRadiusScale": 0.5,
+    "soldierReleaseInterval": 0.05,
+    "diggerSpawnChance": 0.05,
+    "noContactDamage": 1
+   }
   },
   "sandstorm": {
    "aggro": "passive",
@@ -796,6 +859,13 @@
     "no attackKinds enum value exists for the Super pull (schema gap)"
    ],
    "mechanics": {
+    "idleContinuousSine": 1,
+    "chaseSpeed": 450,
+    "idleSpeed": 450,
+    "movementResponse": 8,
+    "faceMovementDrive": 1,
+    "idleSineAmplitude": 0.5,
+    "idleSineFrequency": 7,
     "neverLeavesPassive": 1
    }
   },
@@ -1265,15 +1335,28 @@
    ],
    "family": "fly",
    "summary": "Garbage-spawned Sewers swarmer that chases in a sine-like path and evades 90% of physical damage.",
-   "notes": "The Fly never spawns naturally: a Common-Ultra Garbage releases 3-6 Flies over time and may release one more when destroyed, while a Super+ Garbage releases 100 Ultra Flies, one per 1% of its Health lost. In its passive state it wanders along random curves for a few tiles at a moderate pace; when a flower or friendly unit enters its aggression radius, or it is damaged with Uranium or provoked with a Light Bulb, it chases along a sinusoidal path at a fast speed. It leashes back to the Garbage that spawned it and turns passive if it strays past a set radius, but a Fly spawned by a destroyed Garbage has no home and chases indefinitely. Its 90% Evasion applies to physical damage only; Poison and Lightning ignore it.",
+   "notes": "The Fly never spawns naturally: a Common-Ultra Garbage releases 3-6 Flies over time and may release one more when destroyed, while a Super+ Garbage releases 100 Ultra Flies, one per 1% of its Health lost. In its passive state it wanders along random curves for a few tiles at a moderate pace; when a flower or friendly unit enters its aggression radius, or it is damaged with Uranium or provoked with a Light Bulb, it chases along a sinusoidal path at a fast speed. It leashes back to the Garbage that spawned it and turns passive if it strays past a set radius, but a Fly spawned by a destroyed Garbage has no home and chases indefinitely. Its 90% Evasion applies to physical damage only; Poison and Lightning ignore it. 2026-12-05 Sewers calibration: observed positions use the merged five-socket server clock; see docs/protocol/sewers-mobs.md for measurements and parameter provenance. Inertia, waveform and unresolved thresholds remain explicit reconstruction fits.",
    "evidence": [
-    "reference/wiki/en/mobs/Fly.md"
+    "reference/wiki/en/mobs/Fly.md",
+    "docs/protocol/sewers-mobs.md"
    ],
    "unknowns": [
-    "leash radius around the home Garbage",
-    "interval between the 3-6 Fly spawns from one Garbage",
-    "whether Evasion also reduces damage dealt by other mobs"
-   ]
+    "Home leash distance and return hysteresis (local centre-distance defaults 1200/600)",
+    "Exact movement drive and inertia (565 units/s and 8/s local fits to observed 526..556 units/s steady segments)",
+    "Exact sine amplitude/frequency (local 1 rad / 3.2 rad/s)",
+    "whether Evasion applies to hostile mob damage"
+   ],
+   "mechanics": {
+    "chaseSpeed": 565,
+    "homeLeashDistance": 1200,
+    "homeStopDistance": 600,
+    "idleSpeed": 300,
+    "movementResponse": 8,
+    "faceMovementDrive": 1,
+    "sineAmplitude": 1,
+    "sineFrequency": 3.2,
+    "retainTargetUntilDeath": 1
+   }
   },
   "leafbug": {
    "aggro": "neutral",
@@ -1585,15 +1668,24 @@
    ],
    "family": "roach",
    "summary": "Neutral Sewers mob whose movement speed is directly proportional to its remaining Health.",
-   "notes": "It is the fastest mob in the game when provoked at full Health, but its movement speed is directly proportional to its Health, decaying to a moderate pace and finally a crawl as it is damaged. Once damaged or provoked with Light Bulb, Honey or Uranium it chases directly and keeps chasing until it or its provoker dies, then returns to passive. It only deals body damage.",
+   "notes": "It is the fastest mob in the game when provoked at full Health, but its movement speed is directly proportional to its Health, decaying to a moderate pace and finally a crawl as it is damaged. Once damaged or provoked with Light Bulb, Honey or Uranium it chases directly and keeps chasing until it or its provoker dies, then returns to passive. It only deals body damage. 2026-12-05 Sewers calibration: observed positions use the merged five-socket server clock; see docs/protocol/sewers-mobs.md for measurements and parameter provenance. Inertia, waveform and unresolved thresholds remain explicit reconstruction fits.",
    "evidence": [
-    "reference/wiki/en/mobs/Roach.md"
+    "reference/wiki/en/mobs/Roach.md",
+    "docs/protocol/sewers-mobs.md"
    ],
    "unknowns": [
-    "the exact Health-to-speed curve",
-    "the Health fraction at which its speed class drops to moderate",
-    "any speed modifier cap when slowed by Web or Pincer"
-   ]
+    "Exact unquantized Health-to-speed function (250+500*sqrt(fraction) is a recording fit)",
+    "movement response under simultaneous collision and slow effects"
+   ],
+   "mechanics": {
+    "chaseSpeed": 750,
+    "minimumChaseSpeed": 250,
+    "healthSpeedExponent": 0.5,
+    "idleSpeed": 120,
+    "movementResponse": 8,
+    "faceMovementDrive": 1,
+    "retainTargetUntilDeath": 1
+   }
   },
   "moth": {
    "aggro": "passive",
@@ -1602,15 +1694,24 @@
    "speedClass": "moderately_fast",
    "family": "moth",
    "summary": "Passive Sewers mob that never retaliates and instead flees along a sine-like path the first time it takes damage.",
-   "notes": "It drifts in slow curved lines, pausing before changing direction, and is provoked into approaching by Honey or a Light Bulb rather than by being attacked. The first time a player damages it, the Moth instead runs away along a sinusoidal path at a moderately fast speed, which is why it cannot be a neutral mob: it never turns on its aggressor. It stops fleeing and returns to passive once the provoker dies or leaves its line of sight.",
+   "notes": "It drifts in slow curved lines, pausing before changing direction, and is provoked into approaching by Honey or a Light Bulb rather than by being attacked. The first time a player damages it, the Moth instead runs away along a sinusoidal path at a moderately fast speed, which is why it cannot be a neutral mob: it never turns on its aggressor. It stops fleeing and returns to passive once the provoker dies or leaves its line of sight. 2026-12-05 Sewers calibration: observed positions use the merged five-socket server clock; see docs/protocol/sewers-mobs.md for measurements and parameter provenance. Inertia, waveform and unresolved thresholds remain explicit reconstruction fits.",
    "evidence": [
-    "reference/wiki/en/mobs/Moth.md"
+    "reference/wiki/en/mobs/Moth.md",
+    "docs/protocol/sewers-mobs.md"
    ],
    "unknowns": [
-    "line-of-sight distance",
-    "whether it can be provoked into fleeing repeatedly",
-    "its flee speed class versus its approach speed class (both described as moderately fast)"
-   ]
+    "Line-of-sight distance and grace duration",
+    "Exact movement drive/inertia and sine parameters (500 units/s, response8/s, amplitude1rad, frequency3.2rad/s local fits)",
+    "Whether a second independent aggressor can replace the first damage source"
+   ],
+   "mechanics": {
+    "chaseSpeed": 500,
+    "idleSpeed": 120,
+    "movementResponse": 8,
+    "faceMovementDrive": 1,
+    "sineAmplitude": 1,
+    "sineFrequency": 3.2
+   }
   },
   "firefly": {
    "aggro": "neutral",
@@ -1913,7 +2014,6 @@
   },
   "beetle_nazar": {
    "aggro": "neutral",
-   "aggroMinRarity": "ultra",
    "idle": "wander",
    "pursuit": "direct",
    "speedClass": "moderately_fast",
@@ -1930,7 +2030,11 @@
    "unknowns": [
     "whether charges reload simultaneously or one at a time",
     "aggression radius"
-   ]
+   ],
+   "mechanics": {
+    "sightAggroMinRarity": 6,
+    "retainTargetUntilDeath": 1
+   }
   },
   "worm": {
    "aggro": "aggressive",
@@ -1951,16 +2055,20 @@
     "reference/wiki/en/mobs/Worm.md",
     "docs/protocol/evidence/ant-hell-ai.json",
     "docs/protocol/evidence/ant-hell2-ai.json",
-    "docs/protocol/evidence/worm-cycle.json"
+    "docs/protocol/evidence/worm-cycle.json",
+    "docs/recording/ant-hell-aggro.md"
    ],
    "unknowns": [
     "surfacing damage separate from body damage",
     "poison tick interval inside the Worm area",
-    "Ant-Hell-2 field96 transitions approximately fit surfaceSeconds=1.5, minimum burrowSeconds=2.0 and surfaceWindupSeconds=1.0; exact official timers are not recovered and surfaceRange=12 remains a local threshold."
+    "Ant-Hell-2 field96 transitions approximately fit surfaceSeconds=1.5, minimum burrowSeconds=2.0 and surfaceWindupSeconds=1.0; exact official timers are not recovered and surfaceRange=12 remains a local threshold.",
+    "Alert distance425+9.25*bodyRadius is a local center-distance fit to healthy Common/Legendary crossings; target-radius dependence and other rarities are not measured."
    ],
    "mechanics": {
     "chaseSpeed": 750,
     "idleSpeed": 100,
+    "aggroRadius": 425,
+    "aggroRadiusPerRadius": 9.25,
     "movementResponse": 10,
     "surfaceSeconds": 1.5,
     "burrowSeconds": 2.0
@@ -2261,20 +2369,31 @@
    ],
    "family": "silverfish",
    "summary": "Aggressive Sewers mob that spawns carrying a same-rarity Garbage and hits with it, fleeing when it is destroyed until it finds another.",
-   "notes": "A Silverfish always spawns holding a Garbage of its own rarity and turns slowly like a Beetle while carrying it, chasing targets at moderate speed. If the Garbage is destroyed or lost it runs away from its target for a short time, then seeks any nearby Garbage of the same rarity and picks it up before resuming the attack; with no such Garbage nearby it keeps fleeing and then returns to its normal aggressive state. Because the carried Garbage rotates with the Silverfish, its hitbox is the main source of damage, and a carried Garbage takes no knockback and ignores slowdown effects.",
+   "notes": "A Silverfish always spawns holding a Garbage of its own rarity and turns slowly like a Beetle while carrying it, chasing targets at moderate speed. If the Garbage is destroyed or lost it runs away from its target for a short time, then seeks any nearby Garbage of the same rarity and picks it up before resuming the attack; with no such Garbage nearby it keeps fleeing and then returns to its normal aggressive state. Because the carried Garbage rotates with the Silverfish, its hitbox is the main source of damage, and a carried Garbage takes no knockback and ignores slowdown effects. 2026-12-05 Sewers calibration: observed positions use the merged five-socket server clock; see docs/protocol/sewers-mobs.md for measurements and parameter provenance. Inertia, waveform and unresolved thresholds remain explicit reconstruction fits.",
    "evidence": [
     "reference/wiki/en/mobs/Silverfish~2.md",
-    "reference/wiki/en/mobs/Garbage.md"
+    "reference/wiki/en/mobs/Garbage.md",
+    "docs/protocol/sewers-mobs.md"
    ],
    "unknowns": [
-    "pickup radius for a Garbage",
-    "how long the fleeing state lasts",
-    "whether losing the Garbage changes its speed"
+    "Duration of fleeing after Garbage loss (local default 4 s)",
+    "Search distance for replacement Garbage (local surface-distance default 320)",
+    "Exact pickup tolerance (local fit 1.1 times radius sum)",
+    "Movement response (local fit 8/s)"
    ],
    "carry": {
     "mobSid": "garbage",
     "fleeSeconds": 4.0,
     "seekRadius": 320
+   },
+   "mechanics": {
+    "chaseSpeed": 300,
+    "carryChaseSpeed": 212.13203435596427,
+    "carryTurnRate": 2,
+    "garbagePickupRadiusScale": 1.1,
+    "idleSpeed": 120,
+    "movementResponse": 8,
+    "faceMovementDrive": 1
    }
   },
   "garbage": {
@@ -2302,16 +2421,22 @@
    ],
    "family": "sewers_prop",
    "summary": "Stationary passive Sewers bag that periodically spawns Flies of its own rarity and can be carried around by a Silverfish.",
-   "notes": "Common to Ultra Garbage spawns one Fly of its own rarity roughly every 10 seconds, up to three alive at once and at most six in total per Garbage, and a destroyed Garbage may spawn one more Fly. Super Garbage breaks those limits: it keeps spawning Ultra Flies at a faster rate with no cap on how many are alive. A Garbage never moves on its own, but a Silverfish can pick it up, and while carried it takes no knockback and ignores status effects such as Pincer slowdown.",
+   "notes": "Common to Ultra Garbage spawns one Fly of its own rarity roughly every 10 seconds, up to three alive at once and at most six in total per Garbage, and a destroyed Garbage may spawn one more Fly. Super Garbage breaks those limits: it keeps spawning Ultra Flies at a faster rate with no cap on how many are alive. A Garbage never moves on its own, but a Silverfish can pick it up, and while carried it takes no knockback and ignores status effects such as Pincer slowdown. 2026-12-05 Sewers calibration: observed positions use the merged five-socket server clock; see docs/protocol/sewers-mobs.md for measurements and parameter provenance. Inertia, waveform and unresolved thresholds remain explicit reconstruction fits.",
    "evidence": [
     "reference/wiki/en/mobs/Garbage.md",
-    "reference/wiki/en/mobs/Silverfish~2.md"
+    "reference/wiki/en/mobs/Silverfish~2.md",
+    "docs/protocol/sewers-mobs.md"
    ],
    "unknowns": [
-    "Super Garbage and Super Fly spawn interval",
-    "chance to spawn a Fly on death",
-    "whether spawned Flies despawn"
-   ]
+    "Ordinary-rarity death Fly probability (local reconstruction default 0.5; the recording is not an unbiased spawn sample)",
+    "whether spawned Flies despawn after an off-screen timeout"
+   ],
+   "mechanics": {
+    "flySpawnIntervalSeconds": 10,
+    "maxConcurrentFlies": 3,
+    "maxTotalFlies": 6,
+    "deathFlyChance": 0.5
+   }
   },
   "ant_soldier_diver": {
    "aggro": "aggressive",
@@ -2394,6 +2519,9 @@
   "light": {
    "ability": "contact",
    "activation": "always",
+   "params": {
+    "attackRangeBonus": 15
+   },
    "summary": "Basic-like contact petal with low damage and health but a 0.8 s reload, holding several Light copies per slot at higher rarities.",
    "notes": "Function is Basic-like, trading damage and durability for a shorter respawn of 0.8 s. Higher rarities put more Lights in one petal: 1 at Common, 2 at Unusual-Rare, 3 at Epic-Legendary and 5 at Mythic+, with the listed damage and health applying per copy. The copies do not occupy the same spot, so they compress the surrounding petals.",
    "evidence": [
@@ -3053,6 +3181,9 @@
   "third_eye": {
    "ability": "buff",
    "activation": "attack",
+   "params": {
+    "attackRangeBonus": 90
+   },
    "summary": "Wearable petal that extends offensive petals further out while attacking.",
    "notes": "Third Eye adds flat Attack Range (Legendary +40, Mythic +90, Ultra +140, Super +190, Eternal +240) which stacks additively with the Reach talent, so all offensive petals extend much further when attacking. The extension only applies in the attacking position; while defending or neutral the petals extend their normal distance, and projectiles, defensive petals such as Rose and other wearables such as Antennae are unaffected. It does not stack with itself and occupies a loadout slot.",
    "evidence": [
@@ -3368,7 +3499,8 @@
    "activation": "on_hit",
    "params": {
     "armorDebuff": 4,
-    "armorDebuffSeconds": 3
+    "armorDebuffSeconds": 3,
+    "attackRangeBonus": 10
    },
    "summary": "Applies an Armor Debuff to whatever it hits, lowering the target's armor for three seconds.",
    "notes": "When Bur hits an enemy it deals its base damage and then applies Armor Debuff, subtracting a rarity-scaled amount from the target's Armor for 3 seconds; the debuff itself does not stack, though Bur petals otherwise stack. Armor can be pushed below zero, in which case armor adds to every hit instead of subtracting from it (a -200 armor mob takes 210 from a 10-damage Basic). The debuff is delivered by a normal contact hit, not by an area of effect.",
@@ -3435,14 +3567,14 @@
   "battery": {
    "ability": "lightning",
    "activation": "on_hit",
-   "summary": "Releases three lightning discharges at the nearest enemy whenever the flower takes body contact damage from a mob or flower.",
-   "notes": "When the flower makes body contact with a mob or another flower, Battery fires three lightning discharges at once at the closest enemy, each bouncing to a rarity-scaled number of extra entities like Lightning's chain. Only ram/body damage triggers it: projectile hits, petal hits, lightning, poison, Salt reflection, Blood Stinger self-damage, Uranium self-poison and Sponge-relayed damage do not, though damage that was diverted to Cotton or Sponge still counts if it started as body contact. Battery has no health or damage and phases through enemies.",
+   "summary": "Consumes one of three charges to discharge chain lightning whenever body damage finds an enemy in range.",
+   "notes": "Sewers-Battery slot field4 is 255/170/85 for three/two/one charges. Each successful body-hit discharge consumes one charge; the third starts the exported 2.5-second reload. With no initial target, no charge is spent. Initial selection measures flower-center to target-edge (600-unit fit); subsequent jumps choose nearest edge-to-edge distance (300-unit fit). Multiple Batteries resolve in loadout order, excluding enemies killed by earlier chains. Only mob/flower ram damage triggers it, including before Sponge/Cotton absorption. Projectiles, petals, lightning, poison, reflection and Sponge repayment do not. The English wiki prose saying three discharges at once is contradicted by the recording.",
    "evidence": [
     "reference/wiki/en/petals/Battery.md#Function"
    ],
    "unknowns": [
-    "The infobox lists no Stackability for Battery.",
-    "The wiki does not state the lightning chain radius or the delay between discharges."
+    "600 and 300 are recording-calibrated constants, not recovered original server source; measured bounds are documented in docs/recording/sewers-battery.md.",
+    "Sewers and Sewers-Battery survivors keep moving on the next server update; a fixed 0.4-second AI freeze is contradicted by the recordings. Any instantaneous change to a hidden movement input remains unresolved; see docs/recording/sewers-battery-motion.md."
    ]
   },
   "amulet": {
