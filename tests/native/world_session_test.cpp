@@ -2180,6 +2180,72 @@ void equipment_visibility(const std::filesystem::path& path) {
           "Reset must clear retained world talent bits for every viewer");
 }
 
+void peer_petal_visibility(const std::filesystem::path& path) {
+  florr::store::Guests guests(path);
+  w::WorldInstance world(core::WorldInstanceId(30), garden(), 53, content_catalog());
+  world.enqueue_fixture("empty");
+  world.step(0.05);
+  app::Sessions sessions(guests, &world);
+  Client owner(sessions), viewer(sessions);
+  owner.identify();
+  viewer.identify();
+  const auto enter = [&](Client& client) {
+    client.receipt(client.tick);
+    client.send(requests({{1, client_command::ready, {1}}}));
+    advance(world, client);
+  };
+  enter(owner);
+  enter(viewer);
+  owner.publish();
+  const auto viewer_handle = viewer.diagnostic().at("entityHandle").as_integer();
+  const auto owner_handle = owner.diagnostic().at("entityHandle").as_integer();
+  const auto petal_count = [](const Client& client, auto flower) {
+    return std::count_if(client.entities.begin(), client.entities.end(), [&](const auto& entry) {
+      return entry.second.petal && entry.second.petal_owner == flower;
+    });
+  };
+  const auto peer_count = [&](const Client& client, auto own_handle) {
+    return std::count_if(client.entities.begin(), client.entities.end(), [&](const auto& entry) {
+      return entry.second.petal && entry.second.petal_owner &&
+          entry.second.petal_owner != own_handle;
+    });
+  };
+  const auto check_hidden = [&](const Client& client, auto own_handle) {
+    require(peer_count(client, own_handle) == 0 && petal_count(client, own_handle) == 5,
+            "Hide Other Petals must remove only the other player's petals");
+    require(std::count_if(client.entities.begin(), client.entities.end(),
+                         [](const auto& e) { return e.second.player; }) == 2,
+            "Hiding petals must preserve both player flowers");
+  };
+  const auto toggle = [&](unsigned seq, bool enabled) {
+    const Bytes payload = wire::Writer{}.varuint(4).varuint(11 ^ tags::xor_mask)
+                              .varuint(1).u8(enabled ? 1 : 0).varuint(tags::end).bytes;
+    require(!viewer.send(requests({{seq, client_command::settings, payload}})).close,
+            "Native peer petal toggle request failed");
+    require(viewer.settings.options.at(11) == enabled &&
+                guests.settings(viewer.identity).options.at(11) == enabled,
+            "Petal visibility preference did not persist");
+    advance(world, viewer);
+  };
+  require(peer_count(viewer, viewer_handle) == 5, "Default must show the other player's petals");
+  for (unsigned seq = 2; seq < 8; seq += 2) {
+    toggle(seq, true);
+    check_hidden(viewer, viewer_handle);
+    owner.publish();
+    require(petal_count(owner, owner_handle) == 5 && peer_count(owner, owner_handle) == 5,
+            "One player's setting affected a different player's view or the world");
+    toggle(seq + 1, false);
+    require(peer_count(viewer, viewer_handle) == 5 && petal_count(viewer, viewer_handle) == 5,
+            "Turning Show back on must restore petal handles without rejoining");
+  }
+  toggle(8, true);
+  Client fresh(sessions);
+  fresh.identify(viewer.identity);
+  require(fresh.settings.options.at(11), "New document did not restore Hide Other Petals");
+  enter(fresh);
+  check_hidden(fresh, fresh.diagnostic().at("entityHandle").as_integer());
+}
+
 void mob_gallery_and_progression(const std::filesystem::path& path) {
   std::string identity;
   {
@@ -2306,6 +2372,7 @@ int main() {
     antennae_slow_consumer(temporary.path / "antennae-slow-consumer.sqlite");
     antennae_repeated_switches(temporary.path / "antennae-switches.sqlite");
     root_counter_projection(temporary.path / "root-counter.sqlite");
+    peer_petal_visibility(temporary.path / "peer-petal-visibility.sqlite");
     equipment_visibility(temporary.path / "equipment-visibility.sqlite");
     mob_gallery_and_progression(temporary.path / "gallery.sqlite");
     std::cout

@@ -44,14 +44,18 @@ try {
   await waitForLabel('Ready');
   await click(27, 27); // settings gear in the fixed 1280×900 desktop test viewport
   await waitForLabel('Language');
+  await waitForLabel('Hide other petals');
   const names = (await visible()).map(x => x.text);
-  for (const absent of ['Realm', 'Auto-join squads', 'Receive squad invites', 'Hide other petals', 'Equip drops'])
+  for (const absent of ['Realm', 'Auto-join squads', 'Receive squad invites', 'Equip drops'])
     assert.ok(!names.includes(absent), absent + ' must not be presented as a working option');
   const original = await flags();
   // Old control hit regions in this same viewport, captured on the unmodified build.
   // Hidden controls must not intercept input, switch realms, or send changed preferences.
-  await click(122, 216); await click(53, 258); await click(53, 296); await click(53, 333); await click(53, 371);
+  await click(122, 216); await click(53, 258); await click(53, 296); await click(53, 371);
   assert.deepEqual(await flags(), original);
+  const { y } = await waitForLabel('Hide other petals');
+  await click(53, y);
+  assert.equal((await flags()).hidePetals, 1 - original.hidePetals);
   await clickLabel('Graphics');
   for (const s of ['Quality','Show damage numbers','Screen shake','Live icons']) await waitForLabel(s);
   await clickLabel('Controls');
@@ -60,5 +64,5 @@ try {
   await clickLabel('Credits');
   await waitForLabel('Privacy Policy'); await waitForLabel('Terms of Service');
   assert.deepEqual(errors, []); assert.deepEqual(external, []);
-  console.log('Frozen settings: five unavailable rows and stale hit targets disabled; Language and other tabs preserved.');
+  console.log('Frozen settings: four unavailable rows and stale hit targets disabled; other tabs and adjacent toggle preserved.');
 } finally { await browser?.close(); await host?.close(); }

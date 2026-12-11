@@ -11,9 +11,11 @@
 | 键盘移动、移动指示、背包自动搜索、反转攻击/防御，以及移动设备专有的控制项 | 保留。按输入设备和当前模式显示/生效；桌面浏览器回归不替代真机触控验收。 |
 | 自动保存配装 | 保留。原生切换配装与服务端存档有专项回归（world-features-test）。 |
 | 自动装备掉落 | 关闭。两个原生客户端分别载入已开启和已关闭的持久偏好；有空槽时各拾取一次 Unusual Basic，均只进入背包，已装备槽没有改变。保留旧账号的设置值，不改动背包、手动装配和拾取行为。 |
-| 隐藏其他玩家花瓣 | 关闭。与另一位不在队伍的玩家同屏时，对方的三只 Rose 在设置开启/关闭时均可见。见[双人对照记录](protocol/evidence/peer-petal-visibility.json)。 |
+| 隐藏其他玩家花瓣 | 可用。开启后只从自己的画面隐藏其他玩家的花瓣（含按花瓣绘制的发射物），关闭立即恢复。保留自己的花瓣、双方角色、掉落、召唤物和独立战斗特效，不影响碰撞和伤害；设置随账号保存。 |
 | Credits 中的政策及条款 | 为原生链接，不是游戏设置。 |
 
 运行 `node tools/client/settings-availability-test.mjs`（需要 `WORLD_BROWSER` 指向支持该冻结 WASM 的 Chromium，可用 `WORLD_TEST_NATIVE_BINARY` 指定本地服务端）。回归在隔离的内存数据库和原生画布上确认不可见选项不再接受原触点的输入，并检查语言项和其他标签页。实际逻辑见 `tools/client/discovery.mjs`、`docs/protocol/chat.md`、`server/wire/player_settings.hpp`。
 
 空槽拾取对照：`node tools/client/equip-drops-settings-test.mjs`，仅使用本地开发服务端（可用 `WORLD_TEST_DEV_BINARY` 指定）。两次都核对冻结客户端的装备槽和真实拾取后的 SQLite 装备、库存记录；若后续支持此功能，应更新该测试并重新启用原生选项。
+
+双人显示回归：`node tools/client/peer-petal-visibility-test.mjs`（同样需要本地开发服务端）。开关采用原生设置字段 11：过去设置已保存但未参与画面同步；现在每个连接按接收方偏好过滤世界快照和增量，仍使用原花瓣渲染。原问题见[修复前双人对照记录](protocol/evidence/peer-petal-visibility.json)。

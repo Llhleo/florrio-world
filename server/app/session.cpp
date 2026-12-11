@@ -231,6 +231,8 @@ wire::PlayerSettings stored_settings(store::Guests& guests, LogicalSession& stat
   // Keep inbound delivery independent of what a remote sender claims.
   state.receive_nearby_chat = !saved.options.contains(14) || saved.options.at(14);
   state.receive_whispers = !saved.options.contains(15) || saved.options.at(15);
+  const auto visibility = saved.options.find(core::hide_other_petals_option);
+  state.hide_other_petals = visibility != saved.options.end() && visibility->second;
   wire::PlayerSettings result;
   result.auto_save = saved.auto_save;
   result.options = saved.options;
@@ -569,6 +571,22 @@ double world_interest_radius(const LogicalSession& state) {
   // authoritative scale for selection so Antennae never reveal an empty ring.
   return 4096 * (1 + state.world->player_stats(state.life).vision_delta);
 }
+bool hidden_peer_petal(const LogicalSession& state, const world::WorldEntityView& entity) {
+  using Kind = world::EntityKind;
+  // Only the recipient's projection changes. Keep native combat effects,
+  // summons, mobs, dropped loot and both players' equipment/status intact.
+  return state.hide_other_petals && entity.owner_life.valid() && entity.owner_life != state.life &&
+      (entity.kind == Kind::petal ||
+       (entity.kind == Kind::projectile && entity.petal != world::Petal::none &&
+        !entity.native_web && !entity.native_projectile_type));
+}
+auto projected_entities(const LogicalSession& state, core::Vec2 center) {
+  auto entities = state.world->entities_in_interest(center, world_interest_radius(state));
+  if (state.hide_other_petals) {
+    std::erase_if(entities, [&](const auto& entity) { return hidden_peer_petal(state, entity); });
+  }
+  return entities;
+}
 std::vector<Bytes> world_baseline_records(LogicalSession& state, bool include_region = false) {
   std::vector<Bytes> records;
   if (include_region) {
@@ -582,7 +600,7 @@ std::vector<Bytes> world_baseline_records(LogicalSession& state, bool include_re
   append_map_portals(state, records);
   const auto* player_body = player->body.valid() ? world->bodies().find(player->body) : nullptr;
   const auto center = player_body != nullptr ? player_body->position : world->spawn_point();
-  const auto entities = world->entities_in_interest(center, world_interest_radius(state));
+  const auto entities = projected_entities(state, center);
   // Allocate only entities actually selected for this view, before resolving
   // owner/source links. Reused lower slots can precede their spawning mob.
   for (const auto& entity : entities) (void)handle_for(state, entity.id);
@@ -611,7 +629,7 @@ std::vector<Bytes> world_delta_records(LogicalSession& state) {
       player != nullptr && player->body.valid() ? world->bodies().find(player->body) : nullptr;
   const auto player_position =
       player_body != nullptr ? player_body->position : world->spawn_point();
-  const auto entities = world->entities_in_interest(player_position, world_interest_radius(state));
+  const auto entities = projected_entities(state, player_position);
   // Allocate handles for the entire view before emitting references between
   // entities. The interest query supplies unique entities in identity order.
   struct Projection {
@@ -736,8 +754,11 @@ std::vector<Bytes> world_delta_records(LogicalSession& state) {
     if (visible == entities.end() || visible->id != it->first) {
       const auto cached = state.last_entities.find(it->first);
       auto retiring = state.retiring_entities.find(it->first);
-      if (retiring == state.retiring_entities.end() && cached != state.last_entities.end() &&
-          cached->second.kind != world::EntityKind::player && !world->view(it->first)) {
+      const bool hidden = cached != state.last_entities.end() &&
+          hidden_peer_petal(state, cached->second);
+      if (!hidden && retiring == state.retiring_entities.end() &&
+          cached != state.last_entities.end() && cached->second.kind != world::EntityKind::player &&
+          !world->view(it->first)) {
         core::EntityId pickup_target;
         std::optional<core::Vec2> pickup_position;
         auto pickup_count = cached->second.drop_count;
@@ -770,7 +791,7 @@ std::vector<Bytes> world_delta_records(LogicalSession& state) {
           records.push_back(wire::entity_render_flags_delta(it->second, 1));
         }
       }
-      if (retiring != state.retiring_entities.end() &&
+      if (!hidden && retiring != state.retiring_entities.end() &&
           world->elapsed() < retiring->second.expires) {
         if (retiring->second.pickup_target.valid()) {
           auto position = retiring->second.pickup_position;
@@ -862,6 +883,7 @@ void Sessions::bind_identity(LogicalSession& state, const std::string& identity)
   state.login_notice_pending = true;
   state.last_whisper_sender = 0;
   state.receive_whispers = state.receive_nearby_chat = true;
+  state.hide_other_petals = false;
   state.account = account_from_token(identity);
   load_equipment(guests_, state);
   const auto saved_world = guests_.world_progress(identity);

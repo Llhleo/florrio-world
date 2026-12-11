@@ -185,14 +185,13 @@ function limitGameSettings(body) {
   body = replaceInstruction(body, realm, join(get(7), [0x10], leb(985)));
   // Each checkbox's native clipped-row branch skips its painting AND hit testing.
   // Rows are AutoJoinSquads, ReceiveSquadInvites, HideOtherPetals, EquipDrops.
-  // Peer petal projection does not consume HideOtherPetals and the private pickup
-  // transaction grants inventory only, regardless of EquipDrops.
+  // The private pickup transaction grants inventory only, regardless of EquipDrops.
   const gate = join([0x02, 0x40], get(32), get(33), get(17), [0x92, 0x22, 34],
     get(24), get(20), get(20), get(24), [0x5e, 0x1b, 0x92, 0x5e, 0x0d, 0]);
   const offsets = [];
   for (let i = body.indexOf(gate); i >= 0; i = body.indexOf(gate, i + gate.length)) offsets.push(i);
   if (offsets.length !== 4) throw new Error('Unexpected native game settings rows: ' + offsets.length);
-  for (const i of offsets.reverse())
+  for (const i of [offsets[3], offsets[1], offsets[0]])
     body = join(body.subarray(0, i + 2), [0x0c, 0], body.subarray(i + 2));
   return body;
 }

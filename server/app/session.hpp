@@ -53,6 +53,7 @@ struct LogicalSession {
   // Reply only resolves an online public ID in the sender's current world.
   std::int64_t last_whisper_sender{};
   bool receive_whispers{true}, receive_nearby_chat{true};
+  bool hide_other_petals{};
   // The original client opens on a start page until it asks to play. This
   // session state is the server's authority over that transition; it is not
   // inferred from a view flag or written into browser memory.
