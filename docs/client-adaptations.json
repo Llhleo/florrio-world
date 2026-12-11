@@ -8,14 +8,23 @@
     "sha256": "06712fc2a2932173f2da075dd9d3e1a7a4c6ee3ced158b39973a08672d8886bf"
   },
   "derived": {
-    "bytes": 129069,
-    "sha256": "30eb57a21fc725fb45693e8b727e9c08266ff19ed47aad5987d8135b32f6a237"
+    "bytes": 129100,
+    "sha256": "74ff78ff1aba3cf29de4a2c16dc69cfca25e027b00fa25c42cc552805a024f09"
   },
   "wasm": {
     "changed": false,
     "sha256": "0eac9565f03db5cb53bd4efb5eeef9625d5ce96ea39e13d19e122f1ab4d31d10"
   },
   "changes": [
+    {
+      "id": "game-locale-on-join",
+      "before": "4558802:()=>R(navigator.language)",
+      "after": "4558802:()=>R(document.documentElement.lang||navigator.language)",
+      "purpose": "f1421 reports the active native UI locale (set by f1168) for private notices, not the OS language.",
+      "expectedMatches": 1,
+      "matches": 1,
+      "sourceUtf8Offset": 48799
+    },
     {
       "id": "http-discovery-url",
       "before": "var n=x(h),q=a+112,u=x(q);",

@@ -129,7 +129,7 @@ test('the original talent UI and buy gate share the server budget calculation', 
 
 test('only the frozen JS can produce an auditable network adaptation', () => {
   const { source, audit } = adaptClient();
-  assert.equal(audit.changes.length, 2);
+  assert.equal(audit.changes.length, 3);
   assert.match(source, /new URL\(a\)\)\.hostname!=\(new URL\(b.url\)\)\.hostname/);
   const original = readFileSync(new URL('../reference/2026-12-04/client.js', import.meta.url));
   original[0] ^= 1;

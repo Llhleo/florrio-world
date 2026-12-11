@@ -570,7 +570,7 @@ void login_presence(florr::app::Sessions& sessions, florr::store::Guests& guests
     Bytes plain(cipher.begin(), cipher.end());
     for (std::size_t i = 0; i < plain.size(); ++i) plain[i] ^= wire::reliable_payload_key[i & 255];
     wire::Reader body(plain);
-    const auto expected = "当前在线：" + std::to_string(count) + " 人｜你的 ID：#" +
+    const auto expected = "Online: " + std::to_string(count) + " | Your ID: #" +
                           std::to_string(guests.public_player_id(identity));
     require(body.varuint() != 0 && body.varuint() == server_command::notice &&
                 body.cstring(512) == expected, "Incorrect count or public ID in login summary");

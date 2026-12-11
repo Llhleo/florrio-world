@@ -1441,6 +1441,13 @@ Result Session::receive(std::span<const std::uint8_t> bytes) {
               economy_changed = true;
             }
           }
+          if (request.command == client_command::client_environment) {
+            wire::Reader env(request.payload);
+            (void)env.u8();
+            (void)env.cstring();  // User-agent and referrer are never retained.
+            (void)env.cstring();
+            state_->locale = game_locale(env.cstring());
+          }
           if (request.command == client_command::renderer_state) {
             ++state_->renderer_state_requests;
           }
@@ -2495,9 +2502,7 @@ Result Session::drain_chat() {
   std::vector<wire::ReliableCommand> commands;
   commands.reserve(state_->chat_inbox.size() + welcome);
   if (welcome) {
-    const auto id = state_->public_player_id;
-    const auto line = "当前在线：" + std::to_string(sessions_.online_players()) +
-                      " 人｜你的 ID：" + (id > 0 ? "#" + std::to_string(id) : "暂不可用");
+    const auto line = welcome_line(state_->locale, sessions_.online_players(), state_->public_player_id);
     commands.push_back({++state_->reliable_sequence, wire::notice_command(line)});
     state_->login_notice_pending = false;
   }

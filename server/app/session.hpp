@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/game_locale.hpp"
 #include "auth/passkey.hpp"
 #include "core/id.hpp"
 #include "sim/player_input.hpp"
@@ -58,6 +59,7 @@ struct LogicalSession {
   bool playing{}, spawn_pending{}, start_page_pending{}, start_page_map_pending{};
   // Once per entry/reconnect, not once per socket, transfer, or post-death Ready.
   bool login_notice_pending{true};
+  GameLocale locale{GameLocale::en};
   world::JoinSpawn next_spawn{world::JoinSpawn::regular};
   bool start_map_selected{};
   core::AccountId account;

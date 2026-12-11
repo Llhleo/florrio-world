@@ -343,7 +343,7 @@ const cases = {
         const o = await observedPage(browser, host.url);
         clients.push(o);
         await guest(o); await ready(o); await waitVisibleWorld(o.page);
-        const line = `当前在线：${i + 1} 人｜你的 ID：#${i + 1}`;
+        const line = `Online: ${i + 1} | Your ID: #${i + 1}`;
         await expect(o, line);
         for (const earlier of clients.slice(0, -1))
           assert.ok(!(await seen(earlier, line)), 'Login summary leaked to an existing guest');
@@ -417,7 +417,7 @@ const cases = {
       await waitFor(peer.page, () => window.__worldProbe.labels.some(text => text.includes(': hello')),
         'peer sees the message in the native chat feed');
       await observed.page.bringToFront();
-      await waitFor(observed.page, () => window.__worldProbe.labels.some(text => text.includes('当前在线：1 人｜你的 ID：#1')),
+      await waitFor(observed.page, () => window.__worldProbe.labels.some(text => text.includes('Online: 1 | Your ID: #1')),
         'native chat displays the public ID');
 
       // Chat used to stop the cumulative reliable ACK at chat command. Real

@@ -38,7 +38,7 @@
     if (route && !route.includes('/endpoint/latency/')) {
       attempts = pendingDiscovery === route ? attempts + 1 : 1;
       pendingDiscovery = route;
-      if (attempts >= 2) discoveryStatus('Local world connection unavailable. Retrying discovery…');
+      if (attempts >= 2) discoveryStatus(window.worldLocale?.text('retry') || 'Local world connection unavailable. Retrying discovery…');
     }
     observe({ kind: 'http', original: value, mapped: result });
     return result;

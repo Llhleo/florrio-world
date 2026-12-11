@@ -583,7 +583,7 @@ void ready_input_death_continue(w::WorldInstance& world, Client& client) {
   advance(world, client);
   require(client.session.in_game_publisher(), "Ready primary must count as a player");
   client.observe(client.session.drain_chat());
-  require(client.notices.size() == 1 && client.notices.front().starts_with("当前在线：1 人｜你的 ID：#"),
+  require(client.notices.size() == 1 && client.notices.front().starts_with("Online: 1 | Your ID: #"),
           "First login did not receive its private native presence line");
   client.notices.clear();
   const auto life = sole_player(world).life;
@@ -682,7 +682,7 @@ void scoped_guest_social(const std::filesystem::path& path) {
     router.step(0.05);
     client.publish();
     client.observe(client.session.drain_chat());
-    const auto line = "当前在线：" + std::to_string(++online) + " 人｜你的 ID：#" +
+    const auto line = "Online: " + std::to_string(++online) + " | Your ID: #" +
                       std::to_string(guests.public_player_id(token));
     require(client.notices == std::vector<std::string>{line}, "Map boundaries/mutes altered login count");
     client.notices.clear();

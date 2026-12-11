@@ -41,6 +41,7 @@ export async function startWorldHost({
   const manifest = await verifyReference();
   const resources = new Map(manifest.files.filter((f) => f.serveAt).map((f) => [f.serveAt, f]));
   resources.set('/', { path: 'web/index.html', contentType: 'text/html; charset=utf-8' });
+  resources.set('/game-locale.js', { path: 'web/game-locale.js', contentType: 'text/javascript; charset=utf-8' });
   resources.set('/local.js', {
     path: 'web/local.js',
     contentType: 'text/javascript; charset=utf-8',
