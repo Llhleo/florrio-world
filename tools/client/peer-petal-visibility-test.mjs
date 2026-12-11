@@ -55,8 +55,10 @@ async function assertScene(page, peerCount, ownType, peerType, ownCount, message
 function rosePixels(page) {
   return page.evaluate(() => {
     const canvas = document.querySelector('#canvas');
+    // Moving the mouse to the settings gear can move the viewer briefly.
+    // Sample the whole playfield, excluding the top HUD and bottom loadout/chat.
     const { data } = canvas.getContext('2d').getImageData(
-      Math.round(canvas.width / 2) - 200, Math.round(canvas.height / 2) - 140, 400, 280);
+      0, 140, canvas.width, canvas.height - 300);
     let total = 0;
     for (let i = 0; i < data.length; i += 4)
       if (data[i] === 255 && data[i + 1] === 148 && data[i + 2] === 201) ++total;
@@ -97,6 +99,8 @@ try {
       .get(viewerToken)?.enabled === Number(enabled), 'Native checkbox did not save preference');
     await click(page, 27, 27);
     await page.mouse.move(640, 450);
+    await until(page, async () => !(await readNativeUi(page, 250)).some(x =>
+      x.text === 'Hide other petals'), 'Native settings panel did not close');
   };
   await set(true);
   await assertViewer(0);
