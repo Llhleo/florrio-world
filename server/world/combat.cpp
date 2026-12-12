@@ -23,7 +23,10 @@ constexpr double aggro_memory_seconds = 6;
 constexpr double local_soil_speed_multiplier = 0.9;
 
 CombatTypes primary_combat_types(const EntityProfile* entity) {
-  if (!entity || entity->map_object != MapObjectKind::none) return {};
+  if (!entity) return {};
+  if (entity->map_object == MapObjectKind::target_dummy && entity->training_controls)
+    return entity->training_controls->combat_types();
+  if (entity->map_object != MapObjectKind::none) return {};
   if (entity->kind == EntityKind::mob) return catalog_combat_types(entity->mob, entity->rarity);
   if (entity->kind == EntityKind::petal)
     return catalog_combat_types(entity->petal, entity->rarity);
@@ -42,7 +45,8 @@ std::optional<AttackType> hit_attack_type(const DamageEvent& change,
       change.cause != "body-contact") return std::nullopt;
   if (change.kind == DamageKind::physical) {
     const auto attack = primary_combat_types(source).attack;
-    if (attack != AttackType::lightning) return attack;
+    if (attack != AttackType::lightning ||
+        (source && source->map_object == MapObjectKind::target_dummy)) return attack;
   }
   if (change.kind == DamageKind::lightning &&
       primary_combat_types(source).attack == AttackType::lightning) return AttackType::lightning;

@@ -198,20 +198,21 @@ class LocalProofSession {
       }
       // Inventory and tree edits can share the reliable stream with movement.
       // No lifecycle commands, gaps, partial replacements or partial purchases.
-      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment || r.talent;})) {
+      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment || r.talent || r.dummy;})) {
         if (batch.command_count!=batch.records.size()) return {};
         auto cursor=latest_accepted_;
         std::optional<std::uint8_t> source_slot;
         std::optional<core::TalentSet> edits;
         bool valid=true;
         for (const auto& item:batch.records) {
-          if (item.epoch!=1 || (!item.control && !item.equipment && !item.talent && item.kind!=Kind::renderer_report)) return {};
+          if (item.epoch!=1 || (!item.control && !item.equipment && !item.talent && !item.dummy && item.kind!=Kind::renderer_report)) return {};
           if (item.tick_or_sequence<=cursor) continue;
           if (item.tick_or_sequence-cursor!=1) return {};
           if (source_slot) {
             if (item.kind!=Kind::equip_request || item.equipment->slot!=*source_slot) return {};
             source_slot.reset();
           } else if (item.kind==Kind::replace_source) source_slot=item.equipment->slot;
+          if (item.dummy && cursor<ready_sequence_) return {};
           if (item.talent && valid) {
             if (!edits) edits=pending_talents_.value_or(garden_.profile_talents());
             valid=app::candidate::cf6185d2::edit_talent(
@@ -243,6 +244,12 @@ class LocalProofSession {
           // a replay must not equip the item after a future pickup.
           equip(*observation.equipment,source);
           source=nullptr;
+          ack=n;
+          continue;
+        }
+        if (observation.dummy) {
+          if (phase_==Phase::active && !death_published_ && n>ready_sequence_)
+            configure_dummy(*observation.dummy);
           ack=n;
           continue;
         }
@@ -545,6 +552,43 @@ class LocalProofSession {
   [[nodiscard]] std::optional<world::TransferPlayer> current_saved_actor() const {
     return save_ ? garden_.persistent_snapshot() : std::nullopt;
   }
+  core::EntityId nearest_dummy(const world::WorldEntityView& actor) const {
+    if (!actor.alive || garden_.world().map().map_id()!="jungle") return {};
+    core::EntityId id;
+    double nearest=201;
+    for (const auto& other:garden_.world().entities_in_interest(actor.position,650)) {
+      if (other.map_object!=world::MapObjectKind::target_dummy || !other.alive ||
+          !interest_.handle(other.id)) continue;
+      const auto edge=std::max(0.,(actor.position-other.position).length()-
+                                   actor.collision_radius-other.collision_radius);
+      if (edge<=200 && (edge<nearest || (edge==nearest && other.id<id))) {
+        nearest=edge;
+        id=other.id;
+      }
+    }
+    return id;
+  }
+
+  void configure_dummy(const CandidateDummyObservation& edit) {
+    const auto actor=garden_.player();
+    if (!actor) return;
+    auto* target=garden_.world().profile(nearest_dummy(*actor));
+    if (!target) return;
+    auto settings=target->training_controls.value_or(world::EntityProfile::TrainingDummyControls{});
+    if (edit.attack) settings.attack=*edit.attack;
+    if (edit.body) settings.body=*edit.body;
+    const auto tier=world::client_rarity(target->rarity);
+    if (edit.damage) {
+      settings.base_damage=*edit.damage;
+      target->damage=settings.base_damage*std::pow(3.,std::min(8u,tier));
+    }
+    if (edit.armor) {
+      settings.base_armor=*edit.armor;
+      target->armor=settings.base_armor*world::target_dummy_armor.at(tier);
+    }
+    target->training_controls=settings;
+  }
+
   Codec::Bytes project(const world::WorldEntityView& actor,bool spawn) {
     // Bound disk syncs to 4 Hz, plus the first Ready and a committed map
     // transition. The snapshot always reflects the server, never coordinates
@@ -599,7 +643,10 @@ class LocalProofSession {
     }
     interest_.append(out,current,actor,region,player);
     clock(out);
-    return codec_.encode_server(out.view(fixture_view,player,actor.position).packet());
+    const auto* dummy=current.profile(nearest_dummy(actor));
+    const auto settings=dummy ? std::optional(dummy->training_controls.value_or(
+                     world::EntityProfile::TrainingDummyControls{})) : std::nullopt;
+    return codec_.encode_server(out.view(fixture_view,player,actor.position,1,false,settings).packet());
   }
   enum class Phase{profile,empty,lobby,active,respawn_lobby,respawn_pending};
   candidate_test::GardenAuthority& garden_;

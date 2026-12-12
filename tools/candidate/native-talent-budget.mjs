@@ -73,6 +73,20 @@ export function adaptCandidateTalentBudget(wasm) {
           body=insertBefore(body,tagOne,readExtra,7);
           ++patches;
         }
+        if (fn===6121) {
+          // The stock [C] button normally requires a spare petal to craft.
+          // Enable it as well when the stock f992 distance check selects the
+          // Target Dummy controller. Other crafting checks and edits stay native.
+          const [groups,localsStart]=readVar(body,0);
+          let pc=localsStart;
+          for (let group=0;group<groups;++group) pc=readVar(body,pc)[1]+1;
+          const dummyButton=Buffer.concat([
+            bytes('41'),size(5720148),bytes('28 02 00 41'),size(4711320),
+            bytes('46 04 40 41 01 0f 0b'),
+          ]);
+          body=Buffer.concat([body.subarray(0,pc),dummyButton,body.subarray(pc)]);
+          ++patches;
+        }
         functions.push(size(body.length),body);
         bodyStart=next;
       }
@@ -83,6 +97,6 @@ export function adaptCandidateTalentBudget(wasm) {
     cursor=end;
   }
   const out=Buffer.concat(sections);
-  if (patches!==2 || !WebAssembly.validate(out)) throw Error('Invalid candidate WASM talent adaptation');
+  if (patches!==3 || !WebAssembly.validate(out)) throw Error('Invalid candidate WASM UI adaptation');
   return out;
 }

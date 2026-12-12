@@ -70,5 +70,33 @@ int main(int argc,char** argv) {
     projection.append(leave,garden.world(),actor);
     fail(!projection.handle(head),"removed chain retained stale handles");
   }
+  const auto dummy=garden.world().spawn_entity(world::EntityKind::mob,"Dummy",actor.position+core::Vec2{90,0},25,1e10);
+  garden.world().profile(dummy)->map_object=world::MapObjectKind::target_dummy;
+  cf::WorldProjection training(1,12,6);
+  projection.append(training,garden.world(),actor);
+  fail(projection.handle(dummy).has_value(),"training dummy is missing from the native scene");
+  // Captured from the native serializer. An absent bit shares its byte
+  // with subsequent absent flags, but each present value byte-aligns it.
+  const auto decode=[](cf::Codec::Bytes parameters) {
+    cf::Codec::Bytes payload{7,1};
+    payload.insert(payload.end(),parameters.begin(),parameters.end());
+    cf::transform_reliable_payload(payload);
+    return cf::decode_candidate_observations(
+        wire::Writer{}.u8(1).varuint(1).append(payload).bytes,true,true);
+  };
+  const auto all=decode({1,35,1,17,1,5,1,3});
+  fail(all.complete && all.records.size()==1 && all.records[0].dummy.has_value(),
+       "native dummy settings command was not handled");
+  const auto edit=*all.records[0].dummy;
+  fail(edit.damage==35 && edit.armor==17 && edit.attack==5 && edit.body==3,
+       "dummy controls lost field ordering");
+  for (const auto& bytes : {cf::Codec::Bytes{1,35,0}, cf::Codec::Bytes{2,17,0},
+                            cf::Codec::Bytes{4,5,0}, cf::Codec::Bytes{8,3},
+                            cf::Codec::Bytes{2,0,0}, cf::Codec::Bytes{8,0}})
+    fail(decode(bytes).complete,"valid partial dummy command was rejected");
+  for (const auto& bytes : {cf::Codec::Bytes{0}, cf::Codec::Bytes{1,0,0}, cf::Codec::Bytes{2,51,0},
+                            cf::Codec::Bytes{4,6,0}, cf::Codec::Bytes{8,4}, cf::Codec::Bytes{16},
+                            cf::Codec::Bytes{3,35,0}, cf::Codec::Bytes{1,35}})
+    fail(!decode(bytes).complete,"invalid dummy command was accepted");
   std::cout << "Garden live interest: entering/leaving mobs, stable handles and known detached projectiles\n";
 }

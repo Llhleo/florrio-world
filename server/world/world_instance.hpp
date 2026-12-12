@@ -139,6 +139,17 @@ struct EntityProfile {
   // Combat and status state shared by every body kind. Armor is catalogue
   // Armor for mobs, and equipped-petal armor for flowers. Evasion is 0..1.
   double armor{};
+  // Optional per-target training controls, used only by the CF native preview.
+  struct TrainingDummyControls {
+    std::uint8_t base_damage{10}, base_armor{1}, attack{}, body{};
+    [[nodiscard]] CombatTypes combat_types() const {
+      constexpr std::array attacks{AttackType::normal,AttackType::poison,AttackType::lightning,
+                                  AttackType::blunt,AttackType::pierce,AttackType::soft};
+      constexpr std::array bodies{BodyType::normal,BodyType::armored,BodyType::tough,BodyType::soft};
+      return {attacks.at(attack),bodies.at(body)};
+    }
+  };
+  std::optional<TrainingDummyControls> training_controls;
   double evasion{};
   bool invisible{};
   StatusEffects status;

@@ -36,7 +36,7 @@ w::WorldInstance world() {
       42, catalog());
 }
 
-std::array<double, 2> iris_against(w::Mob kind, w::BodyType body, bool rehearsal) {
+std::array<double, 2> iris_against(w::Mob kind, w::BodyType body, bool rehearsal, bool dummy = false) {
   auto instance = world();
   auto rules = instance.combat_rules();
   if (rehearsal) rules = candidate::local_mechanic_rules(rules);
@@ -55,6 +55,12 @@ std::array<double, 2> iris_against(w::Mob kind, w::BodyType body, bool rehearsal
   const auto beetle = instance.spawn_mob(kind, point, 30, 10000);
   instance.profile(beetle)->damage = 0;
   instance.profile(beetle)->armor = 0;
+  if (dummy) {
+    auto* target=instance.profile(beetle);
+    target->map_object=w::MapObjectKind::target_dummy;
+    target->training_controls=w::EntityProfile::TrainingDummyControls{10,0,0,
+        static_cast<std::uint8_t>(body==w::BodyType::armored ? 1 : 3)};
+  }
   instance.step(.05);
   instance.erase_entity(iris);
   for (unsigned tick = 0; tick < 60; ++tick) instance.step(.05);
@@ -68,7 +74,7 @@ std::array<double, 2> iris_against(w::Mob kind, w::BodyType body, bool rehearsal
     require(event.body_type == body, "actual body type was counted");
     amounts[poison] += event.hit_damage;
   }
-  require(std::abs(instance.profile(beetle)->health + amounts[0] + amounts[1] - 10000) < 1e-8,
+  require(dummy || std::abs(instance.profile(beetle)->health + amounts[0] + amounts[1] - 10000) < 1e-8,
           "checked damage reaches authoritative target health exactly once");
   return amounts;
 }
@@ -523,6 +529,11 @@ int main(int argc, char** argv) try {
             std::abs(soft_preview[i]-soft_neutral[i]*static_cast<double>(1.3F))<1e-8,
             "Iris against a Soft mob: one 1.3x in both damage channels");
   }
+  const auto dummy_armored=iris_against(w::Mob::beetle,w::BodyType::armored,true,true);
+  const auto dummy_soft=iris_against(w::Mob::beetle,w::BodyType::soft,true,true);
+  require(dummy_armored[0]>0 && dummy_soft[0]>0 &&
+          std::abs(dummy_soft[0]/dummy_armored[0]-2*static_cast<double>(1.3F))<1e-8,
+          "one petal hits the training dummy differently after its body type changes");
   require(hits_flank(candidate::LocalContactGeometry::legacy_circle,39),
           "verified tooltip mode alone keeps circular collision");
   require(!hits_flank(candidate::LocalContactGeometry::diagram_preview,39),

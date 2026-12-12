@@ -52,13 +52,20 @@ class WorldProjection {
   }
 
   WorldProjection& view(std::uint32_t handle, std::uint32_t followed, core::Vec2 center,
-                        float zoom = 1, bool lobby = false) {
+                        float zoom = 1, bool lobby = false,
+                        std::optional<world::EntityProfile::TrainingDummyControls> dummy = {}) {
     if ((lobby && followed) || followed == handle || !std::isfinite(zoom) || !(zoom > 0))
       throw std::invalid_argument("Invalid candidate view");
     if (followed) check_handle(followed);
     Sparse fields(handle);
     fields.tag(72).u8(lobby ? 4 : 0);
     fields.tag(73).f32(scalar(center.y));
+    if (dummy && !lobby) {
+      fields.tag(74).varuint(dummy->attack);
+      fields.tag(75).u8(dummy->base_damage);
+      fields.tag(77).varuint(dummy->body);
+      fields.tag(79).u8(dummy->base_armor);
+    }
     fields.tag(80).u32(followed);
     fields.tag(81).f32(scalar(center.x));
     fields.tag(82).f32(zoom);
@@ -81,6 +88,7 @@ class WorldProjection {
     if (!(radius > 0)) throw std::invalid_argument("Invalid candidate radius");
     const auto type = world::client_entity_type(actor.kind, actor.petal, actor.mob, actor.map_object);
     const auto rarity = static_cast<std::uint8_t>(world::client_rarity(actor.rarity));
+    const bool dummy = actor.map_object == world::MapObjectKind::target_dummy;
     const bool native = actor.native_web || actor.native_projectile_type;
     const bool is_petal = !native && (actor.kind == petal || actor.kind == projectile);
     if ((!native && actor.kind != player && !type) || (actor.kind == drop && !actor.drop_count))
@@ -95,7 +103,7 @@ class WorldProjection {
     }
     if (actor.kind == player) {
       face(fields, actor);
-    } else if (actor.kind == mob && (type == 63 || type == 66 || type == 70 || type == 83)) {
+    } else if (actor.kind == mob && (dummy || type == 63 || type == 66 || type == 70 || type == 83)) {
       // These NPCs need a flower pose, never a player name component.
       fields.tag(11).varuint(0);
     }
@@ -121,14 +129,14 @@ class WorldProjection {
       fields.tag(87).u8(0);
       fields.tag(88).varuint(actor.native_projectile_type);
     }
-    if (actor.kind == mob && actor.mob != world::Mob::leech_body)
+    if (actor.kind == mob && !dummy && actor.mob != world::Mob::leech_body)
       fields.tag(90).u8(actor.mob_state);
     if (actor.segmented) fields.tag(103).u32(leader_handle);
     if (actor.native_web)
       fields.tag(106).u8(actor.petal == world::Petal::electric_web ? 3 :
                          actor.owner_life.valid() ? 1 : 0);
     geometry(handle, parent, position(actor), angle(actor), radius,
-             actor.kind == drop || actor.native_web);
+             actor.kind == drop || actor.native_web,dummy);
     return append(fields);
   }
 
@@ -192,7 +200,8 @@ class WorldProjection {
     fields.tag(1).u8(layer(actor));
     vitality(fields, actor);
     fields.tag(51).u16(actor.effect_flags);
-    if (actor.kind == world::EntityKind::mob && actor.mob != world::Mob::leech_body)
+    if (actor.kind == world::EntityKind::mob && actor.map_object == world::MapObjectKind::none &&
+        actor.mob != world::Mob::leech_body)
       fields.tag(90).u8(actor.mob_state);
     // A cut promotes the next Centipede body. Explicitly clear its old link.
     if (actor.segmented) fields.tag(103).u32(leader_handle);
@@ -256,10 +265,11 @@ class WorldProjection {
   // Components 2 then 5 in f1991. f1460 reads angle, parent, Y, X before
   // radius and flags. Full radius initializes both interpolation endpoints.
   void geometry(std::uint32_t handle, std::uint32_t parent, core::Vec2 point,
-                std::uint16_t rotation, float radius, bool arriving) {
+                std::uint16_t rotation, float radius, bool arriving, bool dummy = false) {
     const float x = scalar(point.x), y = scalar(point.y);
-    records_.u32(handle).u8(arriving ? 159 : 158).varuint(3).varuint(2).varuint(1)
-        .u16(rotation).u32(parent).f32(y).f32(x).f32(radius).u8(0);
+    records_.u32(handle).u8(arriving ? 159 : 158).varuint(3).varuint(2);
+    if (dummy) records_.varuint(6); // f1973 native dummy marker (no full payload).
+    records_.varuint(1).u16(rotation).u32(parent).f32(y).f32(x).f32(radius).u8(0);
   }
 
   static core::Vec2 position(const world::WorldEntityView& actor) {
@@ -291,7 +301,8 @@ class WorldProjection {
     // Leech bodies still receive the head's shared HP; mask 2 draws a
     // separate health bar and label. Only the head should have those.
     const auto flags = actor.kind != world::EntityKind::mob ? 0 :
-                       actor.mob == world::Mob::leech_body ? 4 : 2;
+                       (actor.mob == world::Mob::leech_body ||
+                        actor.map_object == world::MapObjectKind::target_dummy) ? 4 : 2;
     fields.tag(26).u8(flags | (actor.invulnerable ? 1 : 0));
   }
   static std::uint8_t layer(const world::WorldEntityView& actor) {

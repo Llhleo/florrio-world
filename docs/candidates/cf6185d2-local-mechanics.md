@@ -114,3 +114,23 @@ To check the launcher and native consumer together with Node 22 or newer:
 WORLD_CANDIDATE_MECHANICS_BINARY=/path/to/build/world_cf6185d2_mechanics_test \
   node --test tests/candidate/runtime-catalog.test.mjs tests/candidate/catalog-balance.test.mjs
 ```
+
+### Jungle: configurable Target Dummy
+
+The official ecbdece7 public client still contains the native configuration
+panel, as does cf6185d2. The existing lower-left craft menu switches to dummy
+settings only when a living player comes close enough to a marked dummy.
+Local native-client decoding confirms the range check uses the edge-to-edge
+distance (200 world units). The four settings are base contact damage (1–50),
+base armor (0–50), attack classification (six types) and body classification
+(four types).
+
+The preview projects the authored Jungle targets rather than adding copies,
+uses the native full dummy marker and four view fields, and validates each
+edit and its proximity on the server. The chosen classifications go through
+the same combat matchup table as other types; base stat overrides scale
+with the existing private rarity model. Edits affect only the nearest
+projected training target, are held in memory, and never change the player
+save or the legacy gateway. An official gameplay session was not reachable:
+the official server's scaling formulas and who shares settings are not
+claimed to match.

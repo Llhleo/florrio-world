@@ -36,7 +36,8 @@ class GardenInterest {
     const auto publish=[&](const auto& self,const world::WorldEntityView& actor,std::size_t depth) -> void {
       if (now.size()>=limit || depth>=limit || (actor.segmented && now.contains(actor.id))) return;
       if (!actor.id.valid() || !actor.alive || actor.kind==world::EntityKind::player ||
-          actor.map_object!=world::MapObjectKind::none ||
+          (actor.map_object!=world::MapObjectKind::none &&
+           actor.map_object!=world::MapObjectKind::target_dummy) ||
           actor.projectile_attached || !actor.position.finite() || !(actor.radius>0)) return;
       if (actor.kind!=petal && actor.kind!=mob && actor.kind!=drop && actor.kind!=projectile) return;
       const auto native=actor.native_projectile_type;

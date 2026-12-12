@@ -3,6 +3,7 @@
 #include "cf6185d2_reliable.hpp"
 #include "wire/reader.hpp"
 
+#include <array>
 #include <cmath>
 #include <optional>
 
@@ -44,8 +45,12 @@ struct CandidateTalentObservation {
   std::uint32_t id;
 };
 
+struct CandidateDummyObservation {
+  std::optional<std::uint8_t> damage, armor, attack, body;
+};
+
 struct BootstrapObservation {
-  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel, talent_request };
+  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel, talent_request, dummy_request };
   Kind kind;
   std::uint32_t epoch;
   std::uint32_t tick_or_sequence;
@@ -54,6 +59,7 @@ struct BootstrapObservation {
   std::uint8_t status{};
   std::string name{};
   std::optional<CandidateTalentObservation> talent{};
+  std::optional<CandidateDummyObservation> dummy{};
 };
 
 struct CandidateObservations {
@@ -114,6 +120,27 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
       if (!sequence || sequence<=previous) return result;
       previous=sequence;
       switch (id) {
+        case 1: { // f4215: flags are packed until the next value, then byte-aligned.
+          if (!observe_equipment) return result;
+          std::array<std::optional<std::uint8_t>,4> values;
+          std::uint8_t flags=command.u8();
+          bool any=false;
+          for (std::size_t i=0;i<values.size();++i) {
+            if (!(flags&1u)) { flags>>=1; continue; }
+            if (flags!=1) return result;
+            const auto value=i<2 ? command.u8() : command.varuint();
+            constexpr std::array limits{50u,50u,5u,3u};
+            if (value>limits[i] || (!i && !value)) return result;
+            values[i]=static_cast<std::uint8_t>(value);
+            any=true;
+            flags=i+1<values.size() ? command.u8() : 0;
+          }
+          if (flags || !any) return result;
+          BootstrapObservation event{Kind::dummy_request,epoch,sequence};
+          event.dummy=CandidateDummyObservation{values[0],values[1],values[2],values[3]};
+          result.records.push_back(std::move(event));
+          break;
+        }
         case 30:
           if (sequence==1) result.records.push_back({Kind::initial_request,epoch,sequence});
           break;
