@@ -70,3 +70,39 @@ and a wrong well-formed random-token namespace with zero profile frames.
     export WORLD_BROWSER=/path/to/chromium
     export WORLD_CANDIDATE_GATEWAY_BINARY="$PWD/build/world/native/world_cf6185d2_local_gateway"
     node --test tests/candidate/local-gateway.test.mjs
+
+## Native talent tree (cf6185d2)
+
+Select talents from the in-game tree by **holding** a node. A short tap
+reveals its description. An equipment-only grant does not earn TP. The
+Lv1 actor has zero base TP; Lv200 has 399, not the 993 it would take to
+buy all 96 nodes. Normal progression is not replaced by a level grant.
+Only the authoritative actor level is used; an unnamed title's temporary
+display level does not count. Achievement TP is not enabled here.
+
+On this build, the native menu sends 71 + varuint ID (purchase; parents
+first), 8 + varuint ID (refund; descendants first), or 20 (reset, empty).
+These differ from the old server. Authenticated, active sessions apply only
+complete, contiguous batches at a world tick boundary. Unknown nodes, missing
+parents and over-budget selections cannot partially buy a chain. Refunding a
+slot also clears locked main/reserve equipment without changing inventory.
+
+The actor's existing v1 save stores the resulting set without a schema change.
+A changed live set forces a save before publication. Profile extension 1 is
+a 14-byte length-prefixed mask; flower field 17 carries the same 14 bytes
+without a length. Both use bit (id mod 8) of byte (id div 8), including an
+explicit all-zero mask on reset. Gallery and visited-map tags must still
+be deltas from the preceding extension.
+
+After setting the local environment variables above, run:
+
+    node --test tests/candidate/talents.browser.test.mjs
+
+This launches a disposable mobile Chromium context on loopback, enters as
+a new test owner, stops that process, applies the scoped level tool to **its
+temporary database only**, and uses native touch input to buy Rotation I and
+Health II. It verifies the HUD, the client account and flower masks, each
+talent price, and the changed maximum health in SQLite. A fresh server
+process on the same origin must show the saved choices before the test
+refunds Health I with its descendant and resets the rest. This test never
+edits the client heap and is not an iOS device test.
