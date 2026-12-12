@@ -22,7 +22,7 @@ test('mobile Garden chat sits on the rotated canvas, accepts text and keeps the 
     window.painted = new Set();
     const fill = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-      if (['Play as guest', 'Ready', 'Basic'].includes(text)) window.painted.add(text);
+      if (['Play as guest', 'Ready', 'Desert', 'Basic'].includes(text)) window.painted.add(text);
       return fill.call(this, text, ...args);
     };
   });
@@ -46,7 +46,9 @@ test('mobile Garden chat sits on the rotated canvas, accepts text and keeps the 
   assert.notEqual(await canvas.evaluate(el => getComputedStyle(el).transform), 'none', 'portrait requires the native rotation');
   await page.touchscreen.tap(260, 372);
   await waitPaint('Ready');
-  await page.touchscreen.tap(200, 436);
+  // The native map panel shifts Ready right in the portrait-rotated lobby.
+  const hasMapPicker = await page.evaluate(() => window.painted.has('Desert'));
+  await page.touchscreen.tap(hasMapPicker ? 230 : 200, 436);
   await waitPaint('Basic');
   const chat = page.locator('#textInputContainer input.textInput');
   await chat.waitFor({ state: 'visible', timeout: 4000 });
