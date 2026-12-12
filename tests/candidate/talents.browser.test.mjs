@@ -110,7 +110,7 @@ test('native talent actions and named-owner talents/Gallery apply, persist and r
     await painted('Basic');
   };
   const stop=async()=>{await page.goto('about:blank');await gateway.close();};
-  const resume=async()=>{
+  const resume=async(enter=true)=>{
     gateway=await startCandidateLocalGateway({...inputs,saveDirectory,port:Number(new URL(url).port)});
     await page.goto(url);
     const first=await until(()=>labels['Play as guest']?'Play as guest':
@@ -118,6 +118,9 @@ test('native talent actions and named-owner talents/Gallery apply, persist and r
     if (first==='Play as guest') await tap(first);
     const prompt=await until(()=>labels.Skip?'Skip':labels.Ready?'Ready':false,null,'Missing native title',25000);
     if (prompt==='Skip') await tap('Skip');
+    if (enter) await enterTalents();
+  };
+  const enterTalents=async()=>{
     await ready('Lvl 200');
     await wait(500);
     await page.touchscreen.tap(29,640);
@@ -191,6 +194,12 @@ print(json.dumps([struct.unpack_from('<d',actor,i+24)[0],list(actor[i+51:i+51+ac
   await verify(399,[]);
   await stop();
   assert.deepEqual(saved(),[11634,[]]);
+  const kills=JSON.parse(execFileSync('python3',['-c',`
+import json, sqlite3, struct, sys
+with sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True) as c:
+    row=c.execute('SELECT counts FROM cf_preview_progress WHERE slot=1').fetchone()
+    print(json.dumps(list(struct.unpack('<1880I',row[0])[1200:]) if row else [0]*680))
+`,db],{encoding:'utf8'}));
   // Apply the same atomic operation as production, but only to this
   // stopped, disposable single-owner save. No browser/protocol shortcut.
   const grant=JSON.parse(execFileSync('python3',[
@@ -200,8 +209,7 @@ print(json.dumps([struct.unpack_from('<d',actor,i+24)[0],list(actor[i+51:i+51+ac
   assert.equal(grant.talents,96);
   assert.equal(grant.budget,993);
   assert.deepEqual(saved(),[11634,all]); // actor mutator did not touch unrelated stats
-  await resume();
-  await verify(0,all);
+  await resume(false);
   const gallery=await page.evaluate(()=>{
     const h=window.Module.HEAPU8;
     const v=new DataView(h.buffer);
@@ -211,18 +219,29 @@ print(json.dumps([struct.unpack_from('<d',actor,i+24)[0],list(actor[i+51:i+51+ac
       return id && h[p+155] && !h[p+169] && lowest<8 ? (255<<lowest)&255 : 0;
     });
     return {actual,expected,claimedKills:Array.from({length:680},(_,i)=>
-      Number(v.getBigUint64(5138976+8*i,true))).reduce((sum,count)=>sum+count,0),
-      achievementProgress:Array.from(h.slice(5145840,5145982))};
+      Number(v.getBigUint64(5138976+8*i,true))),
+      achievementProgress:Array.from(h.slice(5145848,5145990))};
   });
   assert.deepEqual(gallery.actual,gallery.expected);
   assert.equal(gallery.actual.filter(Boolean).length,72);
   assert.equal(gallery.actual.reduce((n,mask)=>n+mask.toString(2).replace(/0/g,'').length,0),569);
-  assert.equal(gallery.claimedKills,0);
+  assert.deepEqual(gallery.claimedKills,kills);
   assert.ok(gallery.achievementProgress.every(n=>n===0));
+  await enterTalents();
+  await verify(0,all);
+  await page.touchscreen.tap(1252,25); // native talent dialog close
+  await wait(400);
+  await page.touchscreen.tap(137,23); // native Mob Gallery toolbar
+  await painted('Mob Gallery');
   await stop();
   assert.deepEqual(saved(),[123319,all]);
   await resume();
   await verify(0,all);
+  const remaining=all.filter(id=>id<52 || id>56);
+  await hold(640,540); // remove Rotation I and its four dependants
+  await verify(15,remaining);
+  await hold(640,540); // still over 399 spent: proves the server granted the budget too
+  await verify(14,[...remaining,52]);
   await tap('Reset');
   await verify(993,[]);
   await hold(640,540);

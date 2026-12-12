@@ -57,6 +57,7 @@ test('native authority consumes the 125 staged values and rejects missing or sta
   const actual = run();
   assert.equal(actual.status, 0, actual.stderr);
   assert.match(actual.stdout, /117 petal damage values, 8 Shovel reloads/);
+  assert.match(actual.stdout, /9 candidate-only Fossil tiers materialized/);
   writeFileSync(file, base);
   const stale = run();
   assert.equal(stale.status, 1);

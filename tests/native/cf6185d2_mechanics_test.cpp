@@ -453,6 +453,33 @@ void check_staged_catalog(const std::filesystem::path& stage) {
     }
   }
   require(damage == 117 && reloads == 8, "unexpected candidate balance coverage");
+  const auto fossil = candidate::preview_petal_from_client(119, 0).value();
+  require(!w::petal_from_client(119) && !w::petal_from_sid("fossil") &&
+          !original->find_petal(fossil) && original->petal_count() == 118 &&
+          map.catalog()->petal_count() == 119 && w::petal_sid(fossil) == "fossil" &&
+          w::client_petal(fossil) == 119 && !candidate::preview_petal_from_client(119, 9) &&
+          !candidate::preview_petal_from_client(120, 0) &&
+          !map.catalog()->petal(fossil).rarities[w::Rarity::unique],
+          "Fossil leaked to legacy content or accepted an unknown tier");
+  const auto starter = florr::app::candidate::PreviewProgress::initial(*map.catalog());
+  constexpr std::array health{102, 306, 918, 2754, 8262, 24786, 74358, 223074, 669222};
+  constexpr std::array damage_fossil{5, 15, 45, 135, 405, 1215, 3645, 10935, 32805};
+  constexpr std::array armor{3.2, 9.6, 28.8, 86.4, 259.2, 777.6, 2332.8, 6998.3999, 20995.2012};
+  for (unsigned i = 0; i < health.size(); ++i) {
+    const auto rank = w::rarity_from_client(i).value();
+    const auto& row = *map.catalog()->petal(fossil).rarities[rank];
+    const auto types = w::catalog_combat_types(fossil, rank);
+    const auto id = map.spawn_petal_from_catalog(player.life, fossil, rank, player.position, 65, 0);
+    const auto* entity = map.profile(id);
+    require(candidate::preview_petal_from_client(119, i) == fossil &&
+            !starter.inventory[1190+i] && !row.droppable && !row.shoppable &&
+            types.attack == w::AttackType::normal && types.body == w::BodyType::normal &&
+            entity && entity->petal == fossil && entity->rarity == rank && entity->orbit &&
+            entity->health == health[i] && entity->damage == damage_fossil[i] &&
+            std::abs(entity->armor - armor[i]) < 1e-6 && map.petal_states().back().reload_seconds == 10,
+            "Fossil must be a real armoured orbiting petal without automatic owner grants");
+  }
+  std::cout << "9 candidate-only Fossil tiers materialized with normal attack and body\n";
   std::cout << damage << " petal damage values, " << reloads << " Shovel reloads; old catalog intact\n";
 }
 }  // namespace

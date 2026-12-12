@@ -106,3 +106,39 @@ talent price, and the changed maximum health in SQLite. A fresh server
 process on the same origin must show the saved choices before the test
 refunds Health I with its descendant and resets the rest. This test never
 edits the client heap and is not an iOS device test.
+
+### Opt-in full unlock for the named Dev owner
+
+Ordinary guests and the old service are unchanged. With the **Dev** service
+stopped, make and verify a separate SQLite backup. Dry-run the exact candidate
+file and expected nickname first (inspection is read-only):
+
+    python3 tools/candidate/grant_owner_talents_gallery.py --nickname Dev /private/save/cf6185d2-preview.sqlite3
+    python3 tools/candidate/grant_owner_talents_gallery.py --nickname Dev --apply /private/save/cf6185d2-preview.sqlite3
+
+The grant requires the single named Lv200 profile. In one exclusive transaction
+it selects the 96 pinned nodes and stores an entitlement bound to the existing
+identity digest. It does not write inventory, real kill counters, checkpoints,
+position, level, HP, mana, or achievement progress. The resumed world applies
+normal talent stat changes and retains the existing health percentage when the
+new maximum increases. Refunding or resetting does not revoke the entitlement.
+Back up before applying; reverting to the pre-grant state requires the original
+save snapshot (simply booting an older binary is not a save rollback).
+
+The private runtime adds 594 preview TP to the existing 399, giving a budget
+of 993 and initially 0 unspent points. It sends the allowance after the 14-byte
+native profile talent mask, outside achievement data. The launcher derives a
+43-byte-larger WASM from the verified original only for persistent previews.
+The two added f2636/f921 hooks read the explicit allowance, reset it on profile
+change, and incorporate it in the existing canvas budget calculation. No HTTP
+or gameplay command can set this value.
+
+The native Gallery decoder/renderer has 85 mob indices and eight grade bits
+(Common through Super). The pinned descriptors yield 72 displayable species and
+569 cells; Pharaoh Beetle starts at Super. Hidden objects/segments, NPCs,
+removed IDs, and higher rarity grades are not native Gallery entries. Visibility
+bits show the entries while each real kill count is passed through unchanged,
+including zero. The native browser test verifies every mask against the current
+client descriptor flags, checks the unchanged counters and achievement bytes,
+then restarts and confirms the saved full tree. Reset restores 993 spendable TP
+and a new purchase consumes one point.

@@ -77,7 +77,7 @@ def upgraded(actor: bytes, ids: bytes) -> tuple[bytes, int]:
     end = at
     for _ in range(20):
         kind = varuint()
-        if kind and (kind > 119 or nbytes(1)[0] > 9):
+        if kind and (kind > 119 or nbytes(1)[0] > (8 if kind == 119 else 9)):
             raise ValueError("Unexpected preview actor gear")
     (has_checkpoint,) = nbytes(1)
     if has_checkpoint == 1:

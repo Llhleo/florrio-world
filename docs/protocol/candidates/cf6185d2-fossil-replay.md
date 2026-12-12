@@ -1,5 +1,9 @@
 # cf6185d2 Fossil: isolated obtain and equipment conformance
 
+**Scope.** This page describes the original synthetic pickup fixture, not the
+newer candidate gateway. For the actual owner grant, authoritative equip and
+restart checks, see [the staged gateway](cf6185d2-fossil-owner.md).
+
 **What this proves.** The exact pinned original client can consume item ID
 119 as a world collectible, accept the resulting authoritative inventory
 count, send the inventory-to-slot request from a real mouse drag, and read
