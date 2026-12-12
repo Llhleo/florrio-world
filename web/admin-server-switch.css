@@ -1,0 +1,24 @@
+#admin-instance-switch {
+  display:flex; flex-wrap:wrap; gap:8px; padding:6px; margin:0 0 14px;
+  border:1px solid var(--line); border-radius:12px; background:var(--well);
+}
+#admin-instance-switch button[aria-pressed=true] {
+  border-color:#91b383; background:#31472c; color:#d4f0ac;
+}
+html[data-admin-instance=preview] #admin-show-preview[aria-pressed=true] {
+  border-color:#96bfce; background:#27454c; color:#cdeef7;
+}
+html[data-admin-instance=preview] body > main { display:none !important; }
+#admin-preview-workspace { border-top:3px solid #96bfce; }
+#admin-preview-workspace .eyebrow { color:#bfe5ee; }
+#admin-preview-workspace .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.admin-preview-actions { margin-top:14px; }
+#admin-launch-preview {
+  display:inline-flex; align-items:center; min-height:44px; border-radius:7px;
+  padding:6px 12px; color:#142227; background:#bee6ee; text-decoration:none; font-weight:650;
+}
+#admin-preview-admission-state { margin:6px 0 10px; }
+.admin-preview-capabilities { color:var(--muted); font-size:.84rem; margin:13px 0 0; }
+@media(max-width:420px) {
+  #admin-preview-workspace .metrics { grid-template-columns:minmax(0,1fr); }
+}

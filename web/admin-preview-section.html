@@ -1,0 +1,28 @@
+<nav id="admin-instance-switch" aria-label="管理服务器版本" hidden>
+  <button id="admin-show-stable" type="button" aria-pressed="true">旧版服务器</button>
+  <button id="admin-show-preview" type="button" aria-pressed="false" aria-controls="admin-preview-workspace">新版服务器</button>
+</nav>
+<section class="card" id="admin-preview-workspace" aria-labelledby="admin-preview-title" hidden>
+  <div class="card-head">
+    <div><p class="eyebrow">PREVIEW / 独立实例</p><h2 id="admin-preview-title">新版服务器</h2>
+      <p>单人预览实例，账号、存档和设置不与旧版共用。</p></div>
+  </div>
+  <dl class="metrics" aria-label="新版状态">
+    <div><dt>服务状态</dt><dd id="admin-preview-health" role="status">尚未检查</dd><small>只验证新版服务回应，不代表能完成游戏登录。</small></div>
+    <div><dt>预计客户端构建</dt><dd id="admin-preview-build">cf6185d2</dd><small>最多同时接入 1 位授权玩家，不是在线人数。</small></div>
+  </dl>
+  <div class="actions admin-preview-actions">
+    <button id="admin-refresh-preview" type="button">刷新新版状态</button>
+    <a id="admin-launch-preview" target="_blank" rel="noopener noreferrer" hidden>打开新版游戏</a>
+  </div>
+  <div class="inset admin-preview-admission">
+    <h3>新版玩家接入</h3>
+    <p id="admin-preview-admission-state" role="status">尚未检查</p>
+    <div class="actions">
+      <button id="admin-preview-open" type="button" class="primary" disabled>允许新连接</button>
+      <button id="admin-preview-close" type="button" disabled>暂停新连接</button>
+    </div>
+    <small>只影响新版的后续连接，已连接玩家和旧版游戏不受影响。</small>
+  </div>
+  <p class="admin-preview-capabilities">新版暂无在线人数、Tick、账号/装备管理、怪物编辑、公告或部署接口。旧版仍可使用原来的管理功能。</p>
+</section>
