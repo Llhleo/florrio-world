@@ -431,28 +431,46 @@ void check_staged_catalog(const std::filesystem::path& stage) {
   require(original->petal(w::Petal::leaf).rarities[w::Rarity::common]->damage == 16 &&
           std::abs(map.profile(target)->health - 9980) < 1e-6,
           "the new Common Leaf base damage must reach actual HP");
+  map.erase_entity(leaf);
+  map.erase_entity(target);
+  const auto dust_at = state.player()->position + core::Vec2{65, 0};
+  const auto dust = map.spawn_petal_from_catalog(
+      player.life, w::Petal::dust, w::Rarity::common, dust_at, 65, 0);
+  const auto dust_target = map.spawn_mob(w::Mob::ladybug, dust_at + core::Vec2{20, 0}, 18, 10000);
+  require(dust.valid() && dust_target.valid(), "missing staged Dust contact");
+  map.profile(dust_target)->damage = 1000;
+  map.profile(dust_target)->armor = 0;
+  state.tick();
+  constexpr auto common_dust_per_particle = 5.416666507720947;
+  require(original->petal(w::Petal::dust).rarities[w::Rarity::common]->damage == 4.333333492279053 &&
+          std::abs(map.profile(dust_target)->health - (10000 - common_dust_per_particle)) < 1e-6,
+          "a single Common Dust particle must deal the new base damage to a Normal target");
   unsigned damage = 0, reloads = 0;
-  for (const auto& row : changes.at("deltas").items()) {
-    const auto kind = w::petal_from_client(row.at("id").as_integer()).value();
-    const auto rarity = w::rarity_from_client(row.at("rarity").as_integer()).value();
-    const auto before = row.at("private").at(0).as_number();
-    const auto after = row.at("official").at(0).as_number();
-    const auto& baseline = *original->petal(kind).rarities[rarity];
-    const auto id = map.spawn_petal_from_catalog(player.life, kind, rarity, player.position, 65, 0);
-    require(id.valid(), "petal materialization failed");
-    if (row.at("key").as_string() == "Damage") {
-      require(baseline.damage == before && map.profile(id)->damage == after,
-              "candidate petal did not receive its updated base damage");
-      ++damage;
-    } else {
-      const auto slot = map.petal_states().back();
-      require(kind == w::Petal::shovel && slot.entity == id &&
-              baseline.reload_seconds == before/1000 && slot.reload_seconds == after/1000,
-              "candidate Shovel did not receive its updated reload duration");
-      ++reloads;
+  const auto verify_deltas = [&](const auto& rows) {
+    for (const auto& row : rows.items()) {
+      const auto kind = w::petal_from_client(row.at("id").as_integer()).value();
+      const auto rarity = w::rarity_from_client(row.at("rarity").as_integer()).value();
+      const auto before = row.at("private").at(0).as_number();
+      const auto after = row.at("official").at(0).as_number();
+      const auto& baseline = *original->petal(kind).rarities[rarity];
+      const auto id = map.spawn_petal_from_catalog(player.life, kind, rarity, player.position, 65, 0);
+      require(id.valid(), "petal materialization failed");
+      if (row.at("key").as_string() == "Damage") {
+        require(baseline.damage == before && map.profile(id)->damage == after,
+                "candidate petal did not receive its updated base damage");
+        ++damage;
+      } else {
+        const auto slot = map.petal_states().back();
+        require(kind == w::Petal::shovel && slot.entity == id &&
+                baseline.reload_seconds == before/1000 && slot.reload_seconds == after/1000,
+                "candidate Shovel did not receive its updated reload duration");
+        ++reloads;
+      }
     }
-  }
-  require(damage == 117 && reloads == 8, "unexpected candidate balance coverage");
+  };
+  verify_deltas(changes.at("deltas"));
+  verify_deltas(changes.at("ecbdece7Dust").at("deltas"));
+  require(damage == 126 && reloads == 8, "unexpected candidate balance coverage");
   const auto fossil = candidate::preview_petal_from_client(119, 0).value();
   require(!w::petal_from_client(119) && !w::petal_from_sid("fossil") &&
           !original->find_petal(fossil) && original->petal_count() == 118 &&

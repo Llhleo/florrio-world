@@ -26,32 +26,50 @@ class GardenInterest {
       return da==db ? a.id<b.id : da<db;
     });
 
+    // entities_in_interest includes offscreen ancestors. Publish those in
+    // head-to-tail order even when a tail is closest to the player, without
+    // exceeding the frame budget or referring to a stale handle.
+    std::map<core::EntityId,const world::WorldEntityView*> segments;
+    for (const auto& actor:visible) if (actor.segmented) segments.emplace(actor.id,&actor);
     std::set<core::EntityId> now;
-    for (const auto& actor:visible) {
-      if (now.size()>=96) break;
+    constexpr std::size_t limit=96;
+    const auto publish=[&](const auto& self,const world::WorldEntityView& actor,std::size_t depth) -> void {
+      if (now.size()>=limit || depth>=limit || (actor.segmented && now.contains(actor.id))) return;
       if (!actor.id.valid() || !actor.alive || actor.kind==world::EntityKind::player ||
-          actor.map_object!=world::MapObjectKind::none || actor.segmented ||
-          actor.projectile_attached || !actor.position.finite() || !(actor.radius>0)) continue;
-      if (actor.kind!=petal && actor.kind!=mob && actor.kind!=drop && actor.kind!=projectile) continue;
+          actor.map_object!=world::MapObjectKind::none ||
+          actor.projectile_attached || !actor.position.finite() || !(actor.radius>0)) return;
+      if (actor.kind!=petal && actor.kind!=mob && actor.kind!=drop && actor.kind!=projectile) return;
       const auto native=actor.native_projectile_type;
       // Detached threats can use a native stinger/seed descriptor instead
       // of a petal ID. Unrecognized kinds still stay outside the snapshot.
       if (actor.kind==projectile && native && native!=1 && native!=2 && native!=3 &&
-          native!=5 && native!=6 && native!=7 && native!=8) continue;
+          native!=5 && native!=6 && native!=7 && native!=8) return;
       if (!(actor.kind==projectile && native) &&
-          !world::client_entity_type(actor.kind,actor.petal,actor.mob,actor.map_object)) continue;
+          !world::client_entity_type(actor.kind,actor.petal,actor.mob,actor.map_object)) return;
+      std::uint32_t leader=0;
+      if (actor.segmented && actor.segment_leader.valid()) {
+        const auto parent=segments.find(actor.segment_leader);
+        if (parent==segments.end()) return;
+        self(self,*parent->second,depth+1);
+        if (now.size()>=limit || !now.contains(actor.segment_leader)) return;
+        leader=handles_.at(actor.segment_leader);
+      }
       const auto previous=handles_.find(actor.id);
       if (previous!=handles_.end()) {
-        out.move(previous->second,actor).status(previous->second,actor);
+        out.move(previous->second,actor).status(previous->second,actor,leader);
       } else {
-        if (next_slot_>core::WireHandle::slot_mask) continue;
+        if (next_slot_>core::WireHandle::slot_mask) return;
         const auto slot=core::WireHandle::from_parts(next_slot_,1).value();
         const auto owner=actor.owner_life.valid() && actor.owner_life==viewer.life ? viewer_handle : 0;
-        out.entity(slot,region,actor,owner);
+        out.entity(slot,region,actor,owner,leader);
         ++next_slot_;
         handles_.emplace(actor.id,slot);
       }
       now.insert(actor.id);
+    };
+    for (const auto& actor:visible) {
+      if (now.size()>=limit) break;
+      publish(publish,actor,0);
     }
     for (auto it=handles_.cbegin();it!=handles_.cend();) {
       if (now.contains(it->first)) {++it; continue;}

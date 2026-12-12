@@ -1,7 +1,6 @@
 // Candidate-only adapter for the hash-pinned cf6185d2 binary. The original
-// file stays unchanged; all other WASM instructions and exports are retained.
-import { createHash } from 'node:crypto';
-import { candidateIdentity } from './native-preview.mjs';
+// file stays unchanged; all unrelated WASM instructions and exports are retained.
+import { adaptCandidateDustDamage } from './native-dust-damage.mjs';
 
 function readVar(bytes, offset) {
   let value=0;
@@ -29,8 +28,7 @@ function insertBefore(body,anchor,edit,offset=0) {
 const bytes=hex=>Buffer.from(hex.replace(/\s/g,''),'hex');
 
 export function adaptCandidateTalentBudget(wasm) {
-  if (createHash('sha256').update(wasm).digest('hex')!==candidateIdentity.wasm)
-    throw Error('Candidate WASM SHA-256 mismatch');
+  wasm=adaptCandidateDustDamage(wasm); // Verify the original before either change.
   const sections=[wasm.subarray(0,8)];
   let globalIndex=-1, patches=0;
   for (let cursor=8;cursor<wasm.length;) {

@@ -199,6 +199,35 @@ void status_and_loot() {
   end_block(in);
 }
 
+void leech_shared_health() {
+  world::WorldEntityView part;
+  part.mob = world::Mob::leech_body;
+  part.segmented = true;
+  part.health = 100;
+  part.max_health = 100;
+  WorldProjection frame(1, 7, 6);
+  frame.entity(32775, map, part, 0, 32774);
+  part.health = 50;
+  frame.status(32775, part, 32774);
+  const auto packet = frame.packet();
+  auto in = block(packet, 7, 6);
+  check(in.u32() == 0, "No deletes before Leech");
+  geometry(in, 32775, map, 0, 0, 0, 25);
+  sparse(in, 32775);
+  check(in.varuint() == 0 && in.u8() == 12 && in.varuint() == 0 && in.u8() == 0 &&
+        in.varuint() == 23 && in.u8() == 255 && in.varuint() == 0 && in.u8() == 0 &&
+        in.varuint() == 0 && in.u8() == 4, "Shared HP Leech body must not install a second health bar");
+  check(in.varuint() == 58 && in.u8() == 0 && in.varuint() == 0 && in.varuint() == 35 &&
+        in.u8() == 0 && in.varuint() == 16 && in.u32() == 32774 && in.varuint() == 1,
+        "Leech body keeps its descriptor and preceding segment");
+  sparse(in, 32775);
+  check(in.varuint() == 0 && in.u8() == 12 && in.varuint() == 22 && in.u8() == 128 &&
+        in.varuint() == 0 && in.u8() == 0 && in.varuint() == 0 && in.u8() == 4 &&
+        in.varuint() == 24 && in.u16() == 0 && in.varuint() == 53 && in.u32() == 32774 &&
+        in.varuint() == 1, "A half-health Leech body must not regain its health bar");
+  end_block(in);
+}
+
 void invalid() {
   rejects([]{ (void)WorldProjection(0, 1, 0); });
   rejects([]{ (void)WorldProjection(1, 0, 0); });
@@ -233,6 +262,7 @@ int main() {
   spawn_and_move();
   combat();
   status_and_loot();
+  leech_shared_health();
   invalid();
   std::cout << "Candidate projection: maps, actor, motion, combat and invalid input passed\n";
 }

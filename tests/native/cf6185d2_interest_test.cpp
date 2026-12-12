@@ -50,5 +50,25 @@ int main(int argc,char** argv) {
   cf::WorldProjection impact(1,9,6);
   projection.append(impact,garden.world(),actor);
   fail(!projection.handle(stinger),"removed projectile was retained");
+  for (const auto kind : {world::Mob::centipede, world::Mob::leech}) {
+    const auto head = garden.world().spawn_mob_from_catalog(kind, world::Rarity::common,
+                                                           actor.position + core::Vec2{250, 0});
+    fail(head.valid(),"could not seed segmented mob");
+    cf::WorldProjection appear(1,10,6);
+    projection.append(appear,garden.world(),actor);
+    fail(projection.handle(head).has_value(),"missing a segmented mob head in the live projection");
+    std::size_t links = 0;
+    for (const auto& segment : garden.world().entities_in_interest(actor.position,1200)) {
+      if (!segment.segmented || !segment.segment_leader.valid()) continue;
+      ++links;
+      fail(projection.handle(segment.id).has_value() && projection.handle(segment.segment_leader).has_value(),
+           "visible segment and preceding leader must both have a native handle");
+    }
+    fail(links > 0,"the fixture needs body segments");
+    fail(garden.world().admin_remove_mob(head),"could not remove a segmented mob");
+    cf::WorldProjection leave(1,11,6);
+    projection.append(leave,garden.world(),actor);
+    fail(!projection.handle(head),"removed chain retained stale handles");
+  }
   std::cout << "Garden live interest: entering/leaving mobs, stable handles and known detached projectiles\n";
 }

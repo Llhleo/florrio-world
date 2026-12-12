@@ -63,7 +63,8 @@ and Blueberries using the same base catalog with the option off and on.
 
 The local launcher builds an in-memory copy from two pinned inputs:
 [the original package](../../data/catalog/catalog.json) and the
-[125 explicit native catalog differences](../../data/candidates/cf6185d2-display-deltas.json).
+[explicit native catalog differences](../../data/candidates/cf6185d2-display-deltas.json)
+(125 from cf6185d2 plus nine Dust damage values from ecbdece7).
 It writes only to the gateway's private disposable staging folder. The
 gateway verifies the digest of the package it actually loaded and requires
 the behavior table before accepting any guests. Missing, old, or altered
@@ -71,7 +72,7 @@ staging input fails startup rather than silently changing the rules. The
 file is not available as an HTTP asset. A launcher and binary must be
 updated together. No private save is replaced.
 
-The 117 base Damage values on 13 petal types and 8 Shovel reload times
+The 126 base Damage values on 14 petal types and 8 Shovel reload times
 come from the observed client. For example Common Leaf is 16 → 20,
 Common Sawblade 40 → 38, and Eternal Shovel 2 → 3 seconds. The runtime
 test materializes each changed petal and checks damage on the entity or
@@ -80,6 +81,32 @@ Normal target actually moves HP from 10000 to 9980. The original
 118-entry catalog and all monster definitions are retained; this patch
 does not add an authoritative Fossil or infer the 29 ambiguous fields.
 The separate no-stage native fixtures retain the base package as a control.
+
+### December 12 Dust update
+
+The live [Florr homepage](https://florr.io/) loaded the published
+ecbdece7 client. Its isolated native catalog exports changed only Dust
+damage among 119 petal definitions, 73 mob definitions and 96 talents.
+The nine existing Dust tiers gain about 25% damage per particle; Super
+changes from 9,477 to 11,846.25. The three particles, Soft damage type,
+0.8-second reload and lack of a Unique tier remain unchanged. No change
+was observed in the byte hashes of its 29 maps or the 84 public mob
+collision diagrams. The live guest handshake did not complete in the
+cloud browser, so this is not verification of the official damage
+formula, gameplay, or current server behavior.
+
+The candidate keeps its cf6185d2 wire protocol. Its adapter verifies the
+complete stock WASM hash, matches the single instruction initializing
+Dust's pre-split damage, and changes 13 to 16.25 only in the served copy.
+The local native tooltip calculation and staged C++ contact values match
+without adding an overlay to the UI, changing other petals, or invalidating
+the existing durable-owner talent allocation. An updated stage and the
+matching native binary must be used together; the legacy catalog and
+both save schemas are untouched. The catalog regression reads the
+actual adapted module's 119 petal rows in isolated Chromium. With an
+ordinary loopback guest the native canvas also paints the rounded 11.8k
+Super damage, while the authority regression checks real Common Dust HP
+deduction against a Normal target.
 
 To check the launcher and native consumer together with Node 22 or newer:
 

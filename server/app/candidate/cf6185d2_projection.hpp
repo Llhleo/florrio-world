@@ -183,13 +183,19 @@ class WorldProjection {
     return append(fields);
   }
 
-  WorldProjection& status(std::uint32_t handle, const world::WorldEntityView& actor) {
+  WorldProjection& status(std::uint32_t handle, const world::WorldEntityView& actor,
+                          std::uint32_t leader_handle = 0) {
+    if (leader_handle) check_handle(leader_handle);
+    if (leader_handle == handle || (leader_handle && !actor.segmented))
+      throw std::invalid_argument("Invalid candidate segment link");
     Sparse fields(handle);
     fields.tag(1).u8(layer(actor));
     vitality(fields, actor);
     fields.tag(51).u16(actor.effect_flags);
     if (actor.kind == world::EntityKind::mob && actor.mob != world::Mob::leech_body)
       fields.tag(90).u8(actor.mob_state);
+    // A cut promotes the next Centipede body. Explicitly clear its old link.
+    if (actor.segmented) fields.tag(103).u32(leader_handle);
     return append(fields);
   }
 
@@ -282,7 +288,11 @@ class WorldProjection {
     const auto shield = std::round(std::min(1., actor.shield / actor.max_health) * 255);
     fields.tag(24).u8(static_cast<std::uint8_t>(actor.health > 0 ? std::max(1., hp) : 0));
     fields.tag(25).u8(static_cast<std::uint8_t>(shield));
-    fields.tag(26).u8((actor.kind == world::EntityKind::mob ? 2 : 0) | (actor.invulnerable ? 1 : 0));
+    // Leech bodies still receive the head's shared HP; mask 2 draws a
+    // separate health bar and label. Only the head should have those.
+    const auto flags = actor.kind != world::EntityKind::mob ? 0 :
+                       actor.mob == world::Mob::leech_body ? 4 : 2;
+    fields.tag(26).u8(flags | (actor.invulnerable ? 1 : 0));
   }
   static std::uint8_t layer(const world::WorldEntityView& actor) {
     using enum world::EntityKind;

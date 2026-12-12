@@ -112,6 +112,13 @@ test('preview owner can search for Fossil, replace a worn Basic and restart wear
   await wait(650);
   const search=page.locator('input.textInput[maxlength="20"]:visible');
   await search.click();
+  await search.fill('Dust');
+  await painted('Dust');
+  await wait(800);
+  const superHeading = await painted('Super');
+  await page.mouse.move(superHeading.x,superHeading.y+40);
+  await until(async () => (await readNativeUi(page)).find(row => row.text.trim()==='11.8k'),
+    'Native Super Dust damage tooltip did not show 11.8k');
   await search.fill('Fossil');
   await painted('Fossil');
   await wait(800);

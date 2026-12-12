@@ -1632,5 +1632,128 @@
         131220
       ]
     }
-  ]
+  ],
+  "ecbdece7Dust": {
+    "officialBuild": "ecbdece7e3bb3115707365a1ca941ac2111d620c",
+    "officialWasmSha256": "2cc055c4c3ce885a810af595129909a4ad9bd1194ceef73f829b3ae53d79fb3e",
+    "deltas": [
+      {
+        "category": "petals",
+        "id": 111,
+        "sid": "dust",
+        "rarity": 0,
+        "key": "Damage",
+        "private": [
+          4.333333492279053
+        ],
+        "official": [
+          5.416666507720947
+        ]
+      },
+      {
+        "category": "petals",
+        "id": 111,
+        "sid": "dust",
+        "rarity": 1,
+        "key": "Damage",
+        "private": [
+          13
+        ],
+        "official": [
+          16.25
+        ]
+      },
+      {
+        "category": "petals",
+        "id": 111,
+        "sid": "dust",
+        "rarity": 2,
+        "key": "Damage",
+        "private": [
+          39
+        ],
+        "official": [
+          48.75
+        ]
+      },
+      {
+        "category": "petals",
+        "id": 111,
+        "sid": "dust",
+        "rarity": 3,
+        "key": "Damage",
+        "private": [
+          117
+        ],
+        "official": [
+          146.25
+        ]
+      },
+      {
+        "category": "petals",
+        "id": 111,
+        "sid": "dust",
+        "rarity": 4,
+        "key": "Damage",
+        "private": [
+          351
+        ],
+        "official": [
+          438.75
+        ]
+      },
+      {
+        "category": "petals",
+        "id": 111,
+        "sid": "dust",
+        "rarity": 5,
+        "key": "Damage",
+        "private": [
+          1053
+        ],
+        "official": [
+          1316.25
+        ]
+      },
+      {
+        "category": "petals",
+        "id": 111,
+        "sid": "dust",
+        "rarity": 6,
+        "key": "Damage",
+        "private": [
+          3159
+        ],
+        "official": [
+          3948.75
+        ]
+      },
+      {
+        "category": "petals",
+        "id": 111,
+        "sid": "dust",
+        "rarity": 7,
+        "key": "Damage",
+        "private": [
+          9477
+        ],
+        "official": [
+          11846.25
+        ]
+      },
+      {
+        "category": "petals",
+        "id": 111,
+        "sid": "dust",
+        "rarity": 8,
+        "key": "Damage",
+        "private": [
+          28431
+        ],
+        "official": [
+          35538.75
+        ]
+      }
+    ]
+  }
 }

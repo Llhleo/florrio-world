@@ -74,10 +74,10 @@ test('guest preview rejects a mixed reply batch rather than send a valid prefix'
   assert.equal(generated, true);
 });
 
-test('native catalog callback supplies actual petal and mob rows without joining', browserTest, async () => {
+test('native catalog callback confirms preview Dust alongside petal and mob rows without joining', browserTest, async () => {
   let callbackCount = 0;
   const report = await runNativeBrowserFixture({
-    directory, executablePath,
+    directory, executablePath, candidateDustBalance: true,
     async onNativeCatalog({ petals, mobs }) {
       callbackCount++;
       assert.equal(petals.length, 119);
@@ -85,6 +85,12 @@ test('native catalog callback supplies actual petal and mob rows without joining
       const fossil = petals.find(row => row.sid === 'fossil');
       assert.equal(fossil?.id, 119);
       assert.equal(fossil.rarities[0].tooltip.find(([key]) => key === 'Petal/Attribute/Health')?.[1], 102);
+      const dust = petals.find(row => row.sid === 'dust');
+      const perParticle = dust.rarities.map(row => row.tooltip?.find(([key]) => key === 'Petal/Attribute/Damage')?.[1]);
+      assert.deepEqual(perParticle,
+        [5.416666507720947,16.25,48.75,146.25,438.75,1316.25,3948.75,11846.25,35538.75,undefined]);
+      assert.equal(dust.rarities[0].numCopies, 3);
+      assert.equal(dust.rarities[0].reloadTime, 800);
       const tomb = mobs.find(row => row.sid === 'tomb');
       assert.equal(tomb?.id, 79);
       assert.ok(tomb.drops.some(drop => drop.type === 119));

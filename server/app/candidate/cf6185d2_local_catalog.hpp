@@ -13,7 +13,7 @@ namespace florr::world {
 // crafting recipe, starter gear or player entitlement is inferred.
 struct Cf6185d2CatalogOverlay {
   static void add_fossil(WorldCatalog& catalog) {
-    if (catalog.sha256() != "0dd5faa96fc49cf055947fa582e944b260753aa96b55dfdf567f0f23f7475f84" ||
+    if (catalog.sha256() != "c36f5dcd57bbdb160355b30458b0d8abe15fa88b5898741fa8f53788d8506f76" ||
         !catalog.has_behaviors() || catalog.petal_count() != 118)
       throw std::runtime_error("Unexpected candidate catalog identity or missing behavior package");
 

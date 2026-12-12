@@ -9,6 +9,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { discoveryResponse } from '../client/discovery.mjs';
 import { adaptNativePreview, candidateIdentity, mapCandidateGuestUrl, verifyCandidateAssets } from './native-preview.mjs';
+import { adaptCandidateDustDamage } from './native-dust-damage.mjs';
 
 const ORIGIN = 'http://localhost:17897';
 const mapLabels = Object.freeze({0:'Training Grounds',1:'Garden',2:'Desert',3:'Ocean',4:'Jungle',7:'Ant Hell',17:'Sewers',19:'Factory'});
@@ -333,7 +334,7 @@ async function awaitLocalTransport(executable, frames, required, failures, settl
   throw new Error(`Native candidate transport progression incomplete (${frames.length} frames): ${JSON.stringify(observed)}`);
 }
 
-export async function runNativeBrowserFixture({ directory, executablePath, guest = false, onAnonymousGreeting, guestBootstrap, onNativeCatalog }) {
+export async function runNativeBrowserFixture({ directory, executablePath, guest = false, onAnonymousGreeting, guestBootstrap, onNativeCatalog, candidateDustBalance = false }) {
   const observerExecutable = guestBootstrap?.observeWithExecutable;
   const mapKind = guestBootstrap?.mapKind ?? 1;
   const switchMapKind = guestBootstrap?.switchMapKind;
@@ -393,7 +394,8 @@ export async function runNativeBrowserFixture({ directory, executablePath, guest
         localStorage.setItem('florrio_tutorial', 'complete');
       });
     }
-    await installFixtureHttp(context, {source, wasm, requestEvents, intercepted, rejectedExternal, paths});
+    const servedWasm = candidateDustBalance ? adaptCandidateDustDamage(wasm) : wasm;
+    await installFixtureHttp(context, {source, wasm:servedWasm, requestEvents, intercepted, rejectedExternal, paths});
     await context.routeWebSocket('**/*', route => {
       const url = new URL(route.url());
       if (url.host !== new URL(ORIGIN).host || url.protocol !== 'ws:' || url.username || url.password || url.search || url.hash ||

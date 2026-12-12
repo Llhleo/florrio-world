@@ -11,6 +11,7 @@ import { discoveryResponse } from '../client/discovery.mjs';
 import { adaptNativePreview, candidateIdentity, mapCandidateGuestUrl, verifyCandidateAssets } from './native-preview.mjs';
 import { buildCandidateCatalog } from './runtime-catalog.mjs';
 import { adaptCandidateTalentBudget } from './native-talent-budget.mjs';
+import { adaptCandidateDustDamage } from './native-dust-damage.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const shell = `<!doctype html><html lang="en"><meta charset="utf-8">
@@ -83,7 +84,9 @@ async function stageAssets(source, directory, betaOrigin, privateHttpsStartup, d
     ['candidate-catalog.json', buildCandidateCatalog(catalog, deltas)],
     ['preview.html', betaOrigin ? shell.replace('• localhost','• private beta')
       .replace('Loading localhost preview…','Loading private beta…') : shell],
-    ['bootstrap.js', bootstrap(betaOrigin)], ['client.js', adaptNativePreview(js, { privateHttpsStartup }).source], ['client.wasm', durableOwner ? adaptCandidateTalentBudget(wasm) : wasm],
+    ['bootstrap.js', bootstrap(betaOrigin)],
+    ['client.js', adaptNativePreview(js, { privateHttpsStartup }).source],
+    ['client.wasm', durableOwner ? adaptCandidateTalentBudget(wasm) : adaptCandidateDustDamage(wasm)],
     ...routes.map(([name, url]) => [name, JSON.stringify(discoveryResponse(url).body)]),
   ].map(([name, bytes]) => writeFile(path.join(directory, name), bytes, { mode: 0o600, flag: 'wx' })));
 }
