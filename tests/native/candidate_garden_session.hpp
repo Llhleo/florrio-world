@@ -148,7 +148,8 @@ class LocalProofSession {
         for (const auto& observation:batch.records) {
           if (observation.epoch!=1) return {};
           const auto n=observation.tick_or_sequence;
-          if (n<=cursor && observation.control) continue;
+          const bool passive=observation.control || observation.kind==Kind::renderer_report;
+          if (n<=cursor && passive) continue;
           if (n<=cursor || n-cursor!=1) return {};
           if (step==Step::status) {
             if (observation.kind!=Kind::exit_status || observation.status!=2) return {};
@@ -158,7 +159,7 @@ class LocalProofSession {
             step=Step::done;
           } else if (step==Step::before && observation.kind==Kind::death_continue) {
             step=Step::status;
-          } else if (!observation.control) return {};
+          } else if (!passive) return {};
           cursor=n;
         }
         if (cursor==latest_accepted_ || step==Step::status || step==Step::leave) return {};
@@ -182,7 +183,8 @@ class LocalProofSession {
         if (!camera_window || batch.command_count!=batch.records.size()) return {};
         auto cursor=latest_accepted_;
         for (const auto& item:batch.records) {
-          if (item.epoch!=1 || (!item.control && item.kind!=Kind::stale_camera)) return {};
+          if (item.epoch!=1 || (!item.control && item.kind!=Kind::stale_camera &&
+              item.kind!=Kind::renderer_report)) return {};
           if (item.tick_or_sequence<=cursor) continue;
           if (item.tick_or_sequence-cursor!=1) return {};
           cursor=item.tick_or_sequence;
@@ -195,7 +197,7 @@ class LocalProofSession {
         auto cursor=latest_accepted_;
         std::optional<std::uint8_t> source_slot;
         for (const auto& item:batch.records) {
-          if (item.epoch!=1 || (!item.control && !item.equipment)) return {};
+          if (item.epoch!=1 || (!item.control && !item.equipment && item.kind!=Kind::renderer_report)) return {};
           if (item.tick_or_sequence<=cursor) continue;
           if (item.tick_or_sequence-cursor!=1) return {};
           if (source_slot) {
@@ -228,9 +230,9 @@ class LocalProofSession {
           ack=n;
           continue;
         }
-        if (observation.kind==Kind::stale_camera) {
-          ack=n;
-          continue; // discard the pointer; no call into the simulation
+        if (observation.kind==Kind::stale_camera || observation.kind==Kind::renderer_report) {
+          if (observation.epoch==1) ack=n;
+          continue; // discard telemetry or stale pointers without calling the simulation
         }
         if (observation.epoch!=1 || death_published_ || n<=ready_sequence_ || !observation.control ||
             observation.control->buttons>255) continue;
@@ -359,10 +361,15 @@ class LocalProofSession {
         if (ready || needs_nickname_) return {};
         if (!garden_.home_map(item.status)) return {};
         next=item.status;
+      } else if (item.kind==Kind::ready_cancel) {
+        // The native title may send 104/0 just after a nickname or return
+        // to lobby. ACK the cancellation; never treat it as permission to
+        // enter, and never let it block a later deliberate 104/1.
+        ready=false;
       } else if (item.kind==Kind::ready_request) {
         if (ready || n<5) return {};
         ready=true;
-      } else if (!item.control && item.kind!=Kind::home_metadata) return {};
+      } else if (!item.control && item.kind!=Kind::home_metadata && item.kind!=Kind::renderer_report) return {};
       cursor=n;
     }
     if (cursor==latest_accepted_) return {};

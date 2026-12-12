@@ -288,6 +288,10 @@ class Peer : public std::enable_shared_from_this<Peer> {
         frames = {{0}};
       } else if (!exchanged_hello_) {
         frames = gateway_.session().open(connection_, frame);
+        // The native title can remain silent while the owner types. Only
+        // after authentication let Beast ping at half the idle timeout;
+        // unopened sessions and unresponsive peers still expire as before.
+        socket_.set_option(ws::stream_base::timeout{5s, 25s, true});
         exchanged_hello_ = true;
       } else {
         frames = gateway_.session().receive(connection_, frame);
@@ -332,7 +336,8 @@ class Peer : public std::enable_shared_from_this<Peer> {
     tick_.async_wait([self=shared_from_this()](beast::error_code ec){
       if (ec || self->closed_) return;
       try {
-        if (self->gateway_.game!=self->connection_ || self->output_.size()>=outgoing_limit)
+        if (self->gateway_.game!=self->connection_ || self->output_.size()>=outgoing_limit ||
+            std::chrono::steady_clock::now()-self->created_>=std::chrono::minutes(30))
           return self->stop();
         if (self->exchanged_hello_ && !self->send_frames(self->gateway_.session().advance())) return;
         self->arm_tick();

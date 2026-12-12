@@ -39,7 +39,7 @@ struct CandidateEquipObservation {
 };
 
 struct BootstrapObservation {
-  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname };
+  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel };
   Kind kind;
   std::uint32_t epoch;
   std::uint32_t tick_or_sequence;
@@ -124,11 +124,19 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           if (observe_home) result.records.push_back({Kind::home_metadata,epoch,sequence});
           break;
         }
-        case 97: { // The initial native viewport setting can precede a map click.
-          if (!observe_home) return result;
+        // f2013 periodically queues these in the same reliable stream as
+        // names, Ready, movement and equipment. Neither controls the world.
+        case 15: { // Every 3282 frames: two packed bits and a u32 region handle.
+          if ((!observe_home && !observe_lifecycle) || command.u8()>3) return result;
+          (void)command.u32();
+          result.records.push_back({Kind::renderer_report,epoch,sequence});
+          break;
+        }
+        case 97: { // Every 1231 frames: the current viewport scale.
+          if (!observe_home && !observe_lifecycle) return result;
           const auto zoom=command.f32();
           if (!std::isfinite(zoom) || zoom<=0 || zoom>16) return result;
-          result.records.push_back({Kind::home_metadata,epoch,sequence});
+          result.records.push_back({Kind::renderer_report,epoch,sequence});
           break;
         }
         case 91: { // Native permanent nickname: a single NUL-terminated string.
@@ -186,6 +194,7 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           const auto ready=command.u8();
           if (ready>1) return result;
           if (ready==1) result.records.push_back({Kind::ready_request,epoch,sequence});
+          else if (observe_home) result.records.push_back({Kind::ready_cancel,epoch,sequence});
           break;
         }
         default: return result;
