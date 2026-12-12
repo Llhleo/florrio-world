@@ -42,6 +42,10 @@ CombatTypes lookup(Kind kind, Rarity rarity, const std::array<LabelsByRarity, Si
 }  // namespace
 
 CombatTypes catalog_combat_types(Petal kind, Rarity rarity) {
+  // The legacy generated table intentionally excludes the candidate item.
+  // The same pinned CSV labels its nine observed tiers normal / normal.
+  if (kind == preview_fossil.kind && client_rarity(rarity) <= client_rarity(Rarity::eternal))
+    return {AttackType::normal, BodyType::normal};
   return lookup(kind, rarity, petal_labels);
 }
 CombatTypes catalog_combat_types(Mob kind, Rarity rarity) {

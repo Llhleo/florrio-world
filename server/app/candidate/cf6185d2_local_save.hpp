@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/candidate/cf6185d2_local_catalog.hpp"
 #include "app/candidate/cf6185d2_progress.hpp"
 #include "core/bytes.hpp"
 #include "core/hash.hpp"
@@ -371,8 +372,9 @@ class LocalPreviewSave {
     for (auto& item:p.loadout) {
       const auto type=in.varuint();
       if (!type) continue;
-      const auto kind=world::petal_from_client(type);
-      const auto rarity=world::rarity_from_client(in.u8());
+      const auto rank=in.u8();
+      const auto kind=cf6185d2::preview_petal_from_client(type,rank);
+      const auto rarity=world::rarity_from_client(rank);
       if (!kind || !rarity) throw std::runtime_error("Unsupported candidate saved item");
       item={*kind,*rarity};
     }

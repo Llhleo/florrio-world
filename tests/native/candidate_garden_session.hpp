@@ -500,7 +500,7 @@ class LocalProofSession {
     const auto slots=pending_talents_ ? core::talent_effects(*pending_talents_).slots :
                                       map.talent_stats(actor->account).slots;
     if (request.slot%world::active_loadout_slots>=slots) return;
-    const auto kind=world::petal_from_client(request.type);
+    const auto kind=app::candidate::cf6185d2::preview_petal_from_client(request.type,request.rarity);
     const auto rank=world::rarity_from_client(request.rarity);
     if (!kind || !rank) return;
     const auto* definition=map.catalog()->find_petal(*kind);

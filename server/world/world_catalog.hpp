@@ -134,6 +134,7 @@ class WorldCatalog {
 
  private:
   friend class BehaviorLoader;
+  friend struct Cf6185d2CatalogOverlay;
   std::string schema_;
   std::string version_;
   std::string build_;

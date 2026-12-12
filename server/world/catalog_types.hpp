@@ -66,6 +66,12 @@ template <class Kind, std::size_t Size>
 }
 }  // namespace detail
 
+// The pinned preview has one additional typed item. Its encoder must work
+// for real simulation entities, but the legacy input registry stays closed:
+// only the preview's verified catalog and request decoder can create it.
+inline constexpr ContentIdentity<Petal> preview_fossil{static_cast<Petal>(119), "fossil", 119};
+static_assert(!detail::from_client(petal_registry, preview_fossil.client_id));
+
 // Only package, persistence and protocol boundaries use raw ids or sids.
 [[nodiscard]] constexpr auto petal_from_client(std::int64_t id) {
   return detail::from_client(petal_registry, id);
@@ -86,12 +92,14 @@ template <class Kind, std::size_t Size>
   return detail::from_sid(rarity_registry, sid);
 }
 [[nodiscard]] constexpr std::string_view petal_sid(Petal kind) {
+  if (kind == preview_fossil.kind) return preview_fossil.sid;
   return detail::identity(petal_registry, kind).sid;
 }
 [[nodiscard]] constexpr std::string_view mob_sid(Mob kind) {
   return detail::identity(mob_registry, kind).sid;
 }
 [[nodiscard]] constexpr std::uint32_t client_petal(Petal kind) {
+  if (kind == preview_fossil.kind) return preview_fossil.client_id;
   return kind == Petal::none ? 0 : detail::identity(petal_registry, kind).client_id;
 }
 [[nodiscard]] constexpr std::uint32_t client_mob(Mob kind) {
