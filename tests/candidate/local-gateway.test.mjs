@@ -95,7 +95,7 @@ test('candidate admissions control is authenticated, local, and leaves an existi
   assert.equal(await attempt(gateway.url,{Origin:gateway.url},{path:wsPath,upgrade:true}),101);
 });
 
-async function playAndResume(t, durable, beta=false, betaHost="localhost", privateHttpsStartup=false) {
+async function playAndResume(t, durable, beta=false, betaHost="localhost", privateHttpsStartup=false, exercisePicker=false) {
   let edge,betaOrigin,code;
   if (beta) {
     const files=await mkdtemp(path.join(tmpdir(),'florr-beta-test-cert-'));
@@ -134,7 +134,7 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     rejectedExternal.push('external HTTP');
     return route.abort();
   });
-  await context.addInitScript(() => {
+  await context.addInitScript(exercisePicker => {
     const offscreen = new WeakMap();
     window.candidateLabels = {};
     const record = (ctx, label, p) => {
@@ -153,7 +153,7 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     CanvasRenderingContext2D.prototype.fillText = function(text,x,y,...rest) {
       const result = fill.call(this,text,x,y,...rest);
       const label = /^CfGuest[0-9a-f]{6}$/.test(text) ? 'SavedPlayer' : text;
-      if (['Play as guest','Ready','Garden','CfGarden','SavedPlayer','Basic'].includes(label)) {
+      if (['Play as guest','Ready','Garden','Desert','Ocean','Jungle','Hel','CfGarden','SavedPlayer','Basic'].includes(label)) {
         const span = this.measureText(text);
         record(this,label,new DOMPoint(x + (span.actualBoundingBoxRight - span.actualBoundingBoxLeft) / 2,
           y + (span.actualBoundingBoxDescent - span.actualBoundingBoxAscent) / 2).matrixTransform(this.getTransform()));
@@ -187,6 +187,14 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
         ptr(5134072+1190*4)===0 && label && label.y>770 && performance.now()-label.at<500;
     };
     // Read only the source-verified candidate's selected view and own transform.
+    window.candidateMap = () => {
+      const heap=window.Module?.HEAPU8;
+      if (!heap) return null;
+      const d=new DataView(heap.buffer), ptr=p=>p>0 ? d.getUint32(p,true) : 0;
+      if (ptr(4575472)!==1) return null;
+      const region=ptr(ptr(4575480));
+      return region ? d.getUint16(region+28,true) : null;
+    };
     window.candidatePosition = () => {
       const heap = window.Module?.HEAPU8;
       if (!heap || heap[4574880] !== 1) return null;
@@ -194,12 +202,12 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
       const ptr = p => p > 0 && p + 4 <= heap.length ? d.getUint32(p,true) : 0;
       const view = ptr(4575800) ? ptr(ptr(4575808)) : 0;
       const region = ptr(4575472) ? ptr(ptr(4575480)) : 0;
-      if (!view || !region || heap[view+12] & 4 || d.getUint16(region+28,true) !== 1) return null;
+      if (!view || !region || heap[view+12] & 4 || d.getUint16(region+28,true) !== (exercisePicker ? 2 : 1)) return null;
       const actor = ptr(view+96), transform = actor && ptr(actor+76) && ptr(actor+68);
       if (!transform || transform+44 > heap.length) return null;
       return { x:d.getFloat32(transform+40,true), y:d.getFloat32(transform+36,true) };
     };
-  });
+  },exercisePicker);
   const page = await context.newPage();
   const failures = [];
   const assetsSeen = new Map();
@@ -285,7 +293,7 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
         await new Promise(resolve=>setTimeout(resolve,40));
       }
     }
-    throw new Error('The original client did not draw an active authoritative Garden actor');
+    throw new Error('The original client did not draw an active actor on the expected map');
   };
   try {
     await button('Play as guest');
@@ -299,6 +307,17 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     }
     throw error;
   }
+  if (exercisePicker) {
+    // Use actual native labels, not a DOM select or simulated map input.
+    // Confirm one region changes on each tap before committing on Ready.
+    await until(()=>window.candidateMap()===1 && window.candidateLabels.Ready,
+      null,'Missing initial Garden lobby');
+    for (const [label,kind] of [['Ocean',3],['Jungle',4],['Garden',1],['Desert',2]]) {
+      await button(label);
+      await until(id=>window.candidateMap()===id,kind,'Wrong map selected for '+label);
+    }
+    assert.equal(await page.evaluate(()=>Boolean(window.candidateLabels.Hel)),false);
+  }
   const initial=await enterReady();
   await until(()=>window.candidateStarter(),null,'Starter HUD or owned count differs from profile');
   await page.mouse.move(970,450);
@@ -307,7 +326,7 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     const pos = window.candidatePosition();
     // The memory read is the last applied wire target, not canvas interpolation.
     return pos && Math.hypot(pos.x-previous.x,pos.y-previous.y) > 160;
-  },initial,'No authoritative Garden movement',6500);
+  },initial,'No authoritative movement on selected map',6500);
   await page.keyboard.up('d');
   await page.mouse.move(640,450);
   const stopped = await until(() => {
@@ -354,13 +373,15 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     return fresh(window.candidateLabels['Play as guest'])?'guest':false;
   },undefined,'No entry after reloading the same actual browser origin');
   if (entry==='guest') await button('Play as guest');
+  if (exercisePicker) await until(()=>window.candidateMap()===2,
+    null,'Preview restarted on a different map from the last Ready');
   const rejoined=await enterReady();
   await until(()=>window.candidateStarter(),null,'Starter HUD or inventory lost on reconnect');
   // The exact persisted coordinate is verified by the native store/world
   // test. The running browser can take a movement tick or be nudged by a
   // mob before painting a sampled frame. The old spawn remains far outside.
   assert.ok(Math.hypot(rejoined.x-stopped.x,rejoined.y-stopped.y)<64,
-    'Rejoin lost the prior authoritative Garden location');
+    'Rejoin lost the prior authoritative location');
   assert.ok(Math.hypot(rejoined.x-initial.x,rejoined.y-initial.y)>100, 'Rejoin reset to initial spawn');
   assert.equal(await identity(),admitted);
   assert.deepEqual(failures, []);
@@ -417,3 +438,8 @@ test('HTTPS IP loads WASM but remains unplayable without the startup compatibili
 test('modern native client enters, moves and reconnects on independently verified HTTPS IP', {
   skip: !enabled || !process.env.WORLD_BROWSER, timeout: 50000,
 }, t => playAndResume(t,false,true,'127.0.0.1',true));
+
+
+test('native home selection cycles all four main maps, enters Desert, moves and restores it after restart', {
+  skip:!enabled || !process.env.WORLD_BROWSER || process.platform==='win32', timeout:60000,
+}, t=>playAndResume(t,true,false,'localhost',false,true));

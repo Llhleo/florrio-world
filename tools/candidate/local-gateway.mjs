@@ -13,15 +13,36 @@ import { buildCandidateCatalog } from './runtime-catalog.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const shell = `<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Florr candidate • localhost</title>
-<style>html,body{margin:0;overflow:hidden;background:#25272a;color:white}#canvas{position:fixed;inset:0;width:100vw;height:100vh}
+<style>
+:root{--sat:env(safe-area-inset-top);--sar:env(safe-area-inset-right);--sab:env(safe-area-inset-bottom);--sal:env(safe-area-inset-left)}
+html,body{margin:0;overflow:hidden;overscroll-behavior:none;background:#25272a;color:white;-webkit-text-size-adjust:100%}
+body{position:fixed;inset:0}
+#canvas,#textInputContainer{position:fixed;inset:0;width:100vw;height:100vh;width:100dvw;height:100dvh}
+#canvas[data-fake-landscape=true],#textInputContainer[data-fake-landscape=true]{
+  width:100vh;height:100vw;width:100dvh;height:100dvw;transform:translate(100vw,0) rotate(90deg);
+  transform:translate(100dvw,0) rotate(90deg);transform-origin:0 0}
+#canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+#textInputContainer{pointer-events:none}
+#textInputContainer .textInput{position:absolute!important;pointer-events:auto;touch-action:manipulation;
+  appearance:none;-webkit-appearance:none;background:transparent;box-shadow:none;border:0;outline:none;
+  padding:0;margin:0;box-sizing:content-box;font-family:Game,"Microsoft YaHei",sans-serif;font-weight:700}
+@media (pointer:coarse){#textInputContainer .textInput{font-size:16px!important;line-height:1}}
 #status-container{position:absolute;z-index:1;inset:1rem auto auto 1rem;font:14px system-ui;pointer-events:none}</style>
 <div id="preroll"></div><div id="xsolla-container" hidden><div id="xsolla-container2"><div id="xsolla-close"></div></div></div>
 <div id="status-container"><span id="loading">Loading localhost preview…</span><span id="unsupported" hidden>Unsupported</span><span id="errorDialog" hidden>Local preview failed</span></div>
 <canvas id="canvas"></canvas><div id="textInputContainer"></div>
 <script src="/bootstrap.js"></script><script src="/client.js"></script></html>`;
 const bootstrap = (betaOrigin) => `'use strict';
+// Cancel browser drag and pinch defaults, not the game's touch handlers
+// or taps and single-finger selection inside the native text controls.
+for (const type of ['gesturestart', 'gesturechange', 'touchmove']) {
+  document.addEventListener(type, event => {
+    if (event.cancelable && (type !== 'touchmove' || event.target === window.Module?.canvas || event.touches.length > 1))
+      event.preventDefault();
+  }, { capture: true, passive: false });
+}
 const mapLocal = (${mapCandidateGuestUrl.toString()});
 window.__candidateGate = (value, transport) => mapLocal(location.origin, value, transport, ${betaOrigin ? JSON.stringify(betaOrigin) : 'undefined'});
 window.cp6 = {}; window.baseHref = '/'; window.versionHash = '${candidateIdentity.build}';

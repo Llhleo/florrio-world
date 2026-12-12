@@ -8,6 +8,7 @@
 #include "wire/candidate/cf6185d2_open_order.hpp"
 #include "wire/candidate/cf6185d2_scene.hpp"
 
+#include <chrono>
 #include <functional>
 #include <utility>
 
@@ -88,6 +89,7 @@ class LocalProofSession {
     death_published_=false;
     dead_controls_pending_=false;
     reordered_open_=false;
+    home_choice_.reset();
     interest_=GardenInterest{};
     projected_loadout_.reset();
     pending_loadout_.reset();
@@ -104,6 +106,8 @@ class LocalProofSession {
     if (!connection_.valid() || connection_!=connection || incoming.empty() || incoming.size()>8192) return {};
     const auto logical=codec_.decode_client(incoming);
     using Kind=BootstrapObservation::Kind;
+    if (fixed_clock_updates_ && (phase_==Phase::lobby || phase_==Phase::respawn_lobby) &&
+        garden_.home_map_mask()) return home_input(logical);
     if (phase_==Phase::active || phase_==Phase::respawn_lobby || phase_==Phase::respawn_pending) {
       const bool camera_window=phase_==Phase::active && !death_published_ &&
           camera_tick_ && tick_-camera_tick_<12;
@@ -158,6 +162,7 @@ class LocalProofSession {
           return {};
         }
         phase_=Phase::respawn_lobby;
+        home_choice_.reset();
         dead_controls_pending_=false;
         WorldProjection wait(1,++tick_,latest_accepted_);
         interest_.clear(wait);
@@ -252,9 +257,11 @@ class LocalProofSession {
       projected_world_=&current;
       const auto existing=garden_.player();
       const auto center=existing ? existing->position : current.map().spawn_point();
-      return {codec_.encode_server(WorldProjection(1,2,reordered_open_?3:2)
-          .region(fixture_region,current.map().map_id())
-          .view(fixture_view,0,center,1,true).packet())};
+      latest_accepted_=reordered_open_?3:2;
+      WorldProjection lobby(1,2,latest_accepted_);
+      lobby.region(fixture_region,current.map().map_id());
+      clock(lobby);
+      return {codec_.encode_server(lobby.view(fixture_view,0,center,1,true).packet())};
     }
     if (phase_==Phase::lobby && observation->kind==Kind::ready_request && n>=5) {
       const auto actor=garden_.join(connection_);
@@ -325,10 +332,78 @@ class LocalProofSession {
     return publish(*actor,false);
   }
  private:
+  Frames home_input(std::span<const std::uint8_t> logical) {
+    using Kind=BootstrapObservation::Kind;
+    const auto batch=decode_candidate_observations(logical,false,false,{},true);
+    if (!batch.complete || batch.command_count!=batch.records.size()) return {};
+    auto cursor=latest_accepted_;
+    auto next=home_choice_;
+    bool ready=false;
+    for (const auto& item:batch.records) {
+      if (item.epoch!=1) return {};
+      const auto n=item.tick_or_sequence;
+      if (n<=cursor) continue;
+      if (ready && item.kind==Kind::home_map) return {};
+      if (item.kind==Kind::home_map) {
+        if (!garden_.home_map(item.status)) return {};
+        next=item.status;
+      } else if (item.kind==Kind::ready_request) {
+        if (ready || n<5) return {};
+        ready=true;
+      } else if (!item.control && item.kind!=Kind::home_metadata) return {};
+      cursor=n;
+    }
+    if (cursor==latest_accepted_) return {};
+    // A click is a projection-only change until Ready. A disconnect or
+    // malformed retry must not overwrite a previous map, position or gear.
+    Frames responses;
+    const auto* target=next ? garden_.home_map(*next) : nullptr;
+    const auto& before=home_choice_ ? *garden_.home_map(*home_choice_) : garden_.world().map();
+    if (!ready || (target && before.map_id()!=target->map_id())) {
+      WorldProjection lobby(1,++tick_,ready ? latest_accepted_ : cursor);
+      if (target && before.map_id()!=target->map_id()) {
+        lobby.erase(core::WireHandle::from_parts(3,scene_generation_).value());
+        ++scene_generation_;
+        lobby.region(core::WireHandle::from_parts(3,scene_generation_).value(),target->map_id())
+            .view(fixture_view,0,target->spawn_point(),1,true);
+      }
+      clock(lobby);
+      responses.push_back(codec_.encode_server(lobby.packet()));
+    }
+    latest_accepted_=cursor;
+    home_choice_=next;
+    if (!ready) return responses;
+    ready_sequence_=cursor;
+    const auto dead=phase_==Phase::respawn_lobby ? garden_.player() : std::nullopt;
+    if (phase_==Phase::respawn_lobby && (!dead || dead->alive)) return {};
+    if (next) garden_.start_selected(connection_,*next);
+    projected_world_=&garden_.world();
+    if (dead) {
+      if (!garden_.queue_respawn(connection_,dead->life)) return {};
+      phase_=Phase::respawn_pending;
+      return responses;
+    }
+    const auto actor=garden_.join(connection_);
+    phase_=Phase::active;
+    continued_=true;
+    death_published_=!actor.alive;
+    destination_tick_=++tick_;
+    auto packets=publish(actor,true);
+    for (auto& p:packets) responses.push_back(std::move(p));
+    return responses;
+  }
+  void clock(WorldProjection& out) const {
+    if (!fixed_clock_updates_ || !garden_.home_map_mask()) return;
+    using namespace std::chrono;
+    out.world_clock(fixture_view,
+      static_cast<double>(duration_cast<seconds>(system_clock::now().time_since_epoch()).count()),
+      duration<double,std::milli>(steady_clock::now().time_since_epoch()).count());
+  }
   Codec::Bytes profile_packet() {
     FreshProfile profile{public_id_,nickname_};
     profile.inventory=journal_->progress.inventory;
     profile.mob_defeats=journal_->progress.mob_defeats;
+    if (fixed_clock_updates_) profile.visited_main_maps=garden_.home_map_mask();
     return codec_.encode_server(fresh_guest_profile_packet(1,profile_sequence_,profile));
   }
   Frames publish(const world::WorldEntityView& actor,bool spawn) {
@@ -418,6 +493,7 @@ class LocalProofSession {
       projected_loadout_=worn;
     }
     interest_.append(out,current,actor,region,player);
+    clock(out);
     return codec_.encode_server(out.view(fixture_view,player,actor.position).packet());
   }
   enum class Phase{profile,empty,lobby,active,respawn_lobby,respawn_pending};
@@ -435,6 +511,7 @@ class LocalProofSession {
   bool death_published_{};
   bool dead_controls_pending_{};
   bool reordered_open_{};
+  std::optional<unsigned> home_choice_;
   Phase phase_{Phase::profile};
   Codec codec_;
   std::uint32_t tick_{};

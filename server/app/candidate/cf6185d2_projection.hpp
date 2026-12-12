@@ -40,6 +40,17 @@ class WorldProjection {
     return append(fields);
   }
 
+  // f1460 fields 64/67 share the time singleton; f2127 requires it
+  // as well as the visited-map bits before it draws the home selector.
+  WorldProjection& world_clock(std::uint32_t handle,double seconds,double milliseconds) {
+    if (!std::isfinite(seconds) || seconds<0 || !std::isfinite(milliseconds) || milliseconds<0)
+      throw std::invalid_argument("Invalid candidate world time");
+    Sparse fields(handle);
+    fields.tag(64).f64(seconds);
+    fields.tag(67).f64(milliseconds);
+    return append(fields);
+  }
+
   WorldProjection& view(std::uint32_t handle, std::uint32_t followed, core::Vec2 center,
                         float zoom = 1, bool lobby = false) {
     if ((lobby && followed) || followed == handle || !std::isfinite(zoom) || !(zoom > 0))

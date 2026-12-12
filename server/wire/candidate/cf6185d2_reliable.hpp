@@ -72,6 +72,7 @@ struct FreshProfile {
   std::array<std::uint32_t, inventory_entry_count> inventory{};
   std::array<std::uint8_t, progress_byte_count> progress{};
   std::array<std::uint32_t, gallery_species * gallery_rarities> mob_defeats{};
+  std::uint16_t visited_main_maps{};
 };
 
 // Minimal v12 guest profile. Extended/linked accounts, progression mapping
@@ -102,6 +103,12 @@ inline Codec::Bytes fresh_guest_profile_packet(std::uint32_t epoch, std::uint32_
     Writer gallery;
     gallery.varuint(gallery_species).append(masks).append(counts.bytes);
     body.varuint(0x2u ^ 1u).varuint(static_cast<std::uint32_t>(gallery.size())).append(gallery.bytes);
+  }
+  // Native v12 extension 6 is the home-map bitset (f2636, +5580).
+  // As with Gallery, tags are positive deltas from the last emitted tag.
+  if (profile.visited_main_maps) {
+    const auto previous=counts.size() ? 2u : 0u;
+    body.varuint((6u-previous)^1u).varuint(2).u16(profile.visited_main_maps);
   }
   body.varuint(1);
   return reliable_packet(epoch, sequence, profile_command,

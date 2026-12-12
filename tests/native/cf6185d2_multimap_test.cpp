@@ -12,6 +12,88 @@ using namespace florr;
 void require(bool value, std::string_view message) {
   if (!value) throw std::runtime_error(std::string(message));
 }
+void check_home_picker(const std::filesystem::path& root) {
+  namespace cf=wire::candidate::cf6185d2;
+  using wire::Writer;
+  using Session=candidate_test::LocalProofSession;
+  candidate_test::GardenAuthority authority(root,false,true);
+  require(authority.home_map_mask()==15 && !authority.home_map(4) && !authority.home_map(7) &&
+          !authority.home_map(17),"native picker advertised a non-main map");
+  Session session(authority,true);
+  cf::Codec client;
+  core::ConnectionId connection(1);
+  const auto send=[&](Writer inner,unsigned epoch=1) {
+    cf::transform_reliable_payload(inner.bytes);
+    auto frames=session.receive(connection,client.encode_client(Writer{}.u8(1).varuint(epoch).append(inner.bytes).bytes));
+    for (auto& packet:frames) packet=client.decode_server(packet);
+    return frames;
+  };
+  const auto open=[&](std::string_view guest) {
+    client.reset();
+    for (const auto& packet:session.open(connection,Writer{}.u8(48).cstring(cf::protocol_version)
+        .cstring(guest).cstring(cf::resource_build).bytes)) (void)client.decode_server(packet);
+    require(send(Writer{}.varuint(1).varuint(30)).size()==1,"no initial map request");
+    require(send(Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("test").cstring("").cstring("en")).size()==1,
+            "no initial home frame");
+  };
+  const auto pick=[](unsigned seq,unsigned row) {return Writer{}.varuint(seq).varuint(45).varuint(row);};
+  const auto ready=[](unsigned seq) {return Writer{}.varuint(seq).varuint(104).u8(1);};
+  open("");
+  require(send(pick(3,1),2).empty() && send(pick(3,4)).empty() && send(pick(3,7)).empty() &&
+          send(pick(3,1).varuint(4).varuint(99)).empty() &&
+          send(Writer{}.varuint(3).varuint(45).u8(0x80)).empty() &&
+          send(ready(5).append(pick(6,2).bytes)).empty(),
+          "invalid/unavailable/partial selector applied");
+  auto requested=send(Writer{}.varuint(3).varuint(97).f32(1).append(pick(4,1).bytes));
+  require(requested.size()==1 && !authority.player() && authority.world().map().map_id()=="garden",
+          "click before Ready mutated the world");
+  wire::Reader reply(requested.front());
+  require(reply.u8()==1 && reply.varuint()==1 && reply.varuint()==3 && reply.varuint()==4,
+          "selection ack missing or out of sequence");
+  (void)reply.varuint();
+  require(reply.varuint()==1 && reply.u16()==0 && reply.u32()==cf::fixture_region &&
+          reply.u8()==0 && reply.u32()==65539,"preview did not replace exactly the region");
+  require(send(pick(4,2)).empty(),"replayed selector replaced the preview");
+  require(send(ready(5)).size()==1 && authority.world().map().map_id()=="desert" &&
+          authority.player()->alive,"selection did not take effect on Ready");
+  auto& desert=authority.world();
+  const auto first=authority.player().value();
+  require(send(pick(6,2)).empty() && authority.world().map().map_id()=="desert",
+          "a live game bypassed portals");
+  world::Loadout gear{};
+  gear[0]={world::Petal::rose,world::Rarity::rare};
+  desert.enqueue_level(first.owner,42);
+  desert.enqueue_talents(first.owner,{7});
+  desert.enqueue_loadout(first.owner,gear);
+  for (const auto& packet:session.advance()) (void)client.decode_server(packet);
+  session.close(connection);
+  connection=core::ConnectionId(2);
+  open("cf-test-guest");
+  require(send(pick(3,2)).size()==1,"could not preview Ocean");
+  session.close(connection);
+  require(authority.world().map().map_id()=="desert" && authority.player()->life==first.life,
+          "closing in preview lost original player");
+  connection=core::ConnectionId(3);
+  open("cf-test-guest");
+  require(send(pick(3,3).append(pick(4,2).bytes).append(ready(5).bytes)).size()==2 &&
+          authority.world().map().map_id()=="ocean" && !desert.bodies().find(first.id),
+          "last coalesced choice lost or previous actor not removed");
+  const auto ocean=authority.persistent_snapshot().value();
+  require(ocean.level==42 && ocean.talents.contains(7) && ocean.name==first.name && ocean.loadout==gear,
+          "switch lost server-owned name, gear, talents or level");
+  authority.world().enqueue_kill(ocean.life);
+  for (const auto& packet:session.advance()) (void)client.decode_server(packet);
+  require(!authority.player()->alive && send(pick(6,0)).empty(),"death modal bypassed");
+  require(send(Writer{}.varuint(6).varuint(76).varuint(7).varuint(56).u8(2)
+               .varuint(8).varuint(62)).size()==1,"no Continue lobby");
+  require(send(pick(9,0)).size()==1 && send(ready(10)).empty(),"death lobby switch not deferred");
+  require(session.advance().size()==1 && authority.player()->alive &&
+          authority.world().map().map_id()=="garden" && authority.persistent_snapshot()->loadout==gear &&
+          authority.world().profile(authority.player()->id)->status.spawn_protected_until>=authority.world().elapsed()+4.9,
+          "cross-map respawn failed or lost protection");
+  std::cout<<"Native home picker: preview, coalesced choices, fresh life, reconnect, death and retained gear\n";
+}
+
 struct Leg {
   std::string_view from, to;
   std::string_view portal;
@@ -31,6 +113,7 @@ constexpr std::array<Leg,11> route{{
 int main(int argc,char** argv) {
   if (argc!=2) return 2;
   using namespace florr;
+  check_home_picker(argv[1]);
   candidate_test::GardenAuthority authority(argv[1],false,true);
   auto connection=core::ConnectionId(1);
   namespace cf=wire::candidate::cf6185d2;

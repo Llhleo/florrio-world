@@ -6,6 +6,7 @@
 #include "app/candidate/cf6185d2_mechanics.hpp"
 #include "world/world_instance.hpp"
 
+#include <array>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -43,6 +44,46 @@ class GardenAuthority {
     primary_.enqueue_name(account_, "CfGarden");
   }
 
+  // Home row IDs in this native build are not region resource kinds or
+  // discovery group IDs. Row 4 is Hel, not Ant Hell. No substitute map.
+  static constexpr std::array<std::string_view,4> home_maps{"garden","desert","ocean","jungle"};
+  [[nodiscard]] std::uint16_t home_map_mask() const {
+    std::uint16_t mask{};
+    if (router_) for (std::size_t i=0;i<home_maps.size();++i)
+      if (router_->maps().contains(std::string(home_maps[i]))) mask |= 1u << i;
+    return mask;
+  }
+
+  [[nodiscard]] const world::GardenMap* home_map(unsigned row) const {
+    if (row>=home_maps.size() || !(home_map_mask() & (1u<<row))) return nullptr;
+    return router_->maps().at(std::string(home_maps[row])).get();
+  }
+
+  // A lobby preview does not migrate the owner. Commit a different selection
+  // on Ready, using only the server-owned equipment, name and progression.
+  // WorldRouter retires any old document's disconnected body and queued work.
+  void start_selected(core::ConnectionId connection,unsigned row) {
+    const auto* target=home_map(row);
+    const auto previous=player();
+    if (!target || !connection.valid() || (connection_.valid() &&
+        (connection_!=connection || !previous || previous->alive)))
+      throw std::logic_error("Not at the candidate home screen");
+    if (target->map_id()==world().map().map_id()) return;
+    const auto level=pending_resume_ ? pending_resume_->level : world().player_level(account_);
+    const auto talents=pending_resume_ ? pending_resume_->talents : world().player_talents(account_);
+    const auto* worn=pending_resume_ ? &pending_resume_->loadout : world().loadout(account_);
+    const auto gear=worn ? std::optional{*worn} : std::nullopt;
+    const auto name=pending_resume_ ? pending_resume_->name : previous ? previous->name : entry_name_;
+    if (!router_->select_start_map(account_,target->map_id()))
+      throw std::runtime_error("Unavailable candidate home map");
+    world().enqueue_name(account_,name);
+    world().enqueue_level(account_,level);
+    world().enqueue_talents(account_,talents);
+    if (gear) world().enqueue_loadout(account_,*gear);
+    pending_resume_.reset();
+    selected_spawn_=true;
+  }
+
   world::WorldEntityView join(core::ConnectionId connection) {
     if (!connection.valid() || connection_.valid())
       throw std::invalid_argument("Fixture requires a fresh connection");
@@ -57,7 +98,8 @@ class GardenAuthority {
         throw std::runtime_error("Could not restore candidate player into the saved location");
       pending_resume_.reset();
     } else {
-      world().enqueue_join(account_, connection);
+      world().enqueue_join(account_,connection,selected_spawn_ ? world::JoinSpawn::respawn : world::JoinSpawn::regular);
+      selected_spawn_=false;
       tick();
     }
     const auto* current = world().players().find_connection(connection);
@@ -84,6 +126,11 @@ class GardenAuthority {
     return true;
   }
   bool queue_respawn(core::ConnectionId connection,core::LifeId expected_life) {
+    if (selected_spawn_ && connection==connection_) {
+      world().enqueue_join(account_,connection,world::JoinSpawn::respawn);
+      selected_spawn_=false;
+      return true;
+    }
     return connection==connection_ && app::candidate::cf6185d2::queue_bound_respawn(
         world(),account_,connection,expected_life);
   }
@@ -111,6 +158,7 @@ class GardenAuthority {
   }
   void prepare_persistent_name(std::string name) {
     if (connection_.valid()) throw std::logic_error("Preview player is already bound");
+    entry_name_=name;
     if (!player()) world().enqueue_name(account_,std::move(name));
   }
   void prepare_persistent_resume(const std::string& map_id,std::string_view map_hash,
@@ -140,6 +188,8 @@ class GardenAuthority {
   core::ConnectionId connection_;
   std::uint32_t last_sequence_{};
   std::optional<world::TransferPlayer> pending_resume_;
+  std::string entry_name_{"CfGarden"};
+  bool selected_spawn_{};
 };
 
 }  // namespace florr::candidate_test

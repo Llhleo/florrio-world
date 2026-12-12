@@ -39,7 +39,7 @@ struct CandidateEquipObservation {
 };
 
 struct BootstrapObservation {
-  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera };
+  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata };
   Kind kind;
   std::uint32_t epoch;
   std::uint32_t tick_or_sequence;
@@ -75,7 +75,8 @@ struct TransferCameraShift {
 inline CandidateObservations decode_candidate_observations(std::span<const std::uint8_t> logical,
                                                             bool observe_equipment = false,
                                                             bool observe_lifecycle = false,
-                                                            TransferCameraShift camera = {}) {
+                                                            TransferCameraShift camera = {},
+                                                            bool observe_home = false) {
   CandidateObservations result;
   if (logical.empty() || logical.size() > 8192) return result;
   try {
@@ -119,6 +120,21 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           (void)command.take(blob_size);
           if (command.u8()>1 || command.varuint()>65535) return result;
           (void)command.take(8);
+          if (observe_home) result.records.push_back({Kind::home_metadata,epoch,sequence});
+          break;
+        }
+        case 97: { // The initial native viewport setting can precede a map click.
+          if (!observe_home) return result;
+          const auto zoom=command.f32();
+          if (!std::isfinite(zoom) || zoom<=0 || zoom>16) return result;
+          result.records.push_back({Kind::home_metadata,epoch,sequence});
+          break;
+        }
+        case 45: { // Native home selector, not resource kind or a player ID.
+          if (!observe_home) return result;
+          const auto row=command.varuint();
+          if (row>4) return result;
+          result.records.push_back({Kind::home_map,epoch,sequence,{},{},static_cast<std::uint8_t>(row)});
           break;
         }
         case 7: {
