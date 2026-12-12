@@ -1,0 +1,1685 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 177cc71..9548d17 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -38,6 +38,8 @@ add_library(
+   server/world/world_catalog.cpp
+   server/world/behavior_types.cpp
+   server/world/combat.cpp
++  server/world/combat_types.cpp
++  server/world/petal_hitboxes.cpp
+   server/world/mob_ai.cpp
+   server/world/petal_abilities.cpp
+   server/world/spatial_constraints.cpp
+@@ -90,6 +92,14 @@ add_executable(
+ target_compile_definitions(world_host_dev PRIVATE WORLD_DEVELOPMENT=1)
+ target_link_libraries(world_host_dev PRIVATE world_server world_boost_headers)
+ 
++# Explicit opt-in developer executable. No production route or target references it.
++option(WORLD_ENABLE_CF6185D2_LOCAL_GATEWAY "Build the loopback-only candidate preview" OFF)
++if(WORLD_ENABLE_CF6185D2_LOCAL_GATEWAY)
++  add_executable(world_cf6185d2_local_gateway server/net/candidate/local_gateway.cpp)
++  target_include_directories(world_cf6185d2_local_gateway PRIVATE tests/native)
++  target_link_libraries(world_cf6185d2_local_gateway PRIVATE world_server world_boost_headers Threads::Threads)
++endif()
++
+ include(CTest)
+ if(BUILD_TESTING)
+   add_executable(world_parallel_test tests/native/world_parallel_test.cpp)
+@@ -123,6 +133,10 @@ if(BUILD_TESTING)
+   )
+   add_test(NAME world_catalog COMMAND world_catalog_test)
+ 
++  add_executable(world_cf6185d2_projection_test tests/native/cf6185d2_projection_test.cpp)
++  target_link_libraries(world_cf6185d2_projection_test PRIVATE world_core)
++  add_test(NAME world_cf6185d2_projection COMMAND world_cf6185d2_projection_test)
++
+   add_executable(world_wire_test tests/native/wire_test.cpp)
+   target_link_libraries(world_wire_test PRIVATE world_core)
+   target_compile_definitions(
+@@ -130,6 +144,70 @@ if(BUILD_TESTING)
+   )
+   add_test(NAME world_wire COMMAND world_wire_test)
+ 
++  # Candidate greeting conformance only; deliberately not a world_host route.
++  add_executable(world_cf6185d2_hello_test tests/native/cf6185d2_hello_test.cpp)
++  target_include_directories(world_cf6185d2_hello_test PRIVATE server)
++  add_test(NAME world_cf6185d2_hello COMMAND world_cf6185d2_hello_test
++           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cf6185d2-empty-guest.bin")
++  add_executable(world_cf6185d2_codec_test tests/native/cf6185d2_codec_test.cpp)
++  target_include_directories(world_cf6185d2_codec_test PRIVATE server)
++  add_test(NAME world_cf6185d2_codec COMMAND world_cf6185d2_codec_test
++           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cf6185d2-codec.tsv")
++  # Only synthetic fixture payloads; never linked into a host.
++  add_executable(world_cf6185d2_bootstrap_fixture tests/native/cf6185d2_bootstrap_fixture.cpp)
++  target_include_directories(world_cf6185d2_bootstrap_fixture PRIVATE server)
++  add_test(NAME world_cf6185d2_bootstrap COMMAND world_cf6185d2_bootstrap_fixture --check)
++
++  add_executable(world_cf6185d2_garden_authority_test tests/native/cf6185d2_garden_authority_test.cpp)
++  target_link_libraries(world_cf6185d2_garden_authority_test PRIVATE world_server)
++  add_test(NAME world_cf6185d2_garden_authority
++           COMMAND world_cf6185d2_garden_authority_test "${CMAKE_CURRENT_SOURCE_DIR}")
++
++  add_executable(world_cf6185d2_lifecycle_test tests/native/cf6185d2_lifecycle_test.cpp)
++  target_link_libraries(world_cf6185d2_lifecycle_test PRIVATE world_server)
++  add_test(NAME world_cf6185d2_lifecycle
++           COMMAND world_cf6185d2_lifecycle_test "${CMAKE_CURRENT_SOURCE_DIR}")
++
++  add_executable(world_cf6185d2_multimap_test tests/native/cf6185d2_multimap_test.cpp)
++  target_link_libraries(world_cf6185d2_multimap_test PRIVATE world_server)
++  add_test(NAME world_cf6185d2_multimap
++           COMMAND world_cf6185d2_multimap_test "${CMAKE_CURRENT_SOURCE_DIR}")
++
++  add_executable(world_cf6185d2_fossil_replay tests/native/cf6185d2_fossil_replay.cpp)
++  target_link_libraries(world_cf6185d2_fossil_replay PRIVATE world_server)
++  add_test(NAME world_cf6185d2_fossil_replay
++           COMMAND world_cf6185d2_fossil_replay "${CMAKE_CURRENT_SOURCE_DIR}" --check)
++
++  add_executable(world_cf6185d2_local_save_test tests/native/cf6185d2_local_save_test.cpp)
++  target_link_libraries(world_cf6185d2_local_save_test PRIVATE world_server)
++  add_test(NAME world_cf6185d2_local_save
++           COMMAND world_cf6185d2_local_save_test "${CMAKE_CURRENT_SOURCE_DIR}")
++
++  add_executable(world_cf6185d2_combat_replay tests/native/cf6185d2_combat_replay.cpp)
++  target_link_libraries(world_cf6185d2_combat_replay PRIVATE world_server)
++  add_test(NAME world_cf6185d2_combat_replay
++           COMMAND world_cf6185d2_combat_replay "${CMAKE_CURRENT_SOURCE_DIR}" --check)
++
++  add_executable(world_cf6185d2_authority_replay tests/native/cf6185d2_authority_replay.cpp)
++  target_link_libraries(world_cf6185d2_authority_replay PRIVATE world_server)
++  add_test(NAME world_cf6185d2_authority_replay
++           COMMAND world_cf6185d2_authority_replay "${CMAKE_CURRENT_SOURCE_DIR}" --check)
++  add_test(NAME world_cf6185d2_stateful_rehearsal
++           COMMAND world_cf6185d2_authority_replay "${CMAKE_CURRENT_SOURCE_DIR}" --session-check)
++  add_test(NAME world_cf6185d2_clocked_rehearsal
++           COMMAND world_cf6185d2_authority_replay "${CMAKE_CURRENT_SOURCE_DIR}" --clock-check)
++
++  add_executable(world_cf6185d2_loopback_test tests/native/cf6185d2_loopback_test.cpp)
++  target_link_libraries(world_cf6185d2_loopback_test PRIVATE world_server world_boost_headers Threads::Threads)
++  add_test(NAME world_cf6185d2_loopback
++           COMMAND world_cf6185d2_loopback_test "${CMAKE_CURRENT_SOURCE_DIR}")
++  set_tests_properties(world_cf6185d2_loopback PROPERTIES TIMEOUT 20)
++
++  add_executable(world_cf6185d2_interest_test tests/native/cf6185d2_interest_test.cpp)
++  target_link_libraries(world_cf6185d2_interest_test PRIVATE world_server)
++  add_test(NAME world_cf6185d2_interest
++           COMMAND world_cf6185d2_interest_test "${CMAKE_CURRENT_SOURCE_DIR}")
++
+   add_executable(world_store_test tests/native/store_test.cpp)
+   target_link_libraries(world_store_test PRIVATE world_server)
+   add_test(NAME world_store COMMAND world_store_test)
+@@ -166,6 +244,13 @@ if(BUILD_TESTING)
+   target_compile_definitions(world_combat_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+   add_test(NAME world_combat COMMAND world_combat_test)
+ 
++  add_executable(world_cf6185d2_mechanics_test tests/native/cf6185d2_mechanics_test.cpp)
++  target_link_libraries(world_cf6185d2_mechanics_test PRIVATE world_server)
++  target_compile_definitions(
++    world_cf6185d2_mechanics_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
++  )
++  add_test(NAME world_cf6185d2_mechanics COMMAND world_cf6185d2_mechanics_test)
++
+   add_executable(world_talents_test tests/native/talents_test.cpp)
+   target_link_libraries(world_talents_test PRIVATE world_core)
+   target_compile_definitions(world_talents_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+@@ -192,6 +277,13 @@ if(BUILD_TESTING)
+   )
+   add_test(NAME world_petal_recording COMMAND world_petal_recording_test)
+ 
++  add_executable(world_petal_hitboxes_test tests/native/petal_hitboxes_test.cpp)
++  target_link_libraries(world_petal_hitboxes_test PRIVATE world_core)
++  target_compile_definitions(
++    world_petal_hitboxes_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
++  )
++  add_test(NAME world_petal_hitboxes COMMAND world_petal_hitboxes_test)
++
+   add_executable(world_recording_combat_test tests/native/recording_combat_test.cpp)
+   target_link_libraries(world_recording_combat_test PRIVATE world_core)
+   target_compile_definitions(
+diff --git a/docs/candidates/legacy-combat-preview.md b/docs/candidates/legacy-combat-preview.md
+new file mode 100644
+index 0000000..a7ea62c
+--- /dev/null
++++ b/docs/candidates/legacy-combat-preview.md
+@@ -0,0 +1,24 @@
++# Legacy-client combat preview
++
++This is a separate game instance, not an update to the legacy production
++process. It retains the legacy client, map protocol and catalog shape.
++The host activates the cf6185d2 tooltip matrix, typed player projectiles
++and diagram-derived orbiting petal contacts only with an explicit preview
++switch and a private, distinct combat-preview.sqlite. These geometry and
++combat rules are not known to reproduce the official scale, rounding, or
++mitigation order. No Fossil, native matchup popups or 1200-entry profile are
++claimed by this bridge. The separate “Type matchups” table reads the actual
++authority's active values.
++
++The generic checked-in client does not render on an IP. The runner may use
++the exact private frontend already served on the existing Hong Kong IP
++(checked against its fixed SHA-256); no new host alias is added. The
++integration test sends the established IP through an isolated local TLS
++fixture with a disposable profile and without reaching the legacy server.
++
++When hosting, use its own root, SQLite state, worker account, TLS listener
++and authenticator. Use a separate high port on the same IP, no legacy
++configuration or process reload. No admin or testing endpoints pass through
++the beta edge. Recheck the existing game before and after starting it;
++terminate only the experimental listener on rollback. Do not copy legacy
++databases or any privileged configuration into its release artifact.
+diff --git a/server/app/candidate/cf6185d2_mechanics.hpp b/server/app/candidate/cf6185d2_mechanics.hpp
+new file mode 100644
+index 0000000..764f701
+--- /dev/null
++++ b/server/app/candidate/cf6185d2_mechanics.hpp
+@@ -0,0 +1,49 @@
++#pragma once
++
++#include "world/world_instance.hpp"
++
++#include <array>
++#include <cstddef>
++
++namespace florr::app::candidate::cf6185d2 {
++
++enum class LocalContactGeometry {
++  legacy_circle,
++  diagram_preview,
++};
++
++// Used only by an explicitly isolated preview and its conformance tests. The
++// coefficients are the observed client tooltip table, not a verified official
++// damage formula or mitigation order. The old server does not opt in.
++inline world::CombatRules local_mechanic_rules(
++    world::CombatRules base,
++    LocalContactGeometry contacts = LocalContactGeometry::legacy_circle) {
++  using world::AttackType;
++  using world::BodyType;
++  constexpr std::array attacks{
++      AttackType::normal, AttackType::poison, AttackType::lightning,
++      AttackType::blunt, AttackType::pierce, AttackType::soft};
++  constexpr std::array bodies{BodyType::normal, BodyType::armored, BodyType::tough, BodyType::soft};
++  // Native tooltip order is independent of the private server's enum order.
++  // Source: tools/candidate/combat-type-evidence.mjs verifies native binary32.
++  constexpr float verified_tooltip[attacks.size()][bodies.size()]{
++      {1.F, 1.F, 1.F, 1.F},
++      {1.F, .7F, .7F, 1.3F},
++      {1.F, 1.F, 1.F, 1.3F},
++      {1.F, 1.3F, .7F, 1.F},
++      {1.F, 1.F, 1.3F, .7F},
++      {1.F, .5F, .7F, 1.3F},
++  };
++  for (std::size_t attack = 0; attack < attacks.size(); ++attack) {
++    for (std::size_t body = 0; body < bodies.size(); ++body) {
++      base.matchups.set(attacks[attack], bodies[body], verified_tooltip[attack][body]);
++    }
++  }
++  // The experiment is an approximation from diagrams only. Callers must
++  // select it separately from the verified tooltip matrix.
++  base.experimental_petal_hitboxes = contacts == LocalContactGeometry::diagram_preview;
++  base.typed_petal_projectiles = true;
++  return base;
++}
++
++}  // namespace florr::app::candidate::cf6185d2
+diff --git a/server/net/host.cpp b/server/net/host.cpp
+index bb4886b..7392dee 100644
+--- a/server/net/host.cpp
++++ b/server/net/host.cpp
+@@ -1,4 +1,5 @@
+ #include "app/admin.hpp"
++#include "app/candidate/cf6185d2_mechanics.hpp"
+ #include "app/performance.hpp"
+ #include "app/session.hpp"
+ #include "app/world_router.hpp"
+@@ -82,6 +83,7 @@ struct Host {
+   std::uint64_t next_id{1}, accepted{}, closed{}, websocket_accepted{}, websocket_closed{};
+   std::string origin;
+   bool manual_clock{};
++  std::string preview_combat;
+   std::int64_t publish_elapsed{};
+   std::uint64_t queue_overflows{}, projection_failures{};
+   std::size_t maximum_queued_bytes{}, maximum_queued_frames{};
+@@ -105,7 +107,7 @@ struct Host {
+     return value && std::string_view(value) == "1";
+   }
+   Host(unsigned short port, std::filesystem::path database, std::string origin,
+-       const florr::app::StartupIdentity& startup)
++       const florr::app::StartupIdentity& startup, bool combat_preview)
+       : listener(io, {asio::ip::address_v4::loopback(), port}), guests(database),
+         world(florr::core::WorldInstanceId(1), startup.garden, 1, startup.content),
+         router(world, startup.content, startup.simulation_threads),
+@@ -126,6 +128,13 @@ struct Host {
+       std::cout << "{\"event\":\"ecology-budget\",\"perMap\":" << ecology_budget << "}" << std::endl;
+     }
+     florr::world::CombatRules combat_rules;
++#ifdef WORLD_DEVELOPMENT
++    combat_rules.experimental_petal_hitboxes =
++        env_enabled("WORLD_PREVIEW_EXPERIMENTAL_PETAL_HITBOXES");
++    if (combat_rules.experimental_petal_hitboxes) {
++      std::cout << "{\"event\":\"experimental-petal-hitboxes\"}" << std::endl;
++    }
++#endif
+     combat_rules.orbit_speed = startup.rules.numeric_parameter("combat.orbit_speed");
+     combat_rules.neutral_radius = startup.rules.numeric_parameter("combat.neutral_radius");
+     combat_rules.attack_radius = startup.rules.numeric_parameter("combat.attack_radius");
+@@ -140,6 +149,11 @@ struct Host {
+     combat_rules.rose_activation = startup.rules.numeric_parameter("combat.rose_activation");
+     combat_rules.rose_heal = startup.rules.numeric_parameter("combat.rose_heal");
+     combat_rules.respawn_protection = startup.rules.numeric_parameter("combat.respawn_protection");
++    if (combat_preview) {
++      using namespace florr::app::candidate::cf6185d2;
++      combat_rules = local_mechanic_rules(combat_rules, LocalContactGeometry::diagram_preview);
++      preview_combat = combat_preview_record(combat_rules);
++    }
+     const auto world_index = startup.map_path.parent_path() / "index.json";
+     if (!std::filesystem::exists(world_index)) {
+       throw std::runtime_error("The world map index is missing");
+@@ -161,6 +175,27 @@ struct Host {
+     schedule_world(asio::steady_timer::clock_type::now() +
+                    std::chrono::nanoseconds(intervals.simulation_step));
+   }
++  static std::string combat_preview_record(const florr::world::CombatRules& rules) {
++    using florr::world::AttackType;
++    using florr::world::BodyType;
++    constexpr std::array<std::pair<std::string_view, AttackType>,6> attacks{{
++      {"normal",AttackType::normal}, {"poison",AttackType::poison},
++      {"lightning",AttackType::lightning}, {"blunt",AttackType::blunt},
++      {"pierce",AttackType::pierce}, {"soft",AttackType::soft},
++    }};
++    constexpr std::array bodies{BodyType::normal, BodyType::armored, BodyType::tough, BodyType::soft};
++    std::string json = R"({"profile":"cf6185d2","projectiles":true,"diagramPetalContacts":true,"bodies":["normal","armored","tough","soft"],"multipliers":{)";
++    for (std::size_t i=0; i<attacks.size(); ++i) {
++      if (i) json += ',';
++      json += '"' + std::string(attacks[i].first) + "\":[";
++      for (std::size_t j=0; j<bodies.size(); ++j) {
++        if (j) json += ',';
++        json += std::to_string(std::lround(100 * rules.matchups.get(attacks[i].second,bodies[j]).value()));
++      }
++      json += ']';
++    }
++    return json + "}}";
++  }
+   void configure_instance(florr::world::WorldInstance& instance,
+                           const florr::world::CombatRules& combat_rules) {
+     instance.set_combat_rules(combat_rules);
+@@ -564,6 +599,10 @@ void Connection::start() {
+         if (request.target() == "/world/health" && request.method() == http::verb::get) {
+           status = 200;
+           body = florr::app::health_record(self->host.startup);
++        } else if (request.target() == "/world/preview/combat" && request.method() == http::verb::get &&
++                   !self->host.preview_combat.empty()) {
++          status = 200;
++          body = self->host.preview_combat;
+         } else if (request.target() == "/world/client-config" && request.method() == http::verb::get) {
+           try {
+             const auto authorization = request[http::field::authorization];
+@@ -950,6 +989,7 @@ int main(int argc, char** argv) {
+     std::string data = "data";
+     std::string origin;
+     std::optional<std::int64_t> tick_ms, publish_ms, world_threads;
++    bool combat_preview = false;
+     for (int i = 1; i < argc; ++i) {
+       const std::string argument = argv[i];
+       if (i + 1 >= argc) {
+@@ -963,6 +1003,10 @@ int main(int argc, char** argv) {
+         data = argv[++i];
+       } else if (argument == "--origin") {
+         origin = argv[++i];
++      } else if (argument == "--combat-preview") {
++        if (combat_preview || std::string_view(argv[++i]) != "cf6185d2")
++          throw std::runtime_error("Invalid or duplicate --combat-preview profile");
++        combat_preview = true;
+       } else if (argument == "--tick-ms" || argument == "--publish-ms" ||
+                  argument == "--world-threads") {
+         // WorldInstance::step accepts at most one second. Publish is quantized
+@@ -984,6 +1028,16 @@ int main(int argc, char** argv) {
+     if (port > 65535) {
+       throw std::runtime_error("Invalid port");
+     }
++    if (combat_preview) {
++      namespace fs = std::filesystem;
++      const fs::path db(database);
++      if (!db.is_absolute() || db.filename() != "combat-preview.sqlite" ||
++          fs::canonical(db.parent_path()) != db.parent_path() ||
++          (fs::status(db.parent_path()).permissions() & (fs::perms::group_all | fs::perms::others_all)) != fs::perms::none ||
++          fs::is_symlink(fs::symlink_status(db)) ||
++          (fs::exists(db) && (!fs::is_regular_file(db) || fs::hard_link_count(db) != 1)))
++        throw std::runtime_error("Combat preview requires a separate private combat-preview.sqlite database");
++    }
+     const std::filesystem::path data_root = data;
+     auto identity = florr::app::load_identity(data_root);
+     if (tick_ms) identity.intervals.simulation_step = florr::core::milliseconds(*tick_ms);
+@@ -997,7 +1051,7 @@ int main(int argc, char** argv) {
+       database = (data_root / "local" / "guests.sqlite").string();
+     }
+     std::cout << florr::app::startup_record(identity) << std::endl;
+-    Host host(static_cast<unsigned short>(port), database, origin, identity);
++    Host host(static_cast<unsigned short>(port), database, origin, identity, combat_preview);
+     std::optional<AdminListener> admin;
+     if (const auto* admin_port = std::getenv("WORLD_ADMIN_PORT")) {
+       std::size_t consumed{};
+diff --git a/server/world/combat.cpp b/server/world/combat.cpp
+index 1600cb5..b8eff12 100644
+--- a/server/world/combat.cpp
++++ b/server/world/combat.cpp
+@@ -2,9 +2,11 @@
+ 
+ #include "world/combat_math.hpp"
+ #include "world/drop_rolls.hpp"
++#include "world/petal_hitboxes.hpp"
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <iterator>
+ #include <limits>
+ #include <map>
+ #include <set>
+@@ -20,6 +22,33 @@ constexpr double poison_tick_floor = 1e-6;
+ constexpr double aggro_memory_seconds = 6;
+ constexpr double local_soil_speed_multiplier = 0.9;
+ 
++CombatTypes primary_combat_types(const EntityProfile* entity) {
++  if (!entity || entity->map_object != MapObjectKind::none) return {};
++  if (entity->kind == EntityKind::mob) return catalog_combat_types(entity->mob, entity->rarity);
++  if (entity->kind == EntityKind::petal)
++    return catalog_combat_types(entity->petal, entity->rarity);
++  // The primary body label is not the player's or projectile's type.
++  return {};
++}
++
++std::optional<AttackType> hit_attack_type(const DamageEvent& change,
++                                         const EntityProfile* source) {
++  if (change.kind == DamageKind::poison && change.cause == "poison")
++    return AttackType::poison;
++  if (change.kind == DamageKind::lightning && change.cause == "lightning")
++    return AttackType::lightning;
++  if (change.cause == "projectile-contact") return change.projectile_attack;
++  if (change.cause != "petal-contact" && change.cause != "mob-contact" &&
++      change.cause != "body-contact") return std::nullopt;
++  if (change.kind == DamageKind::physical) {
++    const auto attack = primary_combat_types(source).attack;
++    if (attack != AttackType::lightning) return attack;
++  }
++  if (change.kind == DamageKind::lightning &&
++      primary_combat_types(source).attack == AttackType::lightning) return AttackType::lightning;
++  return std::nullopt;
++}
++
+ double contact_damage(const EntityProfile& source, double damage) {
+   if (source.kind != EntityKind::petal && source.kind != EntityKind::projectile) {
+     return damage;
+@@ -1040,6 +1069,36 @@ void WorldInstance::resolve_contacts(double dt) {
+   std::vector<core::EntityId> broken_petals;
+   std::vector<core::EntityId> lightning_hits;
+   bool indexed = false;
++  // Separate swept bounds keep visibility, body collisions, and projectile
++  // candidate ordering unchanged. Reuse the regular index for legacy targets.
++  std::optional<core::QuadTree> petal_hitbox_index;
++  std::vector<std::size_t> hitbox_candidates;
++  std::vector<std::size_t> merged;
++  const auto shape_for = [this](const EntityProfile& profile) {
++    if (profile.map_object != MapObjectKind::none || !is_hostile_mob_body(profile)) {
++      return MobHitbox{};
++    }
++    return experimental_mob_hitbox(profile.mob);
++  };
++  const auto build_hitbox_index = [&] {
++    std::vector<std::pair<std::size_t, core::Aabb>> boxes;
++    auto bounds = map_->bounds();
++    for (const auto& [target, profile] : profiles_) {
++      const auto shape = shape_for(profile);
++      if (shape.parts.empty()) continue;
++      if (const auto* body = store_.find(target); body && body->alive) {
++        const auto box = swept_disc_bounds(profile.previous_position, body->position,
++                                           profile.radius * std::max(1.0, shape.bound_ratio));
++        boxes.emplace_back(target.slot, box);
++        bounds.min_x = std::min(bounds.min_x, box.min_x);
++        bounds.min_y = std::min(bounds.min_y, box.min_y);
++        bounds.max_x = std::max(bounds.max_x, box.max_x);
++        bounds.max_y = std::max(bounds.max_y, box.max_y);
++      }
++    }
++    petal_hitbox_index.emplace(bounds, 16, 8);
++    for (const auto& [slot, box] : boxes) petal_hitbox_index->insert(slot, box);
++  };
+ 
+   for (auto& [entity, value] : profiles_) {
+     auto* first_profile = &value;
+@@ -1102,6 +1161,21 @@ void WorldInstance::resolve_contacts(double dt) {
+       indexed = true;
+     }
+     entity_index_.query(broad, candidates);
++    const bool shape_contact = combat_rules_.experimental_petal_hitboxes &&
++                               orbiting_petal && !first_profile->hostile;
++    if (shape_contact) {
++      if (!petal_hitbox_index) build_hitbox_index();
++      petal_hitbox_index->query(swept_disc_bounds(previous, first->position,
++                                                  first_profile->radius), hitbox_candidates);
++      // Each logical mob can occur in both indexes. Keep slot ordering and
++      // run retaliation/damage exactly once for that pair.
++      if (!hitbox_candidates.empty()) {
++        merged.clear();
++        std::set_union(candidates.begin(), candidates.end(), hitbox_candidates.begin(),
++                       hitbox_candidates.end(), std::back_inserter(merged));
++        candidates.swap(merged);
++      }
++    }
+     if (projectile) {
+       std::stable_sort(candidates.begin(), candidates.end(), [&](auto left, auto right) {
+         const auto* left_body = store_.find_slot(left);
+@@ -1164,10 +1238,15 @@ void WorldInstance::resolve_contacts(double dt) {
+       if (first_profile->ignore.valid() && first_profile->ignore == target) {
+         continue;
+       }
+-      if (!swept_overlap(previous, first->position, second_profile->previous_position,
+-                         second->position, first_profile->radius + second_profile->radius)) {
+-        continue;
+-      }
++      const auto shape = shape_contact ? shape_for(*second_profile) : MobHitbox{};
++      const bool overlaps_target = shape.parts.empty()
++          ? swept_overlap(previous, first->position, second_profile->previous_position,
++                          second->position, first_profile->radius + second_profile->radius)
++          : swept_mob_hitbox(previous, first->position, first_profile->radius,
++                              second_profile->previous_position, second->position,
++                              second_profile->previous_facing, second->facing,
++                              second_profile->radius, shape);
++      if (!overlaps_target) continue;
+ 
+       const auto cause = projectile       ? "projectile-contact"
+                          : orbiting_petal || ground_pollen || ground_honey || ground_uranium
+@@ -1229,6 +1308,22 @@ void WorldInstance::resolve_contacts(double dt) {
+         events_.back().source_position = first->position;
+       }
+       hit.cause = cause;
++      // A spent projectile can be erased before the queued hit settles.
++      // Keep only the direct attack type, never a pre-scaled damage amount:
++      // poison and chain events still resolve through their own paths.
++      if (combat_rules_.typed_petal_projectiles && projectile && !summon_projectile &&
++          !first_profile->hostile && first_profile->owner.valid() &&
++          first_profile->owner_life.valid() &&
++          (!first_profile->projectile_source.valid() ||
++           (projectile_source && projectile_source->kind == EntityKind::player))) {
++        const auto attack = catalog_combat_types(first_profile->petal, first_profile->rarity).attack;
++        if (attack && (*attack == AttackType::lightning) == (hit.kind == DamageKind::lightning)) {
++          const auto ability = petal_behavior(first_profile->petal).ability;
++          if (ability == PetalAbility::projectile || ability == PetalAbility::multi_projectile ||
++              ability == PetalAbility::bouncing_projectile)
++            hit.projectile_attack = attack;
++        }
++      }
+       hit.slow_factor = first_profile->slow_on_hit;
+       hit.slow_seconds = first_profile->slow_seconds;
+       hit.slow_electric = first_profile->slow_electric;
+@@ -1606,6 +1701,15 @@ void WorldInstance::apply_health_changes() {
+     if (value->kind == EntityKind::mob && value->mob == Mob::beetle_mummy &&
+         value->owner.valid() && value->lifetime > elapsed_) continue;
+     double amount = -change.amount * damage_multiplier;
++    const auto attack_type = hit_attack_type(change, profile(change.attacker));
++    const auto body_type = primary_combat_types(value).body;
++    // One settlement point for each damage packet; the separate poison DPS
++    // payload below remains unscaled until its own periodic event is applied.
++    // The relative order here is a local testing hook, not an official claim.
++    if (attack_type && body_type) {
++      if (const auto multiplier = combat_rules_.matchups.get(*attack_type, *body_type))
++        amount *= *multiplier;
++    }
+     const bool sponge_repayment = change.cause == "sponge-repayment" ||
+                                  change.cause == "sponge-destroyed";
+     TalentEffects source_talents;
+@@ -2007,6 +2111,8 @@ void WorldInstance::apply_health_changes() {
+     }
+     record("health-change", target->id, target->life, target->position, applied, change.cause,
+            change.attacker, change.owner, change.attacker_life, amount, change.kind);
++    events_.back().attack_type = attack_type;
++    events_.back().body_type = body_type;
+     last_damage_[change.target] = change;
+     if (value->health == 0) {
+       if (value->kind == EntityKind::player) {
+diff --git a/server/world/combat_types.cpp b/server/world/combat_types.cpp
+new file mode 100644
+index 0000000..2c08a6e
+--- /dev/null
++++ b/server/world/combat_types.cpp
+@@ -0,0 +1,51 @@
++#include "world/combat_types.hpp"
++
++#include <array>
++#include <string_view>
++
++namespace florr::world {
++namespace {
++struct LabelsByRarity {
++  std::string_view attack;
++  std::string_view body;
++};
++#include "world/combat_types_data.inc"
++
++std::optional<AttackType> attack_label(char value) {
++  switch (value) {
++    case 'n': return AttackType::normal;
++    case 's': return AttackType::soft;
++    case 'b': return AttackType::blunt;
++    case 'p': return AttackType::pierce;
++    case 'l': return AttackType::lightning;
++    default: return std::nullopt;
++  }
++}
++std::optional<BodyType> body_label(char value) {
++  switch (value) {
++    case 'n': return BodyType::normal;
++    case 's': return BodyType::soft;
++    case 't': return BodyType::tough;
++    case 'a': return BodyType::armored;
++    default: return std::nullopt;
++  }
++}
++template <class Kind, std::size_t Size>
++CombatTypes lookup(Kind kind, Rarity rarity, const std::array<LabelsByRarity, Size>& rows) {
++  const auto id = static_cast<std::size_t>(kind);
++  const auto index = client_rarity(rarity);
++  if (id >= rows.size()) return {};
++  const auto& row = rows[id];
++  return {index < row.attack.size() ? attack_label(row.attack[index]) : std::nullopt,
++          index < row.body.size() ? body_label(row.body[index]) : std::nullopt};
++}
++}  // namespace
++
++CombatTypes catalog_combat_types(Petal kind, Rarity rarity) {
++  return lookup(kind, rarity, petal_labels);
++}
++CombatTypes catalog_combat_types(Mob kind, Rarity rarity) {
++  return lookup(kind, rarity, mob_labels);
++}
++
++}  // namespace florr::world
+diff --git a/server/world/combat_types.hpp b/server/world/combat_types.hpp
+new file mode 100644
+index 0000000..83b79ae
+--- /dev/null
++++ b/server/world/combat_types.hpp
+@@ -0,0 +1,45 @@
++#pragma once
++
++#include "world/catalog_types.hpp"
++
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <optional>
++#include <stdexcept>
++
++namespace florr::world {
++
++// These are the current client's display classifications, not DamageKind
++// (which drives status effects and the older wire feedback).
++enum class AttackType : std::uint8_t { normal, soft, blunt, pierce, lightning, poison };
++enum class BodyType : std::uint8_t { normal, soft, tough, armored };
++
++struct CombatTypes {
++  std::optional<AttackType> attack;
++  std::optional<BodyType> body;
++};
++
++[[nodiscard]] CombatTypes catalog_combat_types(Petal kind, Rarity rarity);
++[[nodiscard]] CombatTypes catalog_combat_types(Mob kind, Rarity rarity);
++
++// Empty cells mean "not verified", not "the official value is 1×". No cells
++// are supplied by production. A controlled local replay can explicitly inject
++// coefficients through CombatRules; no HTTP/CLI/database route sets them.
++class MatchupMultipliers {
++ public:
++  [[nodiscard]] std::optional<double> get(AttackType attack, BodyType body) const {
++    return cells_.at(static_cast<std::size_t>(attack)).at(static_cast<std::size_t>(body));
++  }
++  void set(AttackType attack, BodyType body, double multiplier) {
++    if (!std::isfinite(multiplier) || multiplier < 0 || multiplier > 100)
++      throw std::invalid_argument("Invalid local type multiplier");
++    cells_.at(static_cast<std::size_t>(attack)).at(static_cast<std::size_t>(body)) = multiplier;
++  }
++
++ private:
++  std::array<std::array<std::optional<double>, 4>, 6> cells_{};
++};
++
++}  // namespace florr::world
+diff --git a/server/world/combat_types_data.inc b/server/world/combat_types_data.inc
+new file mode 100644
+index 0000000..c5c4787
+--- /dev/null
++++ b/server/world/combat_types_data.inc
+@@ -0,0 +1,173 @@
++// Generated by tools/catalog/generate_combat_types.py; do not edit.
++// Public client snapshot: cf6185d2dc13ee53eb001bc77cf608c2106c6e61.
++// catalog-types.csv SHA-256: 3fa6f18db13b5a1f91f24bfbac35796479f0deaef2a3952d4e677bc4e8256688.
++// Each character indexes an exact client rarity; '?' is unobserved.
++// Attack: normal/soft/blunt/pierce/lightning. Body: normal/soft/tough/armored.
++// Poison is a separate periodic attack path, not an exported Damage label.
++constexpr auto petal_labels = [] {
++  std::array<LabelsByRarity, 119> result{};
++  result[static_cast<std::size_t>(Petal::basic)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::light)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::rock)] = {"nnnnnnnnn?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Petal::rose)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::stinger)] = {"ppppp?ppp?", "nnnnn?nnn?"};
++  result[static_cast<std::size_t>(Petal::iris)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::wing)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::missile)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::grapes)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::cactus)] = {"ppppppppp?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Petal::faster)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::bubble)] = {"??????????", "n?????????"};
++  result[static_cast<std::size_t>(Petal::pollen)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::dandelion)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::beetle_egg)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::heavy)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Petal::yin_yang)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::web)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::honey)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::leaf)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::salt)] = {"nnnnnnnnnn", "nnnnnnnnnn"};
++  result[static_cast<std::size_t>(Petal::rice)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::corn)] = {"bbbbbbbbb?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Petal::sand)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::pincer)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::yucca)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::magnet)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::yggdrasil)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::starfish)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::pearl)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Petal::lightning)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::jelly)] = {"sssssssss?", "sssssssss?"};
++  result[static_cast<std::size_t>(Petal::claw)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::shell)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Petal::dahlia)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::uranium)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::soil)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::fang)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::peas)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::clover)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::powder)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::orange)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::ant_egg)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::poo)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::bulb)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::cotton)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::carrot)] = {"nnnnnnnnn?", "sssssssss?"};
++  result[static_cast<std::size_t>(Petal::bone)] = {"bbbbbbbbb?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Petal::plank)] = {"bbbbbbbbb?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Petal::tomato)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::mark)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::rubber)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::blood_stinger)] = {"ppppp?ppp?", "nnnnn?nnn?"};
++  result[static_cast<std::size_t>(Petal::bur)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::ankh)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::dice)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::talisman)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::amulet)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::compass)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::coin)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::chip)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::moon)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Petal::glass)] = {"ppppppppp?", "??????????"};
++  result[static_cast<std::size_t>(Petal::orb)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::blueberries)] = {"lllllllll?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::magic_stinger)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::magic_leaf)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::magic_cactus)] = {"ppppppppp?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Petal::magic_missile)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::coral)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::mjolnir)] = {"pppppppppl", "nnnnnnnnnn"};
++  result[static_cast<std::size_t>(Petal::mecha_missile)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::wax)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::golden_leaf)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::cog)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::monstera)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::laser)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::domino)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::triangle)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::electric_web)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::sawblade)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::clay)] = {"??????????", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::dust)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::broccoli)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::lentil)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::dead_leaf)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Petal::bean)] = {"??????????", "nnnnnnnnn?"};
++  return result;
++}();
++
++constexpr auto mob_labels = [] {
++  std::array<LabelsByRarity, 85> result{};
++  result[static_cast<std::size_t>(Mob::rock)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::cactus)] = {"ppppppppp?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Mob::ladybug)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::bee)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::ant_baby)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::ant_worker)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::ant_soldier)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::ant_queen)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::ant_hole)] = {"nnnnnnnnn?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Mob::beetle)] = {"ppppppppp?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::hornet)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::centipede)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::centipede_evil)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::centipede_desert)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::square)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::ladybug_dark)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::ladybug_shiny)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::spider)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::scorpion)] = {"ppppppppp?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::fire_ant_soldier)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::sandstorm)] = {"sssssssss?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::bubble)] = {"sssssssss?", "sssssssss?"};
++  result[static_cast<std::size_t>(Mob::bumble_bee)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::shell)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::starfish)] = {"nnnnnnnnn?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Mob::crab)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::jellyfish)] = {"llllllllll", "ssssssssss"};
++  result[static_cast<std::size_t>(Mob::digger)] = {"bbbbbbbbb?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Mob::sponge)] = {"sssssssss?", "sssssssss?"};
++  result[static_cast<std::size_t>(Mob::leech)] = {"ppppppppp?", "sssssssss?"};
++  result[static_cast<std::size_t>(Mob::dandelion)] = {"sssssssss?", "sssssssss?"};
++  result[static_cast<std::size_t>(Mob::fire_ant_baby)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::fire_ant_worker)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::fire_ant_queen)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::ant_egg)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::fire_ant_egg)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::fly)] = {"nnnnnnnnn?", "sssssssss?"};
++  result[static_cast<std::size_t>(Mob::leafbug)] = {"nnnnnnnnn?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::mantis)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::termite_baby)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::termite_worker)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::termite_soldier)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::termite_overmind)] = {"bbbbbbbbb?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Mob::termite_egg)] = {"bbbbbbbbb?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::bush)] = {"sssssssss?", "sssssssss?"};
++  result[static_cast<std::size_t>(Mob::roach)] = {"nnnnnnnnn?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Mob::moth)] = {"sssssssss?", "sssssssss?"};
++  result[static_cast<std::size_t>(Mob::firefly)] = {"ssssssssss", "ssssssssss"};
++  result[static_cast<std::size_t>(Mob::beetle_hel)] = {"ppppppppp?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::wasp)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::spider_hel)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::centipede_hel)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::wasp_hel)] = {"ppppppppp?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::gambler)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::firefly_magic)] = {"ssssssssss", "ssssssssss"};
++  result[static_cast<std::size_t>(Mob::beetle_nazar)] = {"ppppppppp?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::worm)] = {"nnnnnnnnn?", "sssssssss?"};
++  result[static_cast<std::size_t>(Mob::mecha_flower)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::wasp_mecha)] = {"ppppppppp?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::spider_mecha)] = {"lllllllll?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::leafbug_shiny)] = {"nnnnnnnnn?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::crab_mecha)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::assembler)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::barrel)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::beetle_mummy)] = {"pppppppppp", "aaaaaaaaaa"};
++  result[static_cast<std::size_t>(Mob::beetle_pharaoh)] = {"pppppppppp", "aaaaaaaaaa"};
++  result[static_cast<std::size_t>(Mob::tomb)] = {"bbbbbbbbb?", "aaaaaaaaa?"};
++  result[static_cast<std::size_t>(Mob::silverfish)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::garbage)] = {"nnnnnnnnn?", "ttttttttt?"};
++  result[static_cast<std::size_t>(Mob::ant_soldier_diver)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  result[static_cast<std::size_t>(Mob::ghost)] = {"nnnnnnnnn?", "nnnnnnnnn?"};
++  return result;
++}();
+diff --git a/server/world/petal_abilities.cpp b/server/world/petal_abilities.cpp
+index 1bda1f1..2e30458 100644
+--- a/server/world/petal_abilities.cpp
++++ b/server/world/petal_abilities.cpp
+@@ -778,6 +778,12 @@ void WorldInstance::update_petals(double dt) {
+           projectile_profile.chain_damage = projectile_profile.damage;
+           projectile_profile.poison_on_hit = attribute("poison", 0);
+           projectile_profile.poison_seconds = projectile_profile.poison_on_hit > 0 ? 3.0 : 0;
++          // Grapes export Poison as [total, DPS], not a scalar. The catalog
++          // normalizes that pair; leave poison out of the direct multiplier.
++          if (combat_rules_.typed_petal_projectiles && slot.kind == Petal::grapes) {
++            projectile_profile.poison_on_hit = attribute("poison_per_second", 0);
++            projectile_profile.poison_seconds = attribute("poison_duration_seconds", 0);
++          }
+           projectile_profile.homing = behavior_value.param("homing", 0) > 0;
+           projectile_profile.effect_radius = behavior_value.param("homingRange", 500);
+           if (store_.find(projectile)) {
+diff --git a/server/world/petal_hitbox_data.inc b/server/world/petal_hitbox_data.inc
+new file mode 100644
+index 0000000..501739d
+--- /dev/null
++++ b/server/world/petal_hitbox_data.inc
+@@ -0,0 +1,233 @@
++// Generated by tools/mobs/generate_petal_hitboxes.py. Do not edit.
++// Coordinates are SVG-relative, not recovered server constants.
++
++static_assert(client_mob(Mob::bee) == 4);
++constexpr std::array<HitboxCapsule, 3> bee{{
++  {{0.00000000, 0.00000000}, {0.00000000, 0.00000000}, 0.89997406},
++  {{-0.43998004, 0.00000000}, {0.43998004, 0.00000000}, 0.79396079},
++  {{-0.67997624, 0.00000000}, {0.67997624, 0.00000000}, 0.61998109},
++}};
++static_assert(client_mob(Mob::ant_worker) == 6);
++constexpr std::array<HitboxCapsule, 2> ant_worker{{
++  {{-0.39999620, 0.00000014}, {-0.39999620, 0.00000014}, 0.67500273},
++  {{0.40000385, 0.00000000}, {0.40000385, 0.00000000}, 0.87500076},
++}};
++static_assert(client_mob(Mob::ant_soldier) == 7);
++constexpr std::array<HitboxCapsule, 2> ant_soldier{{
++  {{-0.39999620, 0.00000014}, {-0.39999620, 0.00000014}, 0.67500273},
++  {{0.40000385, 0.00000000}, {0.40000385, 0.00000000}, 0.87500076},
++}};
++static_assert(client_mob(Mob::ant_queen) == 8);
++constexpr std::array<HitboxCapsule, 3> ant_queen{{
++  {{-0.62500751, 0.00000000}, {-0.62500751, 0.00000000}, 0.83751021},
++  {{0.00000000, 0.00000000}, {0.00000000, 0.00000000}, 0.71252173},
++  {{0.62500751, 0.00000000}, {0.62500751, 0.00000000}, 0.61250736},
++}};
++static_assert(client_mob(Mob::beetle) == 10);
++constexpr std::array<HitboxCapsule, 1> beetle{{
++  {{-0.25000069, 0.00000000}, {0.25000069, 0.00000000}, 0.83750295},
++}};
++static_assert(client_mob(Mob::hornet) == 11);
++constexpr std::array<HitboxCapsule, 3> hornet{{
++  {{-0.00000012, -0.00000012}, {-0.00000012, -0.00000012}, 0.97502508},
++  {{-0.47667099, 0.00000000}, {0.47667099, 0.00000000}, 0.86018790},
++  {{-0.73668102, 0.00000000}, {0.73668102, 0.00000000}, 0.67168274},
++}};
++static_assert(client_mob(Mob::square) == 18);
++constexpr std::array<HitboxCapsule, 5> square{{
++  {{0.00000000, 0.00000000}, {0.00000000, 0.00000000}, 0.91333977},
++  {{-0.68834134, -0.68834134}, {-0.68834134, 0.68834134}, 0.22499844},
++  {{0.68834134, -0.68834134}, {0.68834134, 0.68834134}, 0.22499844},
++  {{-0.68834134, -0.68834134}, {0.68834134, -0.68834134}, 0.22499844},
++  {{-0.68834134, 0.68834134}, {0.68834134, 0.68834134}, 0.22499844},
++}};
++static_assert(client_mob(Mob::scorpion) == 22);
++constexpr std::array<HitboxCapsule, 3> scorpion{{
++  {{-0.31250324, 0.00000000}, {-0.01249734, 0.00000000}, 0.84998955},
++  {{0.53750184, 0.00000000}, {0.53750184, 0.00000000}, 0.54999530},
++  {{-1.01249372, 0.11249154}, {-1.01249372, -0.11249154}, 0.27499571},
++}};
++static_assert(client_mob(Mob::fire_ant_soldier) == 23);
++constexpr std::array<HitboxCapsule, 2> fire_ant_soldier{{
++  {{-0.39999620, 0.00000014}, {-0.39999620, 0.00000014}, 0.67500273},
++  {{0.40000385, 0.00000000}, {0.40000385, 0.00000000}, 0.87500076},
++}};
++static_assert(client_mob(Mob::bumble_bee) == 27);
++constexpr std::array<HitboxCapsule, 1> bumble_bee{{
++  {{-0.20726531, 0.00000000}, {0.20726531, 0.00000000}, 0.97453696},
++}};
++static_assert(client_mob(Mob::shell) == 28);
++constexpr std::array<HitboxCapsule, 3> shell{{
++  {{-0.26999844, 0.00000000}, {0.29267044, -0.47499930}, 0.46666422},
++  {{-0.26999844, 0.00000000}, {0.29267044, 0.47499315}, 0.46666656},
++  {{0.20000294, 0.00000000}, {0.20000294, 0.00000000}, 0.78332751},
++}};
++static_assert(client_mob(Mob::starfish) == 29);
++constexpr std::array<HitboxCapsule, 5> starfish{{
++  {{0.00000000, 0.00000000}, {1.30002919, 0.00000000}, 0.37501190},
++  {{0.00000000, 0.00001005}, {0.40173529, 1.23639154}, 0.37500927},
++  {{-1.05172978, 0.76413423}, {0.00000000, 0.00000000}, 0.37501101},
++  {{-1.05172978, -0.76412418}, {0.00000000, -0.00001005}, 0.37500288},
++  {{0.00000000, 0.00000000}, {0.40173529, -1.23639154}, 0.37500772},
++}};
++static_assert(client_mob(Mob::crab) == 30);
++constexpr std::array<HitboxCapsule, 1> crab{{
++  {{0.00000000, -0.20000230}, {0.00000600, 0.20000230}, 0.79998820},
++}};
++static_assert(client_mob(Mob::fire_ant_worker) == 38);
++constexpr std::array<HitboxCapsule, 2> fire_ant_worker{{
++  {{-0.39999620, 0.00000014}, {-0.39999620, 0.00000014}, 0.67500273},
++  {{0.40000385, 0.00000000}, {0.40000385, 0.00000000}, 0.87500076},
++}};
++static_assert(client_mob(Mob::fire_ant_queen) == 39);
++constexpr std::array<HitboxCapsule, 3> fire_ant_queen{{
++  {{-0.62500751, 0.00000000}, {-0.62500751, 0.00000000}, 0.83751021},
++  {{0.00000000, 0.00000000}, {0.00000000, 0.00000000}, 0.71252173},
++  {{0.62500751, 0.00000000}, {0.62500751, 0.00000000}, 0.61250736},
++}};
++static_assert(client_mob(Mob::leafbug) == 43);
++constexpr std::array<HitboxCapsule, 3> leafbug{{
++  {{-0.05000481, 0.00000000}, {0.40000584, 0.00000000}, 0.79000745},
++  {{0.70000190, 0.00000120}, {0.70000190, 0.00000120}, 0.66000231},
++  {{-0.57501373, 0.00000000}, {-0.57501373, 0.00000000}, 0.52500601},
++}};
++static_assert(client_mob(Mob::mantis) == 44);
++constexpr std::array<HitboxCapsule, 3> mantis{{
++  {{-0.20000513, 0.00000000}, {0.15000385, 0.00000000}, 0.84000209},
++  {{-0.69999364, 0.00000000}, {-0.69999364, 0.00000000}, 0.64999641},
++  {{0.62500387, 0.00000065}, {0.62500387, 0.00000065}, 0.62500015},
++}};
++static_assert(client_mob(Mob::termite_worker) == 46);
++constexpr std::array<HitboxCapsule, 2> termite_worker{{
++  {{-0.39999620, 0.00000014}, {-0.39999620, 0.00000014}, 0.67500273},
++  {{0.40000385, 0.00000000}, {0.40000385, 0.00000000}, 0.87500076},
++}};
++static_assert(client_mob(Mob::termite_soldier) == 47);
++constexpr std::array<HitboxCapsule, 2> termite_soldier{{
++  {{-0.39999620, 0.00000014}, {-0.39999620, 0.00000014}, 0.67500273},
++  {{0.40000385, 0.00000000}, {0.40000385, 0.00000000}, 0.87500076},
++}};
++static_assert(client_mob(Mob::bush) == 51);
++constexpr std::array<HitboxCapsule, 5> bush{{
++  {{0.00000000, 0.00000000}, {0.71329845, 0.23175951}, 0.43333738},
++  {{0.00000000, 0.00000000}, {0.00000000, 0.75000565}, 0.43332966},
++  {{-0.71329845, 0.23175951}, {0.00000000, 0.00000710}, 0.43333400},
++  {{-0.44084150, -0.60676944}, {0.00000000, 0.00000000}, 0.43333130},
++  {{-0.00000710, 0.00000000}, {0.44084150, -0.60676944}, 0.43333417},
++}};
++static_assert(client_mob(Mob::roach) == 52);
++constexpr std::array<HitboxCapsule, 1> roach{{
++  {{-0.29000119, 0.00000000}, {0.37498831, 0.00000000}, 0.85499282},
++}};
++static_assert(client_mob(Mob::firefly) == 54);
++constexpr std::array<HitboxCapsule, 1> firefly{{
++  {{-0.48000211, 0.00000000}, {0.48000211, 0.00000000}, 0.70000897},
++}};
++static_assert(client_mob(Mob::beetle_hel) == 55);
++constexpr std::array<HitboxCapsule, 1> beetle_hel{{
++  {{-0.25000069, 0.00000000}, {0.25000069, 0.00000000}, 0.83750295},
++}};
++static_assert(client_mob(Mob::wasp) == 56);
++constexpr std::array<HitboxCapsule, 3> wasp{{
++  {{-0.00000012, -0.00000012}, {-0.00000012, -0.00000012}, 0.97502508},
++  {{-0.47667099, 0.00000000}, {0.47667099, 0.00000000}, 0.86018790},
++  {{-0.73668102, 0.00000000}, {0.73668102, 0.00000000}, 0.67168274},
++}};
++static_assert(client_mob(Mob::wasp_hel) == 61);
++constexpr std::array<HitboxCapsule, 4> wasp_hel{{
++  {{-0.45499869, -0.21018493}, {-0.45499049, 0.21016852}, 0.68682972},
++  {{-0.84283173, -0.14947578}, {-0.84283173, 0.14949219}, 0.51132694},
++  {{-0.18417024, 0.48532866}, {0.16900116, -0.48750270}, 0.48100122},
++  {{-0.18417024, -0.48532866}, {0.16900116, 0.48750270}, 0.48100402},
++}};
++static_assert(client_mob(Mob::firefly_magic) == 65);
++constexpr std::array<HitboxCapsule, 1> firefly_magic{{
++  {{-0.48000211, 0.00000000}, {0.48000211, 0.00000000}, 0.70000897},
++}};
++static_assert(client_mob(Mob::wasp_mecha) == 71);
++constexpr std::array<HitboxCapsule, 3> wasp_mecha{{
++  {{-0.00000012, -0.00000012}, {-0.00000012, -0.00000012}, 0.97502508},
++  {{-0.47667099, 0.00000000}, {0.47667099, 0.00000000}, 0.86018790},
++  {{-0.73668102, 0.00000000}, {0.73668102, 0.00000000}, 0.67168274},
++}};
++static_assert(client_mob(Mob::leafbug_shiny) == 73);
++constexpr std::array<HitboxCapsule, 3> leafbug_shiny{{
++  {{-0.05000481, 0.00000000}, {0.40000584, 0.00000000}, 0.79000745},
++  {{0.70000190, 0.00000120}, {0.70000190, 0.00000120}, 0.66000231},
++  {{-0.57501373, 0.00000000}, {-0.57501373, 0.00000000}, 0.52500601},
++}};
++static_assert(client_mob(Mob::crab_mecha) == 74);
++constexpr std::array<HitboxCapsule, 1> crab_mecha{{
++  {{0.00000000, -0.20000230}, {0.00000600, 0.20000230}, 0.79998820},
++}};
++static_assert(client_mob(Mob::assembler) == 75);
++constexpr std::array<HitboxCapsule, 5> assembler{{
++  {{0.00000673, 0.00000000}, {0.00000673, 0.00000000}, 0.90001009},
++  {{-0.67779228, 0.67777811}, {-0.67778520, -0.67777811}, 0.22223145},
++  {{0.67778520, -0.67777811}, {0.67778520, 0.67777811}, 0.22223499},
++  {{-0.67777811, -0.67778520}, {0.67777811, -0.67778520}, 0.22223499},
++  {{-0.67777811, 0.67778520}, {0.67777811, 0.67779228}, 0.22223145},
++}};
++static_assert(client_mob(Mob::beetle_mummy) == 77);
++constexpr std::array<HitboxCapsule, 1> beetle_mummy{{
++  {{-0.25000069, 0.00000000}, {0.25000069, 0.00000000}, 0.83750295},
++}};
++static_assert(client_mob(Mob::beetle_pharaoh) == 78);
++constexpr std::array<HitboxCapsule, 1> beetle_pharaoh{{
++  {{-0.25000069, 0.00000000}, {0.25000069, 0.00000000}, 0.83750295},
++}};
++static_assert(client_mob(Mob::tomb) == 79);
++constexpr std::array<HitboxCapsule, 1> tomb{{
++  {{-0.34749934, 0.00000000}, {0.34749934, 0.00000000}, 0.85999637},
++}};
++static_assert(client_mob(Mob::silverfish) == 80);
++constexpr std::array<HitboxCapsule, 2> silverfish{{
++  {{-0.09998703, 0.00000000}, {0.36999653, -0.00000730}, 0.82999014},
++  {{-0.61666088, 0.00000000}, {-0.61666088, 0.00000000}, 0.59999881},
++}};
++static_assert(client_mob(Mob::ant_soldier_diver) == 82);
++constexpr std::array<HitboxCapsule, 2> ant_soldier_diver{{
++  {{-0.39999620, 0.00000014}, {-0.39999620, 0.00000014}, 0.67500273},
++  {{0.40000385, 0.00000000}, {0.40000385, 0.00000000}, 0.87500076},
++}};
++
++[[nodiscard]] constexpr MobHitbox find_hitbox(Mob kind) {
++  switch (kind) {
++    case Mob::bee: return {bee, 1.29995734};
++    case Mob::ant_worker: return {ant_worker, 1.27500463};
++    case Mob::ant_soldier: return {ant_soldier, 1.27500463};
++    case Mob::ant_queen: return {ant_queen, 1.46251773};
++    case Mob::beetle: return {beetle, 1.08750365};
++    case Mob::hornet: return {hornet, 1.40836377};
++    case Mob::square: return {square, 1.19846011};
++    case Mob::scorpion: return {scorpion, 1.29371938};
++    case Mob::fire_ant_soldier: return {fire_ant_soldier, 1.27500463};
++    case Mob::bumble_bee: return {bumble_bee, 1.18180228};
++    case Mob::shell: return {shell, 1.02458925};
++    case Mob::starfish: return {starfish, 1.67504110};
++    case Mob::crab: return {crab, 0.99999052};
++    case Mob::fire_ant_worker: return {fire_ant_worker, 1.27500463};
++    case Mob::fire_ant_queen: return {fire_ant_queen, 1.46251773};
++    case Mob::leafbug: return {leafbug, 1.36000423};
++    case Mob::mantis: return {mantis, 1.34999006};
++    case Mob::termite_worker: return {termite_worker, 1.27500463};
++    case Mob::termite_soldier: return {termite_soldier, 1.27500463};
++    case Mob::bush: return {bush, 1.18334216};
++    case Mob::roach: return {roach, 1.22998115};
++    case Mob::firefly: return {firefly, 1.18001109};
++    case Mob::beetle_hel: return {beetle_hel, 1.08750365};
++    case Mob::wasp: return {wasp, 1.40836377};
++    case Mob::wasp_hel: return {wasp_hel, 1.36731366};
++    case Mob::firefly_magic: return {firefly_magic, 1.18001109};
++    case Mob::wasp_mecha: return {wasp_mecha, 1.40836377};
++    case Mob::leafbug_shiny: return {leafbug_shiny, 1.36000423};
++    case Mob::crab_mecha: return {crab_mecha, 0.99999052};
++    case Mob::assembler: return {assembler, 1.18076448};
++    case Mob::beetle_mummy: return {beetle_mummy, 1.08750365};
++    case Mob::beetle_pharaoh: return {beetle_pharaoh, 1.08750365};
++    case Mob::tomb: return {tomb, 1.20749572};
++    case Mob::silverfish: return {silverfish, 1.21665970};
++    case Mob::ant_soldier_diver: return {ant_soldier_diver, 1.27500463};
++    default: return {};
++  }
++}
+diff --git a/server/world/petal_hitboxes.cpp b/server/world/petal_hitboxes.cpp
+new file mode 100644
+index 0000000..dd209d0
+--- /dev/null
++++ b/server/world/petal_hitboxes.cpp
+@@ -0,0 +1,111 @@
++#include "world/petal_hitboxes.hpp"
++
++#include "world/world_catalog.hpp"
++#include "world/combat_math.hpp"
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <numeric>
++
++namespace florr::world {
++namespace {
++
++#include "world/petal_hitbox_data.inc"
++
++constexpr double relative_tolerance = 0.0001;
++constexpr int max_subdivision_depth = 12;
++
++double cross(core::Vec2 a, core::Vec2 b) {
++  return a.x * b.y - a.y * b.x;
++}
++
++double point_segment_dist2(core::Vec2 point, core::Vec2 start, core::Vec2 end) {
++  const auto nearest = start + (end - start) * segment_fraction(start, end, point);
++  return (point - nearest).squared_length();
++}
++
++double segment_dist2(core::Vec2 p, core::Vec2 q, core::Vec2 a, core::Vec2 b) {
++  const auto pq = q - p;
++  const auto ab = b - a;
++  const auto offset = a - p;
++  const double divisor = cross(pq, ab);
++  if (divisor != 0) {
++    const double t = cross(offset, ab) / divisor;
++    const double u = cross(offset, pq) / divisor;
++    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return 0;
++  }
++  // For parallel, collinear and degenerate segments as well as noncrossing
++  // segments, the minimum occurs at an endpoint of one of the segments.
++  return std::min({point_segment_dist2(p, a, b), point_segment_dist2(q, a, b),
++                   point_segment_dist2(a, p, q), point_segment_dist2(b, p, q)});
++}
++
++core::Vec2 rotate(core::Vec2 v, double c, double s) {
++  return {c * v.x - s * v.y, s * v.x + c * v.y};
++}
++
++bool sweep_capsule(core::Vec2 from, core::Vec2 to, core::Vec2 a, core::Vec2 b,
++                   double radius, double endpoint_radius, double theta_from,
++                   double theta_to, double tolerance, int depth) {
++  const double theta = std::midpoint(theta_from, theta_to);
++  const double c = std::cos(theta);
++  const double s = std::sin(theta);
++  const auto box_a = rotate(a, c, s);
++  const auto box_b = rotate(b, c, s);
++  const double distance = segment_dist2(from, to, box_a, box_b);
++  // Each rotated endpoint moves at most its distance from the origin
++  // times the angle displacement. The same bound holds along the entire
++  // capsule center line. Exact linear sweeps against the static midpoint
++  // shape, dilated/eroded by this bound, reject/accept whole intervals.
++  const double margin = endpoint_radius * std::abs(theta_to - theta_from) * 0.5;
++  const double upper = radius + margin;
++  if (distance >= upper * upper) return false;
++  const double lower = radius - margin;
++  if (lower > 0 && distance < lower * lower) return true;
++  // Only a nearly grazing interval remains ambiguous. Prefer not to lose
++  // a potential contact, with at most 2 * margin of geometric overreach.
++  if (margin <= tolerance || depth >= max_subdivision_depth) return true;
++  const core::Vec2 middle{std::midpoint(from.x, to.x), std::midpoint(from.y, to.y)};
++  return sweep_capsule(from, middle, a, b, radius, endpoint_radius, theta_from, theta,
++                       tolerance, depth + 1) ||
++         sweep_capsule(middle, to, a, b, radius, endpoint_radius, theta, theta_to,
++                       tolerance, depth + 1);
++}
++
++}  // namespace
++
++MobHitbox experimental_mob_hitbox(Mob kind) {
++  return find_hitbox(kind);
++}
++
++core::Aabb swept_disc_bounds(core::Vec2 from, core::Vec2 to, double radius) {
++  return {std::min(from.x, to.x) - radius, std::min(from.y, to.y) - radius,
++          std::max(from.x, to.x) + radius, std::max(from.y, to.y) + radius};
++}
++
++bool swept_mob_hitbox(core::Vec2 petal_from, core::Vec2 petal_to, double petal_radius,
++                      core::Vec2 mob_from, core::Vec2 mob_to, core::Vec2 facing_from,
++                      core::Vec2 facing_to, double target_radius, MobHitbox shape) {
++  if (shape.parts.empty() || !facing_from.finite() || !facing_to.finite() ||
++      facing_from.squared_length() == 0 || facing_to.squared_length() == 0) {
++    return swept_overlap(petal_from, petal_to, mob_from, mob_to, petal_radius + target_radius);
++  }
++  const auto from = petal_from - mob_from;
++  const auto to = petal_to - mob_to;
++  const double theta_from = std::atan2(facing_from.y, facing_from.x);
++  const double theta_to = theta_from + std::remainder(
++      std::atan2(facing_to.y, facing_to.x) - theta_from, tau);
++  for (const auto& part : shape.parts) {
++    const auto a = part.a * target_radius;
++    const auto b = part.b * target_radius;
++    if (sweep_capsule(from, to, a, b, part.radius * target_radius + petal_radius,
++                      std::max(a.length(), b.length()), theta_from, theta_to,
++                      target_radius * relative_tolerance, 0)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++}  // namespace florr::world
+diff --git a/server/world/petal_hitboxes.hpp b/server/world/petal_hitboxes.hpp
+new file mode 100644
+index 0000000..87ca7dd
+--- /dev/null
++++ b/server/world/petal_hitboxes.hpp
+@@ -0,0 +1,30 @@
++#pragma once
++
++#include "core/math.hpp"
++#include "world/catalog_registry.hpp"
++
++#include <span>
++
++namespace florr::world {
++
++// Endpoints are a center line; identical endpoints represent a circle.
++struct HitboxCapsule {
++  core::Vec2 a;
++  core::Vec2 b;
++  double radius;
++};
++
++struct MobHitbox {
++  std::span<const HitboxCapsule> parts;
++  // Bounds every orientation from the diagram origin in normalized units.
++  double bound_ratio{};
++};
++
++[[nodiscard]] MobHitbox experimental_mob_hitbox(Mob kind);
++[[nodiscard]] core::Aabb swept_disc_bounds(core::Vec2 from, core::Vec2 to, double radius);
++[[nodiscard]] bool swept_mob_hitbox(core::Vec2 petal_from, core::Vec2 petal_to,
++                                    double petal_radius, core::Vec2 mob_from, core::Vec2 mob_to,
++                                    core::Vec2 facing_from, core::Vec2 facing_to,
++                                    double target_radius, MobHitbox shape);
++
++}  // namespace florr::world
+diff --git a/server/world/world_instance.cpp b/server/world/world_instance.cpp
+index d7a4b23..44c1f7f 100644
+--- a/server/world/world_instance.cpp
++++ b/server/world/world_instance.cpp
+@@ -2004,6 +2004,9 @@ void WorldInstance::step(double dt) {
+   for (auto& [entity, value] : profiles_) {
+     if (const auto* body = store_.find(entity)) {
+       value.previous_position = body->position;
++      if (combat_rules_.experimental_petal_hitboxes && value.kind == EntityKind::mob) {
++        value.previous_facing = body->facing;
++      }
+     }
+   }
+   // Continuous Web contact is recomputed before either flowers or mobs move;
+diff --git a/server/world/world_instance.hpp b/server/world/world_instance.hpp
+index 90e6715..c58e938 100644
+--- a/server/world/world_instance.hpp
++++ b/server/world/world_instance.hpp
+@@ -8,6 +8,7 @@
+ #include "sim/player_input.hpp"
+ #include "sim/player_session.hpp"
+ #include "world/behavior_types.hpp"
++#include "world/combat_types.hpp"
+ #include "world/garden_map.hpp"
+ #include "world/status_effects.hpp"
+ #include "world/talents.hpp"
+@@ -78,6 +79,9 @@ struct CombatRules {
+   double rose_heal{7.5};
+   double respawn_protection{5};
+   double transfer_protection{2};
++  MatchupMultipliers matchups{};
++  bool experimental_petal_hitboxes{};
++  bool typed_petal_projectiles{};
+ };
+ 
+ struct SpongeDamage {
+@@ -119,6 +123,7 @@ struct EntityProfile {
+   // velocity when calculating the next contact impulse.
+   core::Vec2 knockback_displacement;
+   core::Vec2 previous_position;
++  core::Vec2 previous_facing{1, 0};
+   // Last position checked against this instance's immutable terrain. Revalidate
+   // the current radius and mob-only restrictions before using it for recovery.
+   core::Vec2 reachable_position;
+@@ -348,6 +353,9 @@ struct WorldEvent {
+   // Native feedback retains overkill; value remains the actual health delta.
+   double hit_damage{};
+   DamageKind damage_kind{DamageKind::physical};
++  // Diagnostic metadata only; never projected into the frozen client protocol.
++  std::optional<AttackType> attack_type{};
++  std::optional<BodyType> body_type{};
+ };
+ 
+ struct DroppedItem {
+@@ -396,6 +404,8 @@ struct DamageEvent {
+   bool armor_debuff_stacks{};
+   core::EntityId contact_petal;
+   core::EntityId contact_mob;
++  // Single-use projectile entities can expire before queued HP settlement.
++  std::optional<AttackType> projectile_attack{};
+ };
+ 
+ enum class JoinSpawn { regular, respawn, garden_respawn };
+diff --git a/tools/candidate/private-beta.mjs b/tools/candidate/private-beta.mjs
+new file mode 100644
+index 0000000..b32190d
+--- /dev/null
++++ b/tools/candidate/private-beta.mjs
+@@ -0,0 +1,185 @@
++import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
++import { once } from 'node:events';
++import { lstat, readFile } from 'node:fs/promises';
++import http from 'node:http';
++import https from 'node:https';
++import { pathToFileURL } from 'node:url';
++import { parseArgs } from 'node:util';
++import { startCandidateLocalGateway } from './local-gateway.mjs';
++
++const secretPattern=/^[A-Za-z0-9_-]{32}$/;
++const cookieName='__Host-florr-beta';
++const sockets=new Set(['/world/socket/world-map-0','/world/socket/world-latency']);
++const assets=new Set(['/', '/bootstrap.js','/client.js','/client.wasm','/world/discovery/server/world-map-0',
++  '/world/discovery/endpoint/latency/findEach/',
++  ...Array.from({length:10},(_,i)=>'/world/discovery/endpoint/florrio-map-'+i+'-green/findEach/')]);
++const loginPage=`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
++<meta name="viewport" content="width=device-width,initial-scale=1"><title>Florr 新版试玩</title>
++<style>body{font:16px system-ui;background:#22252a;color:#fff;max-width:24rem;margin:12vh auto;padding:1.25rem}
++label,input,button{display:block}input,button{font:inherit;box-sizing:border-box;width:100%;margin-top:.7rem;padding:.7rem;border-radius:.5rem}</style>
++<h1>Florr 新版试玩</h1><p>仅供受邀玩家测试。进度不与旧服共用。</p>
++<form method="post" action="/beta/login"><label>试玩访问码
++<input name="code" type="password" required maxlength="32" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
++<button>进入新版</button></form></html>`;
++const noCache={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
++const equal=(a,b)=> typeof a==='string' && secretPattern.test(a) && timingSafeEqual(Buffer.from(a),Buffer.from(b));
++
++export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls,legacyPaths}={}) {
++  const outside=new URL(origin), upstream=new URL(gateway);
++  if (outside.protocol!=='https:' || outside.origin!==origin || !secretPattern.test(code) ||
++      upstream.protocol!=='http:' || upstream.hostname!=='localhost' || upstream.origin!==gateway || !upstream.port)
++    throw new Error('Expected exact HTTPS origin, a random access code and a loopback gateway');
++  // The legacy launcher passes only the pinned manifest and fixed safe routes.
++  const allowedAssets=new Set(assets);
++  if (legacyPaths !== undefined) {
++    if (!Array.isArray(legacyPaths) || legacyPaths.length > 512 ||
++        legacyPaths.some(p=>typeof p!=='string'||!/^\/[-\w./]+$/.test(p)||p.includes('..')||
++          p.startsWith('/internal/')||p.startsWith('/world/test/')||
++          p.startsWith('/world/admin')||p.startsWith('/world/account')))
++      throw new Error('Invalid isolated legacy preview asset route');
++    for(const route of legacyPaths) allowedAssets.add(route);
++  }
++  const maxAge=2*60*60;
++  const sameHost=req=>req.headersDistinct.host?.length===1 && req.headers.host===outside.host;
++  const sameOrigin=req=>req.headersDistinct.origin?.length===1 && req.headers.origin===origin;
++  let session=null;
++  const connectionSet=new Set(), activeSockets=new Set();
++  const authenticated=req=>{
++    if (!session || Date.now()>=session.expires) return false;
++    const matches=(req.headers.cookie||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'='));
++    return matches.length===1 && equal(matches[0].slice(cookieName.length+1),session.token);
++  };
++  const reply=(res,status,headers={},body='')=>res.writeHead(status,{...noCache,...headers}).end(body);
++  const forceClose=()=>{ for (const socket of activeSockets) socket.destroy(); };
++  const onRequest=async(req,res)=>{
++    if (!sameHost(req) || (req.headersDistinct.origin && !sameOrigin(req))) return reply(res,403);
++    if (req.url==='/beta/login' && req.method==='POST') {
++      if (!sameOrigin(req) || req.headers['content-type']!=='application/x-www-form-urlencoded') return reply(res,403);
++      let payload='';
++      try {
++        for await (const part of req.setEncoding('utf8')) {
++          payload+=part;
++          if (payload.length>42) break;
++        }
++        if (!/^code=[A-Za-z0-9_-]{32}$/.test(payload) || !equal(payload.slice(5),code)) return reply(res,403);
++      } catch { req.destroy(); return; }
++      forceClose();
++      session={token:randomBytes(24).toString('base64url'),expires:Date.now()+maxAge*1000};
++      return reply(res,303,{Location:'/', 'Set-Cookie':cookieName+'='+session.token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+maxAge});
++    }
++    if (!['GET','HEAD'].includes(req.method)) return reply(res,405);
++    if (!allowedAssets.has(req.url)) return reply(res,404);
++    if (!authenticated(req)) {
++      if (req.url!=='/') return reply(res,401);
++      // no-referrer makes a browser form's Origin opaque in Chromium.
++      // Limit the login referrer to this exact origin instead.
++      return reply(res,200,{'Referrer-Policy':'same-origin','Content-Type':'text/html; charset=utf-8','Content-Security-Policy':
++        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"},
++        req.method==='HEAD'?'':loginPage);
++    }
++    const proxy=http.request({host:'127.0.0.1',port:upstream.port,path:req.url,method:req.method,
++      headers:{Host:upstream.host},agent:false},remote=>{
++      if (res.destroyed) return remote.destroy();
++      const headers={...noCache};
++      for (const field of ['content-length','content-type','cross-origin-resource-policy'])
++        if (remote.headers[field]) headers[field]=remote.headers[field];
++      if (remote.headers['content-security-policy'])
++        headers['Content-Security-Policy']=remote.headers['content-security-policy']
++          .replace('ws://'+upstream.host,'wss://'+outside.host)
++          .replace(/connect-src 'self'(?=;)/,"connect-src 'self' wss://"+outside.host);
++      res.writeHead(remote.statusCode,headers);
++      remote.on('error',()=>res.destroy());
++      remote.pipe(res);
++    });
++    res.once('close',()=>proxy.destroy());
++    proxy.setTimeout(8000,()=>proxy.destroy());
++    proxy.on('error',()=>{ if (!res.headersSent && !res.destroyed) reply(res,502); else res.destroy(); });
++    proxy.end();
++  };
++  const options={maxHeaderSize:8192,requestTimeout:6000,headersTimeout:5000,keepAliveTimeout:3000};
++  const listener=(req,res)=>onRequest(req,res).catch(()=>{ if (!res.headersSent) reply(res,500); else res.destroy(); });
++  const server=tls ? https.createServer({...options,...tls},listener):http.createServer(options,listener);
++  server.maxConnections=48;
++  server.on('connection', socket=>{
++    connectionSet.add(socket); socket.once('close',()=>connectionSet.delete(socket));
++  });
++  server.on('upgrade',(req,client,head)=>{
++    const deny=(status='403 Forbidden')=>client.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
++    const key=req.headers['sec-websocket-key'];
++    if (req.method!=='GET' || !sameOrigin(req) || !sameHost(req) || !authenticated(req) ||
++        !sockets.has(req.url) || req.headers.upgrade?.toLowerCase()!=='websocket' || head.length ||
++        req.headersDistinct['sec-websocket-protocol'] || req.headers['sec-websocket-version']!=='13' ||
++        req.headersDistinct['sec-websocket-key']?.length!==1 || !/^[A-Za-z0-9+/]{22}==$/.test(key)) return deny();
++    if(activeSockets.size>=8) return deny('503 Service Unavailable');
++    activeSockets.add(client);
++    const remaining=session.expires-Date.now();
++    const expiry=setTimeout(()=>client.destroy(),remaining);
++    client.setTimeout(0);
++    const proxy=http.request({host:'127.0.0.1',port:upstream.port,path:req.url,agent:false,headers:{
++      Host:upstream.host, Origin:gateway, Connection:'Upgrade', Upgrade:'websocket',
++      'Sec-WebSocket-Key':key,'Sec-WebSocket-Version':'13',
++    }});
++    let remoteSocket;
++    client.on('error',()=>client.destroy());
++    client.once('close',()=>{ clearTimeout(expiry); activeSockets.delete(client); proxy.destroy(); remoteSocket?.destroy(); });
++    proxy.setTimeout(5000,()=>proxy.destroy());
++    proxy.on('error',()=>{if (!client.destroyed) deny('502 Bad Gateway');});
++    proxy.on('response',response=>{
++      response.resume();
++      if (!client.destroyed) deny(response.statusCode===503?'503 Service Unavailable':'502 Bad Gateway');
++    });
++    proxy.on('upgrade',(res,remote,buffer)=>{
++      remoteSocket=remote;
++      const accept=res.headers['sec-websocket-accept'];
++      const expected=createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
++      if (client.destroyed || res.statusCode!==101 || accept!==expected) {
++        remote.destroy();
++        if (!client.destroyed) deny('502 Bad Gateway');
++        return;
++      }
++      remote.setTimeout(0);
++      remote.on('error',()=>client.destroy());
++      remote.once('close',()=>client.end());
++      client.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'+
++        'Sec-WebSocket-Accept: '+accept+'\r\n\r\n');
++      if (buffer.length) client.write(buffer);
++      client.pipe(remote).pipe(client);
++    });
++    proxy.end();
++  });
++  server.listen(port,'127.0.0.1');
++  await once(server,'listening');
++  return {port:server.address().port,close:()=>new Promise(resolve=>{
++    server.close(resolve);
++    for (const socket of connectionSet) socket.destroy();
++  })};
++}
++
++if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
++  let worker,edge;
++  try {
++    const {values:v}=parseArgs({options:{
++      origin:{type:'string'},'access-code-file':{type:'string'}, assets:{type:'string'},binary:{type:'string'},
++      'save-dir':{type:'string'}, port:{type:'string'}, 'loopback-tls-tunnel':{type:'boolean'},
++    }});
++    if (!v['loopback-tls-tunnel'] || !v['save-dir'] || !/^\d{1,5}$/.test(v.port) || +v.port<1024 || +v.port>65535)
++      throw new Error('Beta requires a dedicated save directory, high port and explicit HTTPS tunnel flag');
++    const codeFile=await lstat(v['access-code-file']);
++    if (!codeFile.isFile() || (codeFile.mode&0o077) || codeFile.size>34)
++      throw new Error('Access-code file must be private and regular');
++    const code=(await readFile(v['access-code-file'],'utf8')).trim();
++    worker=await startCandidateLocalGateway({assets:v.assets,binary:v.binary,saveDirectory:v['save-dir'],betaOrigin:v.origin});
++    edge=await createPrivateBetaEdge({origin:v.origin,code,gateway:worker.url,port:+v.port});
++    console.log('Private beta edge listening on 127.0.0.1:'+edge.port);
++    const close=async()=>{ await edge.close(); await worker.close(); };
++    process.once('SIGTERM',close);
++    process.once('SIGINT',close);
++    await worker.exited;
++    await edge.close();
++  } catch (error) {
++    await edge?.close();
++    await worker?.close();
++    console.error(error.message);
++    process.exitCode=1;
++  }
++}
+diff --git a/tools/client/legacy-combat-preview.mjs b/tools/client/legacy-combat-preview.mjs
+new file mode 100644
+index 0000000..f9082e3
+--- /dev/null
++++ b/tools/client/legacy-combat-preview.mjs
+@@ -0,0 +1,47 @@
++// Independent legacy-wire beta: no live database/admin/account connection.
++import { lstat, readFile } from 'node:fs/promises';
++import path from 'node:path';
++import { pathToFileURL } from 'node:url';
++import { parseArgs } from 'node:util';
++import { startWorldHost } from './serve.mjs';
++import { verifyReference } from './verify.mjs';
++import { createPrivateBetaEdge } from '../candidate/private-beta.mjs';
++
++export async function startLegacyCombatPreview({origin,code,nativeBinary,directory,port,tls,deployedFrontendFile}={}) {
++  if (!path.isAbsolute(directory ?? '') || !path.isAbsolute(nativeBinary ?? ''))
++    throw new Error('Preview requires an absolute state directory and binary');
++  // This deployed client was only verified for the original private server IP.
++  if (deployedFrontendFile && new URL(origin).hostname !== process.env.WORLD_DEPLOYED_FRONTEND_HOST)
++    throw new Error('Deployed client can only be reused on the established Hong Kong IP');
++  const manifest=await verifyReference();
++  const paths=manifest.files.map(f=>f.serveAt).filter(Boolean);
++  paths.push('/local.js','/game-locale.js','/graphics','/combat-preview.js','/world/preview/combat','/world/client-config');
++  const gateway=await startWorldHost({
++    nativeBinary,database:path.join(directory,'combat-preview.sqlite'),
++    combatPreview:true,guestEntry:true,quickStartMaps:true,throttleIdle:true,passwordAccounts:false,deployedFrontendFile,
++  });
++  try {
++    const edge=await createPrivateBetaEdge({origin,code,gateway:new URL(gateway.url).origin,port,tls,legacyPaths:paths});
++    let stopped;
++    return {port:edge.port, close:()=>stopped??=(async()=>{await edge.close(); await gateway.close();})()};
++  }catch(error){await gateway.close();throw error;}
++}
++
++if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
++  try {
++    const {values:v}=parseArgs({options:{
++      origin:{type:'string'}, 'access-code-file':{type:'string'}, 'state-dir':{type:'string'},
++      binary:{type:'string'},port:{type:'string'},'loopback-tls-tunnel':{type:'boolean'},'deployed-frontend':{type:'string'},
++    }});
++    if (!v['loopback-tls-tunnel'] || !/^\d{1,5}$/.test(v.port) || +v.port<1024 || +v.port>65535)
++      throw new Error('An isolated loopback port and HTTPS tunnel are required');
++    const st=await lstat(v['access-code-file']);
++    if (!st.isFile() || (st.mode&0o077) || st.size>34) throw new Error('Use a private access-code file');
++    const beta=await startLegacyCombatPreview({
++      origin:v.origin,code:(await readFile(v['access-code-file'],'utf8')).trim(),
++      nativeBinary:v.binary,directory:v['state-dir'],port:+v.port,deployedFrontendFile:v['deployed-frontend'],
++    });
++    console.log('Legacy client combat preview listening on 127.0.0.1:'+beta.port);
++    for(const sig of ['SIGINT','SIGTERM'])process.once(sig,beta.close);
++  }catch(error){console.error(error.message);process.exitCode=1;}
++}
+diff --git a/tools/client/serve.mjs b/tools/client/serve.mjs
+index 6a9f947..04d1bbd 100644
+--- a/tools/client/serve.mjs
++++ b/tools/client/serve.mjs
+@@ -27,6 +27,8 @@ export async function startWorldHost({
+   throttleIdle = process.env.WORLD_THROTTLE_IDLE === '1',
+   tickMs, publishMs, worldThreads,
+   transport,
++  combatPreview = false,
++  deployedFrontendFile,
+ } = {}) {
+   if (typeof host !== 'string' || (!net.isIP(host) && host !== 'localhost'))
+     throw new Error('Invalid preview host; expected localhost or an IP literal');
+@@ -38,7 +40,10 @@ export async function startWorldHost({
+        (net.isIP(advertised) === 6 && new URL(`http://[${advertised}]/`).hostname === '[::]'))))
+     throw new Error('Invalid advertised IP; expected a non-wildcard IP literal');
+   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid World port');
+-  const flags = [];
++  if (typeof combatPreview !== 'boolean') throw new Error('Invalid combat preview switch');
++  if (combatPreview && (staticOnly || !path.isAbsolute(database) || path.basename(database) !== 'combat-preview.sqlite'))
++    throw new Error('Combat preview requires a distinct absolute combat-preview.sqlite database');
++  const flags = combatPreview ? ['--combat-preview', 'cf6185d2'] : [];
+   for (const [name, value, max] of [
+     ['tick-ms', tickMs, 1_000], ['publish-ms', publishMs, 86_400_000], ['world-threads', worldThreads, 64],
+   ]) {
+@@ -58,6 +63,7 @@ export async function startWorldHost({
+     contentType: 'text/javascript; charset=utf-8',
+   });
+   resources.set('/graphics', { path: 'web/graphics.html', contentType: 'text/html; charset=utf-8' });
++  if (combatPreview) resources.set('/combat-preview.js', {path:'web/combat-preview.js', contentType:'text/javascript; charset=utf-8'});
+   if (passwordAccounts && !staticOnly) {
+     for (const route of ['/register', '/register/', '/register.html'])
+       resources.set(route, { path: 'web/register.html', contentType: 'text/html; charset=utf-8' });
+@@ -65,6 +71,17 @@ export async function startWorldHost({
+     resources.set('/register.js', { path: 'web/register.js', contentType: 'text/javascript' });
+   }
+   const adapted = staticOnly ? null : adaptClient({ guestEntry });
++  let previewScript;
++  if (deployedFrontendFile !== undefined) {
++    if (!combatPreview || !guestEntry || !path.isAbsolute(deployedFrontendFile))
++      throw new Error('Deployed frontend can only be reused in a separate guest combat preview');
++    previewScript = await readFile(deployedFrontendFile);
++    // Exact already deployed private runtime only, not an arbitrary JS injection.
++    if (previewScript.length !== 129242 ||
++        createHash('sha256').update(previewScript).digest('hex') !==
++          'b4505e16a4e95956f014310360753bc57c4e494e409ad41080a05f83734d2382')
++      throw new Error('Unexpected deployed frontend SHA-256');
++  }
+   const originalWasm = await readFile(path.join(root, resources.get('/client.wasm').path));
+   const browserWasm = staticOnly ? originalWasm : adaptWorldWasm(originalWasm, { guestEntry });
+   // Encode once at startup. A version-specific ETag makes repeat opens
+@@ -214,7 +231,7 @@ export async function startWorldHost({
+     try {
+       let body =
+         route === '/client.js' && adapted
+-          ? Buffer.from(adapted.source)
++          ? (previewScript ?? Buffer.from(adapted.source))
+           : await readFile(path.join(root, resource.path));
+       if (route === '/' && adapted)
+         body = Buffer.from(
+@@ -222,7 +239,9 @@ export async function startWorldHost({
+             .toString()
+             .replace(
+               '<script src="/client.js">',
+-              '<script src="/local.js"></script>\n  <script src="/client.js">',
++              '<script src="/local.js"></script>\n  ' +
++              (combatPreview ? '<script defer src="/combat-preview.js"></script>\n  ' : '') +
++              '<script src="/client.js">',
+             ),
+         );
+       response.writeHead(200, {
+diff --git a/web/combat-preview.js b/web/combat-preview.js
+new file mode 100644
+index 0000000..cfb431c
+--- /dev/null
++++ b/web/combat-preview.js
+@@ -0,0 +1,68 @@
++// The old client's native cards are unchanged. This separate preview guide
++// receives the exact table selected by the authoritative WorldInstance.
++(async () => {
++  'use strict';
++  const match = await fetch('/world/preview/combat').catch(() => null);
++  if (!match?.ok) return;
++  const data = await match.json().catch(() => null);
++  const keys = ['normal', 'poison', 'lightning', 'blunt', 'pierce', 'soft'];
++  const bodies = ['normal', 'armored', 'tough', 'soft'];
++  if (data?.profile !== 'cf6185d2' || !keys.every(k => data.multipliers?.[k]?.length === bodies.length)) return;
++  const zh = /^zh\b/i.test(navigator.language);
++  const title = zh ? '属性相克' : 'Type matchups';
++  const display = zh ? {
++    normal:'普通', poison:'剧毒', lightning:'雷电', blunt:'钝击', pierce:'穿刺',
++    soft:'柔软', armored:'护甲', tough:'坚韧',
++  } : {
++    normal:'Normal', poison:'Poison', lightning:'Lightning', blunt:'Blunt', pierce:'Pierce',
++    soft:'Soft', armored:'Armored', tough:'Tough',
++  };
++  const create = (tag, text) => {
++    const node = document.createElement(tag);
++    if (text !== undefined) node.textContent = text;
++    return node;
++  };
++  const launch = create('button', title);
++  launch.type = 'button';
++  launch.style.cssText = 'position:fixed;right:12px;top:max(12px,env(safe-area-inset-top));z-index:50;border:1px solid #727b73;border-radius:9px;background:#253b2d;color:#fff;padding:8px 11px;font:600 14px system-ui';
++  const dialog = create('dialog');
++  dialog.style.cssText = 'box-sizing:border-box;max-width:calc(100vw - 20px);max-height:90dvh;overflow:auto;border:1px solid #727b73;border-radius:12px;background:#1e2b23;color:#fff;padding:14px;font:14px system-ui';
++  dialog.setAttribute('aria-label',title);
++  const heading = create('h2', title);
++  heading.style.cssText = 'margin:0 0 12px;font-size:20px';
++  const table = create('table');
++  table.style.cssText = 'border-collapse:collapse;text-align:center;white-space:nowrap';
++  const header = table.createTHead().insertRow();
++  const setHeader = (row,text,scope) => {
++    const cell=create('th',text);
++    cell.scope=scope;
++    cell.style.cssText='padding:5px 4px;border-bottom:1px solid #4e6758';
++    row.append(cell);
++  };
++  setHeader(header,zh?'攻击 / 体质':'Attack / Body','col');
++  for (const body of bodies) setHeader(header,display[body],'col');
++  const tbody=table.createTBody();
++  for (const attack of keys) {
++    const row=tbody.insertRow();
++    setHeader(row,display[attack],'row');
++    for (const value of data.multipliers[attack]) {
++      const cell=row.insertCell();
++      cell.textContent=value+'%';
++      cell.style.cssText='padding:4px;'+(value>100?'color:#a9f3a1':value<100?'color:#ffc897':'');
++    }
++  }
++  const close=create('button',zh?'返回游戏':'Back to game');
++  close.type='button';
++  close.style.cssText='margin-top:8px;padding:6px 12px;font:inherit';
++  const summary=create('p', zh?'这是测试服使用的倍率，不代表已验证官服的完整结算。':
++    'These are preview server multipliers, not a verified reproduction of live official damage calculations.');
++  summary.style.cssText='max-width:320px;line-height:1.4';
++  for(const node of [launch,dialog]) {
++    for(const name of ['mousedown','mouseup','touchstart','touchend','pointerdown','pointerup'])
++      node.addEventListener(name,event=>event.stopPropagation());
++  }
++  launch.addEventListener('click',()=>dialog.showModal());
++  close.addEventListener('click',()=>dialog.close());
++  dialog.append(heading,table,summary,close);
++  document.body.append(launch,dialog);
++})();

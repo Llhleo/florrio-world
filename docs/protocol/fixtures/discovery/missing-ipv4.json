@@ -1,8 +1,0 @@
-{
-  "servers": {
-    "vultr-miami": {
-      "id": "world-map-0",
-      "ipv6": "::1"
-    }
-  }
-}
