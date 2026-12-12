@@ -39,13 +39,14 @@ struct CandidateEquipObservation {
 };
 
 struct BootstrapObservation {
-  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata };
+  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname };
   Kind kind;
   std::uint32_t epoch;
   std::uint32_t tick_or_sequence;
   std::optional<CandidateControl> control{};
   std::optional<CandidateEquipObservation> equipment{};
   std::uint8_t status{};
+  std::string name{};
 };
 
 struct CandidateObservations {
@@ -128,6 +129,11 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           const auto zoom=command.f32();
           if (!std::isfinite(zoom) || zoom<=0 || zoom>16) return result;
           result.records.push_back({Kind::home_metadata,epoch,sequence});
+          break;
+        }
+        case 91: { // Native permanent nickname: a single NUL-terminated string.
+          if (!observe_home) return result;
+          result.records.push_back({Kind::nickname,epoch,sequence,{},{},0,command.cstring(13)});
           break;
         }
         case 45: { // Native home selector, not resource kind or a player ID.

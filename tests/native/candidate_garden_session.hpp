@@ -8,6 +8,8 @@
 #include "wire/candidate/cf6185d2_open_order.hpp"
 #include "wire/candidate/cf6185d2_scene.hpp"
 
+#include "core/level_stats.hpp"
+
 #include <chrono>
 #include <functional>
 #include <utility>
@@ -52,13 +54,16 @@ class LocalProofSession {
   struct GuestProfile {
     std::string token, public_id, display_name;
     std::optional<Progress> progress{};
+    bool needs_nickname{};
   };
+  using ChooseName=std::function<bool(const std::string&)>;
   using AdmitGuest=std::function<GuestProfile(std::string_view)>;
   using SaveActor=std::function<void(const world::WorldInstance&,const world::TransferPlayer&)>;
   explicit LocalProofSession(candidate_test::GardenAuthority& garden,bool fixed_clock_updates=false,
-                             AdmitGuest admit={}, SaveActor save={}, Journal::Commit persist={})
+                             AdmitGuest admit={}, SaveActor save={}, Journal::Commit persist={},
+                             ChooseName choose_name={})
       : garden_(garden), fixed_clock_updates_(fixed_clock_updates),
-        admit_(std::move(admit)), save_(std::move(save)) {
+        admit_(std::move(admit)), save_(std::move(save)), choose_name_(std::move(choose_name)) {
     journal_->commit=std::move(persist);
     if (static_cast<bool>(admit_)!=static_cast<bool>(save_) || (journal_->commit && !admit_))
       throw std::invalid_argument("Incomplete candidate save configuration");
@@ -74,6 +79,9 @@ class LocalProofSession {
         throw std::invalid_argument("Wrong disposable identity");
       admitted={"cf-test-guest","cf-test-guest","CfFixture"};
     }
+    needs_nickname_=admitted.needs_nickname;
+    if (needs_nickname_ && (!choose_name_ || !admit_ || !fixed_clock_updates_ || !garden_.home_map_mask()))
+      throw std::logic_error("Incomplete candidate title setup");
     connection_=connection;
     phase_=Phase::profile;
     codec_.reset();
@@ -338,13 +346,17 @@ class LocalProofSession {
     if (!batch.complete || batch.command_count!=batch.records.size()) return {};
     auto cursor=latest_accepted_;
     auto next=home_choice_;
+    const std::string* requested_name=nullptr;
     bool ready=false;
     for (const auto& item:batch.records) {
       if (item.epoch!=1) return {};
       const auto n=item.tick_or_sequence;
       if (n<=cursor) continue;
-      if (ready && item.kind==Kind::home_map) return {};
-      if (item.kind==Kind::home_map) {
+      if (item.kind==Kind::nickname) {
+        if (!needs_nickname_ || requested_name || ready || phase_!=Phase::lobby) return {};
+        requested_name=&item.name;
+      } else if (item.kind==Kind::home_map) {
+        if (ready || needs_nickname_) return {};
         if (!garden_.home_map(item.status)) return {};
         next=item.status;
       } else if (item.kind==Kind::ready_request) {
@@ -354,6 +366,23 @@ class LocalProofSession {
       cursor=n;
     }
     if (cursor==latest_accepted_) return {};
+    if (needs_nickname_) {
+      if (requested_name) {
+        // Validate the whole batch before committing. The title emits
+        // 91(name)+104(1) together. ACK both but wait for a second explicit
+        // Ready at the real map picker, just like the old quick-start flow.
+        if (!choose_name_(*requested_name)) return {};
+        nickname_=*requested_name;
+        garden_.prepare_persistent_name(nickname_);
+        needs_nickname_=false;
+        ++profile_sequence_;
+        latest_accepted_=cursor;
+        WorldProjection title(1,++tick_,cursor);
+        clock(title);
+        return {profile_packet(),codec_.encode_server(title.packet())};
+      }
+      if (ready) return {};
+    }
     // A click is a projection-only change until Ready. A disconnect or
     // malformed retry must not overwrite a previous map, position or gear.
     Frames responses;
@@ -400,7 +429,15 @@ class LocalProofSession {
       duration<double,std::milli>(steady_clock::now().time_since_epoch()).count());
   }
   Codec::Bytes profile_packet() {
-    FreshProfile profile{public_id_,nickname_};
+    FreshProfile profile{public_id_,needs_nickname_ ? std::string_view{} : std::string_view{nickname_}};
+    if (choose_name_) {
+      // cf6185d2 checks level >= 11 on the unnamed title only. Supply
+      // eligibility in that projection, never to WorldInstance or storage.
+      // Reissue the real level immediately on confirmation, before Ready.
+      auto level=garden_.profile_level();
+      if (needs_nickname_) level=std::max(level,11u);
+      profile.experience=core::level_experience_thresholds.at(level-1);
+    }
     profile.inventory=journal_->progress.inventory;
     profile.mob_defeats=journal_->progress.mob_defeats;
     if (fixed_clock_updates_) profile.visited_main_maps=garden_.home_map_mask();
@@ -501,6 +538,8 @@ class LocalProofSession {
   const bool fixed_clock_updates_;
   AdmitGuest admit_;
   SaveActor save_;
+  ChooseName choose_name_;
+  bool needs_nickname_{};
   GardenInterest interest_;
   std::shared_ptr<Journal> journal_{std::make_shared<Journal>()};
   std::optional<world::Loadout> projected_loadout_,pending_loadout_;

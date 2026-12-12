@@ -153,7 +153,7 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     CanvasRenderingContext2D.prototype.fillText = function(text,x,y,...rest) {
       const result = fill.call(this,text,x,y,...rest);
       const label = /^CfGuest[0-9a-f]{6}$/.test(text) ? 'SavedPlayer' : text;
-      if (['Play as guest','Ready','Garden','Desert','Ocean','Jungle','Hel','CfGarden','SavedPlayer','Basic'].includes(label)) {
+      if (['Play as guest','Ready','Garden','Desert','Ocean','Jungle','Hel','CfGarden','SavedPlayer','Basic','OK','Map_777','Lvl 1','This pretty little flower is called...'].includes(label)) {
         const span = this.measureText(text);
         record(this,label,new DOMPoint(x + (span.actualBoundingBoxRight - span.actualBoundingBoxLeft) / 2,
           y + (span.actualBoundingBoxDescent - span.actualBoundingBoxAscent) / 2).matrixTransform(this.getTransform()));
@@ -272,7 +272,7 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     }
     throw new Error('Candidate button did not settle: ' + label);
   };
-  const actorLabel = durable ? 'SavedPlayer' : 'CfGarden';
+  const actorLabel = durable ? 'Map_777' : 'CfGarden';
   const enterReady = async () => {
     // The client can paint the button before its hit box settles. Stop
     // pointer movement immediately after clicking, then only retry while
@@ -307,6 +307,24 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     }
     throw error;
   }
+  if (durable) {
+    // Submit the actual native nickname dialog and its co-batched Ready.
+    // Invalid text must not leave the prompt. The valid choice must leave
+    // a named player at the map picker, not start an unintended life.
+    const field=page.locator('input.textInput[maxlength="13"]');
+    await until(()=>window.candidateLabels['This pretty little flower is called...'],null,'Missing native name dialog');
+    await field.fill('a__b');
+    await button('OK');
+    await page.waitForTimeout(250);
+    assert.equal(await field.isVisible(),true);
+    assert.equal(await page.evaluate(()=>Boolean(window.candidateLabels.Ready)),false);
+    await field.fill('Map_777');
+    await page.waitForTimeout(150);
+    await button('OK');
+    await until(()=>window.candidateLabels.Map_777 && window.candidateLabels.Ready &&
+      !window.candidatePosition() && new DataView(window.Module.HEAPU8.buffer).getUint32(5145836,true)===1,
+      null,'Name not committed to the lobby at the original level');
+  }
   if (exercisePicker) {
     // Use actual native labels, not a DOM select or simulated map input.
     // Confirm one region changes on each tap before committing on Ready.
@@ -319,6 +337,8 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     assert.equal(await page.evaluate(()=>Boolean(window.candidateLabels.Hel)),false);
   }
   const initial=await enterReady();
+  if (durable) await until(()=>window.candidateLabels['Lvl 1'] && !window.candidateLabels.SavedPlayer,
+    null,'Wrong name or level on the native HUD');
   await until(()=>window.candidateStarter(),null,'Starter HUD or owned count differs from profile');
   await page.mouse.move(970,450);
   await page.keyboard.down('d');
@@ -376,6 +396,7 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
   if (exercisePicker) await until(()=>window.candidateMap()===2,
     null,'Preview restarted on a different map from the last Ready');
   const rejoined=await enterReady();
+  if (durable) assert.equal(await page.evaluate(()=>Boolean(window.candidateLabels['This pretty little flower is called...'])),false);
   await until(()=>window.candidateStarter(),null,'Starter HUD or inventory lost on reconnect');
   // The exact persisted coordinate is verified by the native store/world
   // test. The running browser can take a movement tick or be nudged by a

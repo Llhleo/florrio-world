@@ -73,6 +73,7 @@ struct FreshProfile {
   std::array<std::uint8_t, progress_byte_count> progress{};
   std::array<std::uint32_t, gallery_species * gallery_rarities> mob_defeats{};
   std::uint16_t visited_main_maps{};
+  std::int64_t experience{};
 };
 
 // Minimal v12 guest profile. Extended/linked accounts, progression mapping
@@ -84,7 +85,7 @@ inline Codec::Bytes fresh_guest_profile_packet(std::uint32_t epoch, std::uint32_
   if (profile.public_id.empty()) throw std::invalid_argument("Empty cf6185d2 public profile ID");
   Writer body;
   body.varuint(12).cstring(profile.public_id).cstring("").cstring(profile.nickname);
-  body.u8(0).varint64(0).varint64(0);
+  body.u8(0).varint64(0).varint64(profile.experience);
   for (const auto count : profile.inventory) body.varuint(count);
   body.append(profile.progress);
   body.u8(0).varint64(0).varuint(0);

@@ -73,7 +73,7 @@ class GardenAuthority {
     const auto talents=pending_resume_ ? pending_resume_->talents : world().player_talents(account_);
     const auto* worn=pending_resume_ ? &pending_resume_->loadout : world().loadout(account_);
     const auto gear=worn ? std::optional{*worn} : std::nullopt;
-    const auto name=pending_resume_ ? pending_resume_->name : previous ? previous->name : entry_name_;
+    const auto name=pending_resume_ ? pending_resume_->name : entry_name_;
     if (!router_->select_start_map(account_,target->map_id()))
       throw std::runtime_error("Unavailable candidate home map");
     world().enqueue_name(account_,name);
@@ -159,7 +159,11 @@ class GardenAuthority {
   void prepare_persistent_name(std::string name) {
     if (connection_.valid()) throw std::logic_error("Preview player is already bound");
     entry_name_=name;
-    if (!player()) world().enqueue_name(account_,std::move(name));
+    if (pending_resume_) pending_resume_->name=name;
+    else world().enqueue_name(account_,std::move(name));
+  }
+  [[nodiscard]] std::uint32_t profile_level() const {
+    return pending_resume_ ? pending_resume_->level : world().player_level(account_);
   }
   void prepare_persistent_resume(const std::string& map_id,std::string_view map_hash,
                                  const world::TransferPlayer& saved) {
@@ -170,6 +174,7 @@ class GardenAuthority {
     for (const auto& item:saved.loadout) if (item.kind!=world::Petal::none &&
         !world().catalog()->petal(item.kind).rarities[item.rarity])
       throw std::invalid_argument("Saved loadout no longer matches the candidate catalog");
+    entry_name_=saved.name;
     pending_resume_=saved;
   }
   [[nodiscard]] std::optional<world::TransferPlayer> persistent_snapshot() const {

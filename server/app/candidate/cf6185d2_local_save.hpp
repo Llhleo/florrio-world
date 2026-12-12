@@ -78,6 +78,11 @@ class LocalPreviewSave {
     exec("CREATE TABLE IF NOT EXISTS cf_preview_progress("
          "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
          "counts BLOB NOT NULL CHECK(typeof(counts)='blob' AND length(counts)=7520))");
+    // Additive only: v1 actor/progress bytes, the digest and the public
+    // account id never contain the display name. A rollback ignores this row.
+    exec("CREATE TABLE IF NOT EXISTS cf_preview_name("
+         "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
+         "nickname TEXT NOT NULL CHECK(typeof(nickname)='text' AND length(nickname) BETWEEN 3 AND 13))");
     read_existing();
     exec("COMMIT");  // Exclusive mode retains SQLite's lock until close.
   }
@@ -102,6 +107,22 @@ class LocalPreviewSave {
       throw std::invalid_argument("Invalid candidate guest identity");
     authorized_=true;
     return profile(requested_token);
+  }
+
+  [[nodiscard]] bool needs_nickname() const { return nickname_.empty(); }
+
+  bool choose_nickname(const std::string& value) {
+    if (!authorized_ || !needs_nickname() || !valid_nickname(value)) return false;
+    auto row=statement("INSERT INTO cf_preview_name(slot,nickname) "
+                       "SELECT slot,?1 FROM cf_preview_guest WHERE slot=1 AND digest=?2 "
+                       "ON CONFLICT(slot) DO NOTHING");
+    check(sqlite3_bind_text(row.get(),1,value.data(),static_cast<int>(value.size()),SQLITE_TRANSIENT));
+    check(sqlite3_bind_text(row.get(),2,digest_.data(),static_cast<int>(digest_.size()),SQLITE_TRANSIENT));
+    done(row);
+    if (sqlite3_changes(db_.get())!=1) return false;
+    nickname_=value;
+    if (actor_) actor_->player.name=nickname_;
+    return true;
   }
 
   [[nodiscard]] const std::optional<Actor>& actor() const { return actor_; }
@@ -232,6 +253,16 @@ class LocalPreviewSave {
     if (!data) throw std::runtime_error("Invalid candidate save owner");
     digest_.assign(reinterpret_cast<const char*>(data),64);
     if (!hexadecimal(digest_,64)) throw std::runtime_error("Invalid candidate save owner");
+    auto name=statement("SELECT nickname FROM cf_preview_name WHERE slot=1");
+    const auto result=sqlite3_step(name.get());
+    if (result==SQLITE_ROW) {
+      auto text=sqlite3_column_text(name.get(),0);
+      if (!text || sqlite3_column_type(name.get(),0)!=SQLITE_TEXT || sqlite3_column_bytes(name.get(),0)>13)
+        throw std::runtime_error("Invalid candidate display nickname");
+      nickname_.assign(reinterpret_cast<const char*>(text),sqlite3_column_bytes(name.get(),0));
+      if (!valid_nickname(nickname_)) throw std::runtime_error("Invalid candidate display nickname");
+      done(name);
+    } else if (result!=SQLITE_DONE) throw std::runtime_error("Cannot read candidate display nickname");
     if (sqlite3_column_type(row.get(),2)!=SQLITE_NULL) {
       const auto* body=static_cast<const std::uint8_t*>(sqlite3_column_blob(row.get(),2));
       const auto size=sqlite3_column_bytes(row.get(),2);
@@ -242,7 +273,27 @@ class LocalPreviewSave {
     }
     done(row);
   }
-  [[nodiscard]] std::string display_name() const { return "CfGuest"+digest_.substr(0,6); }
+  // Same grammar as the original private store's valid_nickname. No
+  // contact with the other service, its guest table or its authentication.
+  static bool valid_nickname(std::string_view name) {
+    if (name.size()<3 || name.size()>13) return false;
+    unsigned letters_or_digits=0;
+    bool separator=false;
+    for (const auto c:name) {
+      if (c=='_' || c=='-') {
+        if (separator) return false;
+        separator=true;
+      } else {
+        if (!((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9'))) return false;
+        ++letters_or_digits;
+        separator=false;
+      }
+    }
+    return letters_or_digits>=3;
+  }
+  [[nodiscard]] std::string display_name() const {
+    return needs_nickname() ? "CfGuest"+digest_.substr(0,6) : nickname_;
+  }
   Admission profile(std::string_view token) const {
     return {std::string(token),display_name(),"preview-"+digest_.substr(0,24)};
   }
@@ -348,7 +399,7 @@ class LocalPreviewSave {
   }
 
   Database db_{nullptr,sqlite3_close};
-  std::string digest_;
+  std::string digest_,nickname_;
   bool authorized_{};
   Bytes encoded_;
   std::optional<Actor> actor_;

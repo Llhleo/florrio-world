@@ -90,10 +90,12 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
           }
           return LocalProofSession::GuestProfile{std::move(admission.token),std::move(admission.public_id),
                                                   std::move(admission.display_name),
-                                                  save_->progress(*garden_->world().catalog())};
+                                                  save_->progress(*garden_->world().catalog()),
+                                                  save_->needs_nickname()};
         },
         [this](const auto& world,const auto& actor){save_->record(world,actor);},
-        [this](const auto& progress){save_->record_progress(progress);});
+        [this](const auto& progress){save_->record_progress(progress);},
+        [this](const auto& name){return save_->choose_nickname(name);});
     }
   }
 
