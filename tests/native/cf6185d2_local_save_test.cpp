@@ -56,6 +56,7 @@ void live_restart(const fs::path& root,const fs::path& state) {
   const auto saved_file=state/Save::database_filename;
   std::string token,name,public_id;
   world::TransferPlayer saved;
+  app::candidate::PreviewProgress granted;
   {
     Save store(state);
     const auto entry=store.authorize("");
@@ -87,6 +88,21 @@ void live_restart(const fs::path& root,const fs::path& state) {
           saved.loadout[0]==gear[0] && saved.checkpoint && saved.checkpoint->checkpoint_id==cp.id,
           "Wrong authoritative persisted fields");
     store.record(world,saved);
+    unsigned variants=0;
+    for (unsigned type=1;type<=118;++type) {
+      const auto kind=world::petal_from_client(type);
+      if (!kind) continue;
+      const auto* item=world.catalog()->find_petal(*kind);
+      for (unsigned rank=0;rank<10;++rank) {
+        const auto rarity=world::rarity_from_client(rank);
+        if (!item || !rarity || !item->rarities[*rarity]) continue;
+        granted.inventory.at(type*10+rank)=20;
+        ++variants;
+      }
+    }
+    check(variants==1030,"Expected all supported legacy petal variants");
+    granted.mob_defeats[9]=21;
+    store.record_progress(granted);
     check(file_contents(saved_file).find(token)==std::string::npos,"Bearer token was persisted in plaintext");
   }
   {
@@ -112,6 +128,85 @@ void live_restart(const fs::path& root,const fs::path& state) {
           authority.persistent_snapshot()->checkpoint->death_count==1 &&
           authority.world().players().find_connection(core::ConnectionId(10))==nullptr,
           "World did not restore the actor under the new connection");
+  }
+  // Pre-name binaries persisted only the actor, digest and progress. Recreate
+  // that exact v1 layout in this private fixture before upgrading it.
+  {
+    sqlite3* raw{};
+    check(sqlite3_open(saved_file.string().c_str(),&raw)==SQLITE_OK,"Cannot open private fixture");
+    std::unique_ptr<sqlite3,decltype(&sqlite3_close)> db(raw,sqlite3_close);
+    check(sqlite3_exec(db.get(),"DROP TABLE cf_preview_name",nullptr,nullptr,nullptr)==SQLITE_OK,
+          "Cannot reconstruct the old private v1 fixture");
+  }
+  {
+    using namespace wire::candidate::cf6185d2;
+    using wire::Writer;
+    using Session=candidate_test::LocalProofSession;
+    candidate_test::GardenAuthority garden(root,false,true);
+    Save store(state);
+    check(store.needs_nickname() && !store.choose_nickname("Map_777"),"Unauthenticated nickname write");
+    Session session(garden,true,[&](const auto& guest) {
+      auto owner=store.authorize(guest);
+      const auto& actor=store.actor().value();
+      garden.prepare_persistent_resume(actor.map,actor.map_hash,actor.player);
+      return Session::GuestProfile{owner.token,owner.public_id,owner.display_name,
+                                   store.progress(*garden.world().catalog()),store.needs_nickname()};
+    },[&](const auto& world,const auto& actor){store.record(world,actor);},{},
+      [&](const auto& nick){return store.choose_nickname(nick);});
+    core::ConnectionId peer(27);
+    Codec codec;
+    for (const auto& frame:session.open(peer,Writer{}.u8(48).cstring(protocol_version)
+        .cstring(token).cstring(resource_build).bytes)) (void)codec.decode_server(frame);
+    const auto send=[&](Writer body){
+      transform_reliable_payload(body.bytes);
+      auto result=session.receive(peer,codec.encode_client(Writer{}.u8(1).varuint(1).append(body.bytes).bytes));
+      for (auto& frame:result) frame=codec.decode_server(frame);
+      return result;
+    };
+    (void)send(Writer{}.varuint(1).varuint(30));
+    (void)send(Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("test").cstring("").cstring("en"));
+    const auto nick=[](unsigned n,std::string_view value){return Writer{}.varuint(n).varuint(91).cstring(value);};
+    const auto ready=[](unsigned n){return Writer{}.varuint(n).varuint(104).u8(1);};
+    const auto before=file_contents(saved_file);
+    for (auto invalid:{"","ab","Ab_","X_-yZ","X--yZ","Ab!C","abcdefghijklmn","ABC 中文"})
+      check(send(nick(5,invalid).append(ready(6).bytes)).empty(),"Invalid nickname accepted");
+    check(send(ready(5)).empty() && send(nick(5,"Valid").append(nick(6,"Other").bytes)).empty() &&
+          send(nick(5,"Valid").varuint(6).varuint(99)).empty() &&
+          send(nick(5,"Valid").varuint(6).varuint(45).varuint(2)).empty() &&
+          send(ready(5).append(nick(6,"Valid").bytes)).empty() &&
+          store.needs_nickname() && before==file_contents(saved_file) && !garden.player(),
+          "A rejected name, partial batch or premature Ready changed the owner");
+    auto accepted=send(nick(5,"Map_777").append(ready(6).bytes));
+    FreshProfile profile{public_id,"Map_777"};
+    profile.inventory=granted.inventory;
+    profile.mob_defeats=granted.mob_defeats;
+    profile.visited_main_maps=15;
+    profile.experience=core::level_experience_thresholds.at(saved.level-1);
+    check(accepted.size()==2 && accepted.front()==fresh_guest_profile_packet(1,3,profile) &&
+          !garden.player() && !store.needs_nickname() && store.actor()->player.name=="Map_777" &&
+          store.progress(*garden.world().catalog())==granted,
+          "The nickname submission launched a life or changed the expected profile");
+    check(send(nick(5,"Other")).empty() && send(nick(7,"Other")).empty() &&
+          !store.choose_nickname("Other") && send(ready(7)).size()==1,
+          "Nickname was not permanent or the lobby lost Ready");
+    const auto named=garden.persistent_snapshot().value();
+    check(named.name=="Map_777" && named.level==saved.level && named.position==saved.position &&
+          named.talents==saved.talents && named.loadout==saved.loadout &&
+          named.checkpoint && named.checkpoint->checkpoint_id==saved.checkpoint->checkpoint_id,
+          "Entering after naming changed the old actor's state");
+    session.close(peer);
+  }
+  {
+    candidate_test::GardenAuthority garden(root);
+    Save restored(state);
+    const auto owner=restored.authorize(token);
+    check(!restored.needs_nickname() && !restored.choose_nickname("Renamed") &&
+          owner.public_id==public_id && owner.token==token && owner.display_name=="Map_777" &&
+          restored.actor()->player.name==owner.display_name && restored.actor()->player.loadout==saved.loadout &&
+          restored.actor()->player.level==saved.level && restored.actor()->player.talents==saved.talents &&
+          restored.progress(*garden.world().catalog())==granted,
+          "Restart lost the display ID, identity, progress or equipment");
+    rejects([&]{(void)restored.authorize("Map_777");});
   }
 }
 // Exercise the real fixed-clock presenter and simulation, not a HUD-only replay.

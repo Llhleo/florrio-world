@@ -5,6 +5,14 @@ text entry layer. On touch devices, text input avoids Safari focus zoom; game
 gestures can't zoom the browser viewport. Canvas input, keyboard entry, and
 viewport orientation changes are covered by the mobile chat browser test.
 
+The persistent preview owner's first visit after this update uses the native
+one-time nickname prompt. A name is 3–13 ASCII characters (letters, digits,
+hyphen or underscore), with at least three alphanumeric characters and no
+adjacent separators. Confirming it returns to the native lobby. A separate
+SQLite record stores only the display name; it does not change the existing
+account ID, credential, level, map, equipment or progress. Rolling back the
+binary leaves the extra record intact.
+
 The native lobby's existing map control shows the four supported main maps:
 Garden, Desert, Ocean and Jungle. The lobby row IDs are 0–3, distinct from
 the corresponding world resource IDs 1–4. Choosing a row previews that map;
