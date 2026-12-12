@@ -148,15 +148,24 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
   try {
     const {values:v}=parseArgs({options:{
       origin:{type:'string'},'access-code-file':{type:'string'}, assets:{type:'string'},binary:{type:'string'},
-      'save-dir':{type:'string'}, port:{type:'string'}, 'loopback-tls-tunnel':{type:'boolean'}, 'private-https-startup':{type:'boolean'},
+      'save-dir':{type:'string'}, port:{type:'string'}, 'gateway-port':{type:'string'}, 'loopback-tls-tunnel':{type:'boolean'}, 'private-https-startup':{type:'boolean'},
     }});
     if (!v['loopback-tls-tunnel'] || !v['save-dir'] || !/^\d{1,5}$/.test(v.port) || +v.port<1024 || +v.port>65535)
       throw new Error('Beta requires a dedicated save directory, high port and explicit HTTPS tunnel flag');
+    // The companion can reach the existing worker directly on a fixed
+    // loopback port. The public edge's allowlist remains unchanged.
+    const rawGateway=v['gateway-port'];
+    if (rawGateway!==undefined && (!/^[1-9]\d{3,4}$/.test(rawGateway) ||
+                                  +rawGateway<1024 || +rawGateway>65535 || +rawGateway===+v.port))
+      throw new Error('Candidate admin worker requires a separate high loopback port');
+    const gatewayPort=rawGateway===undefined ? 0 : +rawGateway;
     const codeFile=await lstat(v['access-code-file']);
     if (!codeFile.isFile() || (codeFile.mode&0o077) || codeFile.size>34)
       throw new Error('Access-code file must be private and regular');
     const code=(await readFile(v['access-code-file'],'utf8')).trim();
-    worker=await startCandidateLocalGateway({assets:v.assets,binary:v.binary,saveDirectory:v['save-dir'],betaOrigin:v.origin,
+    worker=await startCandidateLocalGateway({
+      assets:v.assets,binary:v.binary,saveDirectory:v['save-dir'],betaOrigin:v.origin,port:gatewayPort,
+      adminToken:gatewayPort ? process.env.FLORR_CANDIDATE_ADMIN_TOKEN || undefined : undefined,
       privateHttpsStartup:v['private-https-startup']===true});
     edge=await createPrivateBetaEdge({origin:v.origin,code,gateway:worker.url,port:+v.port});
     console.log('Private beta edge listening on 127.0.0.1:'+edge.port);

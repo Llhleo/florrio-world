@@ -66,3 +66,59 @@ test('private edge requires session for JS/WASM and WS and excludes administrati
   assert.equal((await get({path:wsPath,headers:{...upgrade,...headers}})).status,101);
   assert.equal(seen[1].origin,gateway);
 });
+
+const productionInputs={
+  assets:process.env.WORLD_CANDIDATE_ASSETS,
+  binary:process.env.WORLD_CANDIDATE_GATEWAY_BINARY,
+};
+test('private beta launches its optional admin-enabled child on a separate loopback port', {
+  skip:!Object.values(productionInputs).every(Boolean),timeout:20000,
+},async t=>{
+  const {spawn}=await import('node:child_process');
+  const {mkdtemp,mkdir,writeFile,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {createInterface}=await import('node:readline');
+  async function reserve(){
+    const probe=http.createServer();
+    probe.listen(0,'127.0.0.1');
+    await once(probe,'listening');
+    return probe;
+  }
+  const [edgeProbe,gatewayProbe]=await Promise.all([reserve(),reserve()]);
+  const edge=edgeProbe.address().port,gateway=gatewayProbe.address().port;
+  await Promise.all([edgeProbe,gatewayProbe].map(s=>new Promise(resolve=>s.close(resolve))));
+  const dir=await mkdtemp(join(tmpdir(),'florr-beta-admissions-'));
+  const save=join(dir,'save'),codeFile=join(dir,'code');
+  await mkdir(save,{mode:0o700});
+  await writeFile(codeFile,code,{mode:0o600});
+  const token=randomBytes(32).toString('hex');
+  const child=spawn(process.execPath,['tools/candidate/private-beta.mjs','--origin',origin,
+    '--assets',productionInputs.assets,'--binary',productionInputs.binary,'--access-code-file',codeFile,
+    '--save-dir',save,'--port',String(edge),'--gateway-port',String(gateway),'--loopback-tls-tunnel'],
+    {env:{...process.env,FLORR_CANDIDATE_ADMIN_TOKEN:token},stdio:['ignore','pipe','pipe']});
+  t.after(async()=>{
+    if(child.exitCode===null && child.signalCode===null) {
+      child.kill();
+      await once(child,'close');
+    }
+    await rm(dir,{recursive:true,force:true});
+  });
+  let stderr='';
+  child.stderr.on('data',chunk=>stderr+=chunk);
+  const lines=createInterface({input:child.stdout});
+  const line=await Promise.race([
+    once(lines,'line',{signal:AbortSignal.timeout(12000)}).then(r=>r[0]),
+    once(child,'close').then(()=>{throw Error('Private beta did not start: '+stderr);}),
+  ]);
+  assert.match(line,/Private beta edge listening/);
+  const internal='/internal/admin/admissions';
+  assert.equal((await request(edge,{path:internal})).status,404,'The new owner edge must not expose admin operations');
+  const target='http://localhost:'+gateway+internal;
+  assert.equal((await fetch(target)).status,403);
+  const headers={Authorization:'Bearer '+token};
+  const state=async()=>await (await fetch(target,{headers})).json();
+  assert.deepEqual(await state(),{ok:true,admissionsOpen:true});
+  assert.equal((await fetch(target+'/close',{method:'POST',headers})).status,200);
+  assert.deepEqual(await state(),{ok:true,admissionsOpen:false});
+});
