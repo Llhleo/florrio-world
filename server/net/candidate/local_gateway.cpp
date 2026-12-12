@@ -95,7 +95,8 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
         },
         [this](const auto& world,const auto& actor){save_->record(world,actor);},
         [this](const auto& progress){save_->record_progress(progress);},
-        [this](const auto& name){return save_->choose_nickname(name);});
+        [this](const auto& name){return save_->choose_nickname(name);},
+        [this](const auto& world,const auto& actor){save_->record_death(world,actor);});
     }
   }
 

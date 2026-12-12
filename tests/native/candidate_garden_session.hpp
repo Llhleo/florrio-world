@@ -63,11 +63,12 @@ class LocalProofSession {
   using SaveActor=std::function<void(const world::WorldInstance&,const world::TransferPlayer&)>;
   explicit LocalProofSession(candidate_test::GardenAuthority& garden,bool fixed_clock_updates=false,
                              AdmitGuest admit={}, SaveActor save={}, Journal::Commit persist={},
-                             ChooseName choose_name={})
+                             ChooseName choose_name={}, SaveActor save_death={})
       : garden_(garden), fixed_clock_updates_(fixed_clock_updates),
-        admit_(std::move(admit)), save_(std::move(save)), choose_name_(std::move(choose_name)) {
+        admit_(std::move(admit)), save_(std::move(save)), choose_name_(std::move(choose_name)),
+        save_death_(std::move(save_death)) {
     journal_->commit=std::move(persist);
-    if (static_cast<bool>(admit_)!=static_cast<bool>(save_) || (journal_->commit && !admit_))
+    if (static_cast<bool>(admit_)!=static_cast<bool>(save_) || ((journal_->commit || save_death_) && !admit_))
       throw std::invalid_argument("Incomplete candidate save configuration");
   }
   using Frames=std::vector<Codec::Bytes>;
@@ -316,7 +317,17 @@ class LocalProofSession {
     auto snapshot=current_saved_actor();
     garden_.leave(connection);
     connection_={};
-    if (snapshot) save_(garden_.world(),*snapshot);
+    if (snapshot) {
+      // A queued simulation hit can settle on the disconnect step. Never
+      // overwrite that confirmed death with the pre-disconnect living HP.
+      if (save_death_) {
+        if (const auto death=garden_.death_snapshot()) {
+          save_death_(garden_.world(),*death);
+          return;
+        }
+      }
+      save_(garden_.world(),*snapshot);
+    }
   }
   [[nodiscard]] bool active() const {return connection_.valid() && (phase_==Phase::active ||
       phase_==Phase::respawn_lobby || phase_==Phase::respawn_pending);}
@@ -368,6 +379,9 @@ class LocalProofSession {
         if (!dead_controls_pending_) return {};
         dead_controls_pending_=false;
         return {codec_.encode_server(WorldProjection(1,tick_,latest_accepted_).packet())};
+      }
+      if (save_death_) {
+        if (const auto death=garden_.death_snapshot()) save_death_(garden_.world(),*death);
       }
       death_published_=true;
       return publish(*actor,false);
@@ -593,6 +607,7 @@ class LocalProofSession {
   AdmitGuest admit_;
   SaveActor save_;
   ChooseName choose_name_;
+  SaveActor save_death_;
   bool needs_nickname_{},full_owner_unlock_{};
   GardenInterest interest_;
   std::shared_ptr<Journal> journal_{std::make_shared<Journal>()};

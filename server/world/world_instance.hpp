@@ -525,6 +525,10 @@ class WorldInstance {
   [[nodiscard]] const WorldCatalog* catalog() const { return catalog_.get(); }
   void set_ecology_budget(std::size_t population);
   [[nodiscard]] std::optional<TransferPlayer> transfer_snapshot(core::AccountId account) const;
+  // A separate snapshot for the isolated candidate's confirmed-death journal.
+  // It is never a transferable actor and cannot pass accept_transfer.
+  [[nodiscard]] std::optional<TransferPlayer> death_snapshot(core::AccountId account) const;
+  bool stage_saved_respawn(const TransferPlayer& restored);
   [[nodiscard]] bool can_receive_transfer(core::AccountId account, core::Vec2 position) const;
   [[nodiscard]] std::optional<core::Vec2> available_transfer_point(core::AccountId account,
                                                                    core::Vec2 position) const;
@@ -660,6 +664,7 @@ class WorldInstance {
   void apply_leave(const LeaveQueueEntry& entry);
   void apply_death(core::LifeId life);
   void apply_respawn(const RespawnQueueEntry& entry);
+  [[nodiscard]] std::optional<TransferPlayer> snapshot_player(core::AccountId account, bool dead) const;
   void apply_input(const InputQueueEntry& entry, double dt);
   void advance_held_movement(double dt);
   [[nodiscard]] double movement_speed(core::LifeId life) const;

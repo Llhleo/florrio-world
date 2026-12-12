@@ -94,8 +94,13 @@ class GardenAuthority {
       saved.account=account_;
       saved.connection=connection;
       saved.life=core::LifeId(1);
-      if (!world().accept_transfer(saved,saved.position))
+      if (saved.health==0) {
+        if (!world().stage_saved_respawn(saved))
+          throw std::runtime_error("Could not stage respawn for the saved death");
+        tick();
+      } else if (!world().accept_transfer(saved,saved.position)) {
         throw std::runtime_error("Could not restore candidate player into the saved location");
+      }
       pending_resume_.reset();
     } else {
       world().enqueue_join(account_,connection,selected_spawn_ ? world::JoinSpawn::respawn : world::JoinSpawn::regular);
@@ -178,7 +183,8 @@ class GardenAuthority {
                                  const world::TransferPlayer& saved) {
     if (connection_.valid() || player()) throw std::logic_error("Preview player is already present");
     if ((router_ && !router_->restore_map(account_,map_id)) || world().map().map_id()!=map_id ||
-        world().map().source_sha256()!=map_hash || !world().can_receive_transfer(account_,saved.position))
+        world().map().source_sha256()!=map_hash ||
+        (saved.health!=0 && !world().can_receive_transfer(account_,saved.position)))
       throw std::invalid_argument("Saved candidate map or location no longer matches");
     for (const auto& item:saved.loadout) if (item.kind!=world::Petal::none &&
         !world().catalog()->petal(item.kind).rarities[item.rarity])
@@ -188,6 +194,10 @@ class GardenAuthority {
   }
   [[nodiscard]] std::optional<world::TransferPlayer> persistent_snapshot() const {
     return world().transfer_snapshot(account_);
+  }
+
+  [[nodiscard]] std::optional<world::TransferPlayer> death_snapshot() const {
+    return world().death_snapshot(account_);
   }
 
   void acknowledge_destination() {

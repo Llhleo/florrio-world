@@ -391,11 +391,19 @@ void WorldInstance::update_checkpoints() {
 }
 
 std::optional<TransferPlayer> WorldInstance::transfer_snapshot(core::AccountId account) const {
+  return snapshot_player(account, false);
+}
+std::optional<TransferPlayer> WorldInstance::death_snapshot(core::AccountId account) const {
+  return snapshot_player(account, true);
+}
+std::optional<TransferPlayer> WorldInstance::snapshot_player(core::AccountId account, bool dead) const {
   const auto* player = players_.find_account(account);
   const auto* body = player ? store_.find(player->body) : nullptr;
   const auto* value = body ? profile(body->id) : nullptr;
-  if (!player || player->phase != sim::PlayerPhase::alive || !player->controller.valid() || !body ||
-      !body->alive || !value || !(value->health > 0)) {
+  if (!player || !body || !value ||
+      (dead ? player->phase != sim::PlayerPhase::dead || body->alive || value->health != 0
+            : player->phase != sim::PlayerPhase::alive || !player->controller.valid() ||
+                  !body->alive || !(value->health > 0))) {
     return {};
   }
   TransferPlayer result{account,       player->controller, player->life, body->position,
@@ -417,6 +425,26 @@ std::optional<TransferPlayer> WorldInstance::transfer_snapshot(core::AccountId a
     result.checkpoint = *progress;
   }
   return result;
+}
+
+bool WorldInstance::stage_saved_respawn(const TransferPlayer& saved) {
+  const auto* existing = players_.find_account(saved.account);
+  if (!saved.account.valid() || !saved.connection.valid() || saved.health != 0 ||
+      !std::isfinite(saved.second_chance_remaining) || saved.second_chance_remaining < 0 ||
+      (existing && existing->phase != sim::PlayerPhase::departed) ||
+      players_.find_connection(saved.connection)) {
+    return false;
+  }
+  // Restore account state, not the corpse's position or HP. apply_join
+  // selects an authored safe spawn and applies the ordinary protection.
+  enqueue_join(saved.account, saved.connection, JoinSpawn::respawn);
+  enqueue_name(saved.account, saved.name);
+  enqueue_level(saved.account, saved.level);
+  enqueue_talents(saved.account, saved.talents);
+  enqueue_loadout(saved.account, saved.loadout);
+  if (saved.checkpoint) restore_checkpoint(saved.account, *saved.checkpoint);
+  second_chance_ready_[saved.account] = elapsed_ + saved.second_chance_remaining;
+  return true;
 }
 
 bool WorldInstance::can_receive_transfer(core::AccountId account, core::Vec2 position) const {

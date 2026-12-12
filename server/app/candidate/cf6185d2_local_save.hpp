@@ -31,6 +31,7 @@ class LocalPreviewSave {
   struct Actor {
     std::string map, map_hash;
     world::TransferPlayer player;
+    [[nodiscard]] bool dead() const { return player.health==0; }
   };
   struct Admission {
     std::string token, display_name, public_id;
@@ -87,6 +88,15 @@ class LocalPreviewSave {
     exec("CREATE TABLE IF NOT EXISTS cf_preview_owner_unlock("
          "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
          "digest TEXT NOT NULL CHECK(typeof(digest)='text' AND length(digest)=64))");
+    // Keep the v1 living blob valid for rollback. A death is committed before
+    // projection, and any subsequent living write (including from older
+    // binaries) atomically clears the separate pending respawn.
+    exec("CREATE TABLE IF NOT EXISTS cf_preview_death("
+         "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
+         "actor BLOB NOT NULL CHECK(typeof(actor)='blob' AND length(actor) BETWEEN 1 AND 2048));"
+         "CREATE TRIGGER IF NOT EXISTS cf_preview_life_committed "
+         "AFTER UPDATE OF actor ON cf_preview_guest "
+         "BEGIN DELETE FROM cf_preview_death WHERE slot=NEW.slot; END");
     read_existing();
     exec("COMMIT");  // Exclusive mode retains SQLite's lock until close.
   }
@@ -195,8 +205,8 @@ class LocalPreviewSave {
         !player.life.valid() || player.name!=display_name())
       throw std::logic_error("Candidate save lacks an authorized live actor");
     Actor value{world.map().map_id(), world.map().source_sha256(), player};
-    const auto bytes=encode(value);
-    if (bytes==encoded_) return;
+    const auto bytes=encode(value,false);
+    if (bytes==encoded_ && actor_ && !actor_->dead()) return;
     // Update only an already-created row. Persist before replacing the
     // in-memory resume state, and never trust a position from the socket.
     auto row=statement("UPDATE cf_preview_guest SET actor=?1 WHERE slot=1");
@@ -204,6 +214,20 @@ class LocalPreviewSave {
     done(row);
     if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Candidate save lost its owner");
     encoded_=bytes;
+    actor_=std::move(value);
+  }
+
+  void record_death(const world::WorldInstance& world, const world::TransferPlayer& player) {
+    if (!authorized_ || !player.account.valid() || !player.life.valid() || player.name!=display_name())
+      throw std::logic_error("Candidate save lacks an authorized dead actor");
+    Actor value{world.map().map_id(), world.map().source_sha256(), player};
+    const auto bytes=encode(value,true);
+    auto row=statement("INSERT INTO cf_preview_death(slot,actor) "
+                       "SELECT slot,?1 FROM cf_preview_guest WHERE slot=1 "
+                       "ON CONFLICT(slot) DO UPDATE SET actor=excluded.actor");
+    check(sqlite3_bind_blob(row.get(),1,bytes.data(),static_cast<int>(bytes.size()),SQLITE_TRANSIENT));
+    done(row);
+    if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Candidate death lost its owner");
     actor_=std::move(value);
   }
 
@@ -284,9 +308,19 @@ class LocalPreviewSave {
       if (sqlite3_column_type(row.get(),2)!=SQLITE_BLOB || !body || size<1 || size>2048)
         throw std::runtime_error("Invalid candidate save actor");
       encoded_.assign(body,body+size);
-      actor_=decode(encoded_,display_name());
+      actor_=decode(encoded_,display_name(),false);
     }
     done(row);
+    auto death=statement("SELECT actor FROM cf_preview_death WHERE slot=1");
+    const auto dead_status=sqlite3_step(death.get());
+    if (dead_status==SQLITE_ROW) {
+      const auto* body=static_cast<const std::uint8_t*>(sqlite3_column_blob(death.get(),0));
+      const auto size=sqlite3_column_bytes(death.get(),0);
+      if (sqlite3_column_type(death.get(),0)!=SQLITE_BLOB || !body || size<1 || size>2048)
+        throw std::runtime_error("Invalid candidate saved death");
+      actor_=decode(Bytes(body,body+size),display_name(),true);
+      done(death);
+    } else if (dead_status!=SQLITE_DONE) throw std::runtime_error("Cannot read candidate saved death");
   }
   // Same grammar as the original private store's valid_nickname. No
   // contact with the other service, its guest table or its authentication.
@@ -331,12 +365,13 @@ class LocalPreviewSave {
         "training_grounds","garden","desert","ocean","jungle","ant_hell","sewers","factory"};
     return std::find(known.begin(),known.end(),map)!=known.end();
   }
-  static void validate(const Actor& data) {
+  static void validate(const Actor& data,bool dead) {
     const auto& p=data.player;
     const auto finite_stat=[](double n) {return std::isfinite(n) && n>=0 && n<=1e9;};
     if (!resource(data.map) || !hexadecimal(data.map_hash,64) || !p.position.finite() ||
         std::abs(p.position.x)>1e8 || std::abs(p.position.y)>1e8 || p.level<1 || p.level>200 ||
-        !finite_stat(p.health) || !finite_stat(p.max_health) || p.health<=0 || p.health>p.max_health ||
+        !finite_stat(p.health) || !finite_stat(p.max_health) || !(p.max_health>0) ||
+        (p.health==0)!=dead || p.health>p.max_health ||
         !finite_stat(p.mana) || !finite_stat(p.second_chance_remaining) || p.talents.size()>112 ||
         std::any_of(p.talents.begin(),p.talents.end(),[](auto id){return !core::talent_definition(id);}))
       throw std::runtime_error("Invalid candidate saved actor");
@@ -345,8 +380,8 @@ class LocalPreviewSave {
         cp->tier<0 || cp->tier>256))
       throw std::runtime_error("Invalid candidate saved checkpoint");
   }
-  static Bytes encode(const Actor& value) {
-    validate(value);
+  static Bytes encode(const Actor& value,bool dead) {
+    validate(value,dead);
     const auto& p=value.player;
     core::ByteWriter out;
     out.u8(schema_version).cstring(value.map).cstring(value.map_hash)
@@ -365,7 +400,7 @@ class LocalPreviewSave {
     }
     return out.take();
   }
-  static Actor decode(const Bytes& data,const std::string& name) {
+  static Actor decode(const Bytes& data,const std::string& name,bool dead) {
     core::ByteReader in(data);
     if (in.u8()!=schema_version) throw std::runtime_error("Unsupported candidate saved actor");
     Actor value;
@@ -405,7 +440,7 @@ class LocalPreviewSave {
       p.checkpoint=std::move(cp);
     }
     if (!in.empty()) throw std::runtime_error("Unexpected candidate saved actor data");
-    validate(value);
+    validate(value,dead);
     return value;
   }
   static bool flag(core::ByteReader& in) {
