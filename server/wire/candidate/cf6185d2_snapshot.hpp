@@ -39,6 +39,10 @@ struct CandidateEquipObservation {
   std::uint8_t rarity;
 };
 
+struct CandidateSwapObservation {
+  CandidateEquipObservation first, second;
+};
+
 struct CandidateTalentObservation {
   enum class Action { purchase, refund, reset };
   Action action;
@@ -50,7 +54,7 @@ struct CandidateDummyObservation {
 };
 
 struct BootstrapObservation {
-  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel, talent_request, dummy_request };
+  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel, talent_request, dummy_request, swap_request };
   Kind kind;
   std::uint32_t epoch;
   std::uint32_t tick_or_sequence;
@@ -60,6 +64,7 @@ struct BootstrapObservation {
   std::string name{};
   std::optional<CandidateTalentObservation> talent{};
   std::optional<CandidateDummyObservation> dummy{};
+  std::optional<CandidateSwapObservation> swap{};
 };
 
 struct CandidateObservations {
@@ -173,6 +178,18 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           result.records.push_back({Kind::renderer_report,epoch,sequence});
           break;
         }
+        case 82: { // Native chat: text, channel selector and target.
+          if (!observe_home && !observe_lifecycle) return result;
+          (void)command.cstring(1024);
+          (void)command.varuint();
+          (void)command.cstring(128);
+          // This single-owner preview has no chat service. Consume only
+          // this known layout, never retain, echo or relay the text, and
+          // don't strand subsequent controls in the reliable queue.
+          // Route this through the same side-effect-free ACK as renderer telemetry.
+          result.records.push_back({Kind::renderer_report,epoch,sequence});
+          break;
+        }
         case 91: { // Native permanent nickname: a single NUL-terminated string.
           if (!observe_home) return result;
           result.records.push_back({Kind::nickname,epoch,sequence,{},{},0,command.cstring(13)});
@@ -212,7 +229,23 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           result.records.push_back(std::move(event));
           break;
         }
-        case 61:    // Original descriptor before a same-slot replacement.
+        case 59: { // Native drag between worn slots: both original descriptors.
+          if (!observe_equipment) return result;
+          const auto read_slot=[&]() -> std::optional<CandidateEquipObservation> {
+            const auto slot=command.u8();
+            const auto type=command.varuint();
+            const auto rarity=type ? command.u8() : std::uint8_t{};
+            if (slot>=20 || type>candidate_last_petal || rarity>=10) return {};
+            return CandidateEquipObservation{slot,type,rarity};
+          };
+          const auto first=read_slot(), second=read_slot();
+          if (!first || !second) return result;
+          BootstrapObservation event{Kind::swap_request,epoch,sequence};
+          event.swap=CandidateSwapObservation{*first,*second};
+          result.records.push_back(std::move(event));
+          break;
+        }
+        case 61:    // Unequip, or old descriptor before a same-slot replacement.
         case 36: {  // Native inventory-to-slot drag.
           // The gameplay gateway cannot ACK a mutation it does not handle.
           // Callers opt in only if they validate and apply this action.

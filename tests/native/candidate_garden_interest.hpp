@@ -19,6 +19,19 @@ class GardenInterest {
               std::uint32_t region=wire::candidate::cf6185d2::fixture_region,
               std::uint32_t viewer_handle=wire::candidate::cf6185d2::fixture_player) {
     using enum world::EntityKind;
+    // Never replay hits from a previous map, life or document. A health
+    // change is transient feedback, not part of the persistable snapshot.
+    const bool continuing=world_==&world && life_==viewer.life;
+    const auto begin=continuing ? world.events_after(event_cursor_) : world.events().end();
+    std::set<core::EntityId> terminal;
+    for (auto i=begin;i!=world.events().end();++i) {
+      if (i->type!="health-change" || i->value>=0 || i->health_after!=0) continue;
+      const auto known=handles_.find(i->entity);
+      if (known!=handles_.end() && known->second.kind==mob) terminal.insert(i->entity);
+    }
+    world_=&world;
+    life_=viewer.life;
+    event_cursor_=world.event_cursor();
     auto visible=world.entities_in_interest(viewer.position,1200);
     std::sort(visible.begin(),visible.end(),[&](const auto& a,const auto& b){
       const auto da=(a.position-viewer.position).squared_length();
@@ -53,18 +66,19 @@ class GardenInterest {
         if (parent==segments.end()) return;
         self(self,*parent->second,depth+1);
         if (now.size()>=limit || !now.contains(actor.segment_leader)) return;
-        leader=handles_.at(actor.segment_leader);
+        leader=handles_.at(actor.segment_leader).handle;
       }
       const auto previous=handles_.find(actor.id);
       if (previous!=handles_.end()) {
-        out.move(previous->second,actor).status(previous->second,actor,leader);
+        out.move(previous->second.handle,actor).status(previous->second.handle,actor,leader);
+        previous->second.max_health=actor.max_health;
       } else {
         if (next_slot_>core::WireHandle::slot_mask) return;
         const auto slot=core::WireHandle::from_parts(next_slot_,1).value();
         const auto owner=actor.owner_life.valid() && actor.owner_life==viewer.life ? viewer_handle : 0;
         out.entity(slot,region,actor,owner,leader);
         ++next_slot_;
-        handles_.emplace(actor.id,slot);
+        handles_.emplace(actor.id,TrackedEntity{slot,actor.kind,actor.max_health});
       }
       now.insert(actor.id);
     };
@@ -72,26 +86,72 @@ class GardenInterest {
       if (now.size()>=limit) break;
       publish(publish,actor,0);
     }
-    for (auto it=handles_.cbegin();it!=handles_.cend();) {
+    for (auto it=handles_.begin();it!=handles_.end();) {
       if (now.contains(it->first)) {++it; continue;}
-      out.erase(it->second);
+      auto& target=it->second;
+      if (terminal.contains(it->first) && !target.retiring_until && !world.view(it->first)) {
+        out.retire_combat_target(target.handle);
+        // As in the working legacy hold, permit the original renderer to
+        // paint even if it processes several snapshots before its next RAF.
+        target.retiring_until=world.elapsed()+.4;
+      }
+      if (target.retiring_until > world.elapsed()+1e-9) { ++it; continue; }
+      out.erase(it->second.handle);
       it=handles_.erase(it);
+    }
+    std::set<std::uint32_t> flashed;
+    std::size_t emitted=0;
+    for (auto event=begin;event!=world.events().end() && emitted<128;++event) {
+      const bool heal=event->value>0 && (event->cause=="petal-heal" ||
+          event->cause=="fang-heal" || event->cause=="lifesteal");
+      if (event->type!="health-change" || (event->value>=0 && !heal)) continue;
+      const auto known=handles_.find(event->entity);
+      const bool own=event->entity==viewer.id;
+      if (!own && (known==handles_.end() || known->second.kind!=mob)) continue;
+      const auto handle=own ? viewer_handle : known->second.handle;
+      const auto maximum=own ? viewer.max_health : known->second.max_health;
+      if (event->value<0) {
+        const auto amount=event->hit_damage>0 ? event->hit_damage : -event->value;
+        if (!feedback_amount(amount)) continue;
+        const std::uint8_t kind=event->damage_kind==world::DamageKind::poison ? 1 :
+            event->damage_kind==world::DamageKind::lightning ? 2 : 0;
+        ++emitted;
+        out.combat_number(handle,amount,kind);
+        if (maximum>0 && std::isfinite(maximum) && flashed.insert(handle).second)
+          out.hit_flash(handle,amount,maximum);
+      } else if (feedback_amount(event->value)) {
+        ++emitted;
+        out.combat_number(handle,event->value,3);
+      }
     }
   }
 
   void clear(wire::candidate::cf6185d2::WorldProjection& out) {
-    for (const auto& entry:handles_) out.erase(entry.second);
+    for (const auto& entry:handles_) out.erase(entry.second.handle);
     handles_.clear();
+    world_=nullptr;
     // Do not recycle slots within the same open socket.
   }
 
   [[nodiscard]] std::optional<std::uint32_t> handle(core::EntityId id) const {
     const auto it=handles_.find(id);
-    return it==handles_.end()?std::nullopt:std::optional(it->second);
+    return it==handles_.end()?std::nullopt:std::optional(it->second.handle);
   }
 
  private:
-  std::map<core::EntityId,std::uint32_t> handles_;
+  static bool feedback_amount(double amount) {
+    return amount>=std::numeric_limits<float>::min() && amount<=std::numeric_limits<float>::max();
+  }
+  struct TrackedEntity {
+    std::uint32_t handle;
+    world::EntityKind kind;
+    double max_health;
+    double retiring_until{};
+  };
+  std::map<core::EntityId,TrackedEntity> handles_;
+  const world::WorldInstance* world_{};
+  core::LifeId life_;
+  std::uint64_t event_cursor_{};
   std::uint32_t next_slot_{16};
 };
 

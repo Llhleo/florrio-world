@@ -1,12 +1,143 @@
 #include "candidate_garden_interest.hpp"
 
+#include <cstdint>
 #include <iostream>
 #include <stdexcept>
+
+namespace {
+using namespace florr;
+namespace cf=wire::candidate::cf6185d2;
+void check(bool ok,const char* note) {if (!ok) throw std::runtime_error(note);}
+struct Number {
+  std::uint32_t handle;
+  std::uint8_t kind;
+  float magnitude;
+  bool operator==(const Number&) const = default;
+};
+struct Summary {
+  std::vector<Number> numbers;
+  std::map<std::uint32_t,std::uint8_t> flashes;
+  std::vector<std::uint32_t> deleted;
+};
+Summary read(const cf::WorldProjection& snapshot,std::uint32_t tick) {
+  const auto raw=snapshot.packet();
+  wire::Reader packet(raw);
+  check(packet.u8()==1 && packet.varuint()==1 && packet.varuint()==tick,"Invalid snapshot identity");
+  (void)packet.varuint();
+  const auto length=packet.varuint();
+  wire::Reader entities(packet.take(length));
+  Summary result;
+  const auto count=entities.varuint();
+  (void)entities.u16();
+  for (unsigned i=0;i<count;++i) result.deleted.push_back(entities.u32());
+  check(packet.u16()==0,"Commands must start after the extra CF post-list byte");
+  while (auto tag=packet.varuint()) {
+    check(tag==tick+1,"A native command's tick tag drifted");
+    const auto command=packet.varuint(), target=packet.u32();
+    if (command==66) result.numbers.push_back({target,packet.u8(),packet.f32()});
+    else {
+      check(command==39,"unexpected snapshot feedback command");
+      check(result.flashes.emplace(target,packet.u8()).second,"duplicate same-tick flash");
+    }
+  }
+  check(packet.u16()==0 && packet.varuint()==0 && packet.empty(),"Invalid command/footer boundary");
+  return result;
+}
+
+void feedback(const char* root) {
+  candidate_test::GardenAuthority garden(root);
+  auto& map=garden.world();
+  const auto first=garden.join(core::ConnectionId(10));
+  map.enqueue_loadout(first.owner,{});
+  garden.tick();
+  // Stable, visible targets plus an offscreen negative control.
+  const auto dummy=map.spawn_entity(world::EntityKind::mob,"Dummy",first.position+core::Vec2{80,0},20,1e10);
+  auto* trainer=map.profile(dummy);
+  trainer->map_object=world::MapObjectKind::target_dummy;
+  trainer->damage=0;
+  const auto enemy=map.spawn_mob(world::Mob::ladybug,first.position+core::Vec2{190,0},15,100);
+  const auto remote=map.spawn_mob(world::Mob::ladybug,first.position+core::Vec2{-4000,0},10,100);
+  map.profile(enemy)->damage=0;
+  map.profile(enemy)->armor=0;
+  const auto projectile=[&](core::EntityId target,world::Petal kind,double damage,bool incoming=false) {
+    const auto pos=map.view(target)->position;
+    const auto id=map.spawn_entity(world::EntityKind::projectile,"Feedback fixture",pos,1,100,
+        incoming?core::AccountId{}:first.owner,incoming?core::LifeId{}:first.life);
+    auto* value=map.profile(id);
+    value->petal=kind;
+    value->hostile=incoming;
+    value->damage=damage;
+    value->lifetime=.2;
+  };
+  candidate_test::GardenInterest interest;
+  unsigned tick=3;
+  const auto project=[&] {
+    cf::WorldProjection snapshot(1,tick,6);
+    interest.append(snapshot,map,garden.player().value());
+    return read(snapshot,tick++);
+  };
+  check(project().numbers.empty(),"A fresh view replayed old combat");
+  const auto target=interest.handle(dummy).value(), mob=interest.handle(enemy).value();
+  check(!interest.handle(remote),"offscreen fixture unexpectedly visible");
+  projectile(first.id,world::Petal::missile,23,true);
+  projectile(dummy,world::Petal::blueberries,31);
+  // Status integration goes through the real poison damage settlement.
+  for (auto who:{enemy,remote}) {
+    auto& status=map.profile(who)->status;
+    status.poison_dps=180;
+    status.poison_until=map.elapsed()+.05;
+    status.poison_life=first.life;
+  }
+  garden.tick();
+  const auto live=project();
+  const auto number=[&](std::uint32_t h,std::uint8_t k,float n) {
+    return std::ranges::count(live.numbers,Number{h,k,n});
+  };
+  const auto strikes=std::ranges::count_if(map.events(),[&](const auto& event) {
+    return event.type=="health-change" && event.value<0 && event.entity==dummy;
+  });
+  check(strikes>0 && live.numbers.size()==static_cast<std::size_t>(strikes+2) &&
+        number(cf::fixture_player,0,23)==1 && number(target,2,31)==strikes && number(mob,1,9)==1,
+        "Incorrect incoming, dummy, poison or offscreen number");
+  check(live.flashes.size()==3 && live.flashes.at(target)==0 &&
+        live.flashes.at(mob)==22 && live.flashes.at(cf::fixture_player)==29,
+        "Incorrect normalized flash strengths");
+  check(project().numbers.empty(),"The same world event replayed on an unchanged projection");
+  const auto punch=map.spawn_mob(world::Mob::rock,garden.player()->position,18,100);
+  map.profile(punch)->armor=0;
+  map.profile(punch)->damage=14;
+  check(project().numbers.empty(),"A newly introduced target replayed damage");
+  const auto punch_handle=interest.handle(punch).value();
+  garden.tick();
+  const auto contact=project();
+  check(std::ranges::find(contact.numbers,Number{cf::fixture_player,0,14})!=contact.numbers.end() &&
+        std::ranges::find(contact.numbers,Number{punch_handle,0,25})!=contact.numbers.end(),
+        "Flower and mob body contact didn't show both red numbers");
+  map.erase_entity(punch);
+  projectile(enemy,world::Petal::missile,138);
+  garden.tick();
+  check(!map.view(enemy),"Lethal test contact did not settle");
+  const auto killed=project();
+  check(killed.numbers==std::vector<Number>{{mob,0,138}} &&
+        std::ranges::find(killed.deleted,mob)==killed.deleted.end() && interest.handle(enemy)==mob,
+        "Lethal overkill lost its native anchor or displayed only the clamped HP change");
+  for (unsigned i=0;i<7;++i) {
+    garden.tick();
+    check(project().numbers.empty() && interest.handle(enemy)==mob,
+          "Terminal target was retired early or replayed its floating number");
+  }
+  garden.tick();
+  const auto removed=project();
+  check(removed.numbers.empty() && std::ranges::find(removed.deleted,mob)!=removed.deleted.end() &&
+        !interest.handle(enemy),"A terminal target outlived its 400 ms fade");
+}
+} // namespace
 
 int main(int argc,char** argv) {
   using namespace florr;
   namespace cf=wire::candidate::cf6185d2;
   if (argc!=2) return 2;
+  feedback(argv[1]);
   const auto fail=[](bool ok,const char* note){if (!ok) throw std::runtime_error(note);};
   candidate_test::GardenAuthority garden(argv[1]);
   const auto actor=garden.join(core::ConnectionId(10));

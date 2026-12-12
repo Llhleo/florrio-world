@@ -125,6 +125,29 @@ static void check_packet() {
         batch.records[0].control->distance==0 && batch.records[1].control &&
         batch.records[1].control->buttons==5 && batch.records[1].tick_or_sequence==12,
         "The actual neutral+attack batch dropped or reordered a native control");
+  // A native chat submission and its following input share a reliable
+  // packet. The private gateway parses the chat but deliberately drops it.
+  const auto observe_batch = [](florr::wire::Writer commands, bool observed=true) {
+    transform_reliable_payload(commands.bytes);
+    return decode_candidate_observations(florr::wire::Writer{}.u8(1).varuint(1)
+        .append(commands.bytes).bytes, false, observed);
+  };
+  florr::wire::Writer chat;
+  chat.varuint(13).varuint(82).cstring("Local audit only").varuint(0).cstring("")
+      .varuint(14).varuint(7).varuint(4).f32(0).f32(240).u8(255).f32(1);
+  const auto after_chat = observe_batch(chat);
+  check(after_chat.complete && after_chat.command_count==2 && after_chat.records.size()==2 &&
+        !after_chat.records[0].control && after_chat.records[0].name.empty() &&
+        after_chat.records[0].tick_or_sequence==13 && after_chat.records[1].control &&
+        after_chat.records[1].control->distance==240,
+        "A known native chat stalled the following movement or retained message text");
+  check(!observe_batch(chat,false).complete,
+        "Private gateway chat handling leaked into non-opt-in decoding");
+  check(!observe_batch(florr::wire::Writer{}.varuint(15).varuint(82).cstring("message")
+                           .varuint(0).u8('t')).complete &&
+        !observe_batch(florr::wire::Writer{}.varuint(15).varuint(82)
+                           .cstring(std::string(1025,'x')).varuint(0).cstring("")).complete,
+        "A truncated or oversized native chat was accepted");
   const auto identity = guest_identity_packet(129, 200, "cf-test-guest");
   Reader envelope(identity);
   check(envelope.u8() == 5 && envelope.varuint() == 129 && envelope.varuint() == 0,

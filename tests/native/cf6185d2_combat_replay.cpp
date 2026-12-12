@@ -182,6 +182,18 @@ void run(const char* root, Codec& codec, const Signals& input) {
           result.health > 0 && result.health < target.health && !g.world().view(current.petal),
           "The native attack did not produce an isolated Basic hit");
     const auto hit = current.project(5, input.press->sequence);
+    // Decode the independently identified native command tail, not a shared
+    // writer's expected output. An HP delta alone is invisible as floating text.
+    wire::Reader packet(hit);
+    check(packet.u8()==1 && packet.varuint()==1 && packet.varuint()==5,"Unexpected combat snapshot");
+    (void)packet.varuint(); // input acknowledgement
+    (void)packet.take(packet.varuint()); // precisely the entity block
+    check(packet.u16()==0 && packet.varuint()==6 && packet.varuint()==66 &&
+          packet.u32()==target_handle && packet.u8()==0 && packet.f32()==9,
+          "Missing native red floating number for the authoritative Basic hit");
+    check(packet.varuint()==6 && packet.varuint()==39 && packet.u32()==target_handle &&
+          packet.u8()==22 && packet.varuint()==0 && packet.u16()==0 &&
+          packet.varuint()==0 && packet.empty(),"Incorrect hit flash or command footer");
     check(!current.interest.handle(current.petal) && current.interest.handle(current.target) == target_handle,
           "Hit did not remove exactly the spent handle");
     std::cout << ",\"attack\":{\"sequence\":" << input.press->sequence
@@ -209,6 +221,31 @@ void run(const char* root, Codec& codec, const Signals& input) {
       std::cout << ",\"stop\":{\"sequence\":" << input.stop->sequence << ",\"reloadTicks\":" << ticks
                 << ",\"petal\":" << fresh << ",\"frame\":\"" << hex(codec.encode_server(stopped))
                 << "\",\"recharged\":\"" << hex(codec.encode_server(restored)) << "\"}";
+      // Complete the replay with an actual lethal contact and the later
+      // deletion of its retained renderer handle.
+      const auto shot=g.world().spawn_entity(world::EntityKind::projectile,"Terminal hit fixture",
+          current.enemy().position,1,100,player.owner,player.life);
+      auto* projectile=g.world().profile(shot);
+      projectile->petal=world::Petal::missile;
+      projectile->damage=138;
+      projectile->lifetime=.2;
+      const auto before_terminal=g.world().event_cursor();
+      g.tick();
+      check(!g.world().view(current.target),"Lethal browser fixture did not kill the mob");
+      const auto settled=std::find_if(g.world().events_after(before_terminal),g.world().events().end(),
+        [&](const auto& event){return event.type=="health-change" && event.entity==current.target;});
+      check(settled!=g.world().events().end() && settled->hit_damage>result.health &&
+            settled->health_after==0,"Missing uncapped, post-armor damage for lethal test");
+      const auto terminal_damage=settled->hit_damage;
+      const auto dying=current.project(8,input.stop->sequence);
+      check(current.interest.handle(current.target)==target_handle,"Terminal snapshot removed its text anchor early");
+      for (unsigned i=0;i<8;++i) g.tick();
+      const auto gone=current.project(9,input.stop->sequence);
+      check(!current.interest.handle(current.target),"Terminal pointer outlived its snapshot");
+      std::cout << ",\"terminal\":{\"amount\":" << terminal_damage
+                << ",\"frame\":\"" << hex(codec.encode_server(dying))
+                << "\",\"next\":\"" << hex(codec.encode_server(gone)) << "\"}";
+
     }
   }
   std::cout << "}\n";

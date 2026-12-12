@@ -21,15 +21,21 @@ the official damage formula. It does not read or write an account database.
    seed and placement, the control must leave the target intact while the
    attacking Basic breaks on contact. The normal status projection must
    lower native HP, set the player's attack pose and remove the petal in
-   tick 5. The Ladybug must still be visible on the canvas.
+   tick 5. The Ladybug must still be visible on the canvas. The same snapshot
+   must contain the native red amount, and the original canvas must paint
+   `9` in red. A health delta without floating text fails this check.
 5. Following the tick-5 receipt, release the mouse and center the pointer.
    Require a real subsequent zero-distance, non-attacking control. Verify
    the position holds and the original petal is gone in the tick-6 frame.
    Advance the existing simulation in 50 ms steps until the slot recharges,
    and publish one more snapshot (tick 7). The restored Basic must have a
    new handle, the old handle must stay absent, and the client must display
-   the new Basic renderer. Both snapshots require native receipts. The final
-   frame summarizes elapsed simulation steps, not real-time network cadence.
+   the new Basic renderer. Both snapshots require native receipts.
+6. A private test-only projectile then kills the Ladybug. Assert that its
+   generation-bearing handle is retained, that the native canvas draws its
+   uncapped post-armor damage, and that the later deletion is received.
+   Separate interest tests verify actual own/mob body contact, Dummy
+   lightning damage, poison color, no replay and the 400 ms expiry.
 
 No native records are saved. Browser traffic remains in the fixture's
 in-memory routes. A successful run covers this one local control path, not

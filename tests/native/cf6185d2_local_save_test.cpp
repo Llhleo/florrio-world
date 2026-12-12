@@ -360,8 +360,10 @@ void gameplay_progress(const fs::path& root,const fs::path& state) {
     return std::search(bytes.begin(),bytes.end(),record.bytes.begin(),record.bytes.end())!=bytes.end();
   };
   const auto hud=[](unsigned slot,unsigned type,unsigned rarity) {
-    return Writer{}.u32(fixture_player).u8(156).varuint(1).varuint(14^1)
-        .varuint((slot+1)^1).varuint(type).u8(rarity).varuint(1).varuint(1);
+    auto body=Writer{}.u32(fixture_player).u8(156).varuint(1).varuint(14^1)
+        .varuint((slot+1)^1).varuint(type);
+    if (type) body.u8(rarity);
+    return body.varuint(1).varuint(1);
   };
   for (auto body:{Writer{}.varuint(1).varuint(30),
       Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("fixture").cstring("").cstring("en")})
@@ -401,7 +403,6 @@ void gameplay_progress(const fs::path& root,const fs::path& state) {
   check(seq==3 && reliable==fresh_guest_profile_packet(1,3,initial),"Pickup did not publish exactly one owned Iris");
   check(!garden.world().view(item),"A nearby drop was never collected");
   (void)command(replace(9,0).varuint(11).varuint(99));
-  (void)command(Writer{}.varuint(9).varuint(61).u8(0).varuint(basic).u8(0));
   (void)command(Writer{}.varuint(9).varuint(61).u8(0).varuint(basic).u8(0).append(equip(10,1).bytes));
   (void)step();
   check(garden.persistent_snapshot()->loadout[0].kind==Petal::basic,"Partial batch equipped an item");
@@ -412,7 +413,7 @@ void gameplay_progress(const fs::path& root,const fs::path& state) {
   check(garden.persistent_snapshot()->loadout[0].kind==Petal::basic,"Stale replacement allowed");
   (void)command(replace(13,0).append(replace(15,1).bytes));
   const auto changed=step();
-  const auto worn=garden.persistent_snapshot()->loadout;
+  auto worn=garden.persistent_snapshot()->loadout;
   check(worn[0]==world::LoadoutPetal{Petal::iris,Rarity::rare} && worn[1].kind==Petal::basic &&
         worn[6].kind==Petal::none && contains(changed,hud(0,iris,rank)),
         "Locked slot, duplicated item or HUD differing from applied loadout");
@@ -449,6 +450,60 @@ void gameplay_progress(const fs::path& root,const fs::path& state) {
   masks.at(species)=1;
   const auto extension=Writer{}.varuint(3).varuint(87).varuint(85).append(masks).varuint(1).varuint(1);
   check(contains(reliable,extension),"Gallery did not encode the defeated species and rarity");
+  const auto remove=[](unsigned n,unsigned slot,unsigned type,unsigned rarity) {
+    return Writer{}.varuint(n).varuint(61).u8(slot).varuint(type).u8(rarity);
+  };
+  const auto ack=[](const Codec::Bytes& frame) {
+    wire::Reader in(frame);
+    (void)in.u8(); (void)in.varuint(); (void)in.varuint();
+    return in.varuint();
+  };
+  (void)command(remove(17,1,basic,0).varuint(18).varuint(99));
+  check(ack(step())==16 && garden.persistent_snapshot()->loadout==worn,
+        "Partial unequip command cleared a worn item");
+  (void)command(remove(17,1,basic,0));
+  const auto removed=step();
+  worn[1]={};
+  check(ack(removed)==17 && garden.persistent_snapshot()->loadout==worn &&
+        contains(removed,hud(1,0,0)),
+        "Standalone native unequip did not clear the slot and acknowledge the command");
+  (void)command(remove(17,0,iris,rank)); // already acknowledged
+  (void)command(remove(18,0,basic,0)); // stale occupant descriptor
+  check(ack(step())==18 && garden.persistent_snapshot()->loadout==worn,
+        "Stale or repeated unequip removed another item or blocked input");
+  (void)command(Writer{}.varuint(19).varuint(36).u8(10).varuint(basic).u8(0));
+  worn[10]={Petal::basic,Rarity::common};
+  const auto alternate=step();
+  check(ack(alternate)==19 && garden.persistent_snapshot()->loadout==worn &&
+        contains(alternate,hud(10,basic,0)),
+        "Native reserve equip was blocked after unequip");
+  const auto swap=[](unsigned sequence,unsigned first,unsigned a,unsigned ar,
+                     unsigned second,unsigned b,unsigned br) {
+    auto edit=Writer{}.varuint(sequence).varuint(59).u8(first).varuint(a);
+    if (a) edit.u8(ar);
+    edit.u8(second).varuint(b);
+    if (b) edit.u8(br);
+    return edit;
+  };
+  (void)command(swap(20,0,iris,rank,10,iris,rank)); // stale reserve occupancy
+  check(ack(step())==20 && garden.persistent_snapshot()->loadout==worn,
+        "Stale swap was not a processed no-op");
+  (void)command(swap(21,0,iris,rank,16,0,0)); // locked reserve slot
+  check(ack(step())==21 && garden.persistent_snapshot()->loadout==worn,
+        "Swap moved a petal to a locked reserve slot");
+  (void)command(swap(22,0,iris,rank,10,basic,0).u8(23).u8(99));
+  check(ack(step())==21 && garden.persistent_snapshot()->loadout==worn,
+        "Partial swap changed either worn item");
+  (void)command(swap(22,0,iris,rank,10,basic,0));
+  std::swap(worn[0],worn[10]);
+  const auto swapped=step();
+  check(ack(swapped)==22 && garden.persistent_snapshot()->loadout==worn &&
+        contains(swapped,hud(0,basic,0)) && contains(swapped,hud(10,iris,rank)),
+        "Native two-descriptor swap did not exchange primary and reserve items");
+  (void)command(swap(23,10,iris,rank,1,0,0));
+  std::swap(worn[10],worn[1]);
+  check(ack(step())==23 && garden.persistent_snapshot()->loadout==worn,
+        "Native swap into an empty slot did not move exactly one copy");
   session.close(peer);
   save.reset();
   Save reopened(state);

@@ -130,6 +130,95 @@ void check_home_picker(const std::filesystem::path& root) {
   std::cout<<"Native home picker: preview, coalesced choices, fresh life, reconnect, death and retained gear\n";
 }
 
+void check_voluntary_quit(const std::filesystem::path& root) {
+  namespace cf=wire::candidate::cf6185d2;
+  using wire::Writer;
+  candidate_test::GardenAuthority authority(root,false,true);
+  candidate_test::LocalProofSession session(authority,true);
+  authority.prepare_persistent_name("LeaveTest");
+  core::ConnectionId connection(11);
+  cf::Codec client;
+  const auto send=[&](Writer inner,unsigned epoch=1) {
+    cf::transform_reliable_payload(inner.bytes);
+    auto packets=session.receive(connection,client.encode_client(
+        Writer{}.u8(1).varuint(epoch).append(inner.bytes).bytes));
+    for (auto& packet:packets) packet=client.decode_server(packet);
+    return packets;
+  };
+  const auto open=[&](std::string_view name) {
+    client.reset();
+    for (const auto& packet:session.open(connection,Writer{}.u8(48).cstring(cf::protocol_version)
+        .cstring(name).cstring(cf::resource_build).bytes)) (void)client.decode_server(packet);
+    require(send(Writer{}.varuint(1).varuint(30)).size()==1,"no initial quit test map request");
+    require(send(Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("fixture").cstring("").cstring("en")).size()==1,
+            "no quit test home projection");
+  };
+  const auto ready=[](unsigned seq){return Writer{}.varuint(seq).varuint(104).u8(1);};
+  const auto leave=[](unsigned seq,unsigned status){return Writer{}.varuint(seq).varuint(76)
+      .varuint(seq+1).varuint(56).u8(status).varuint(seq+2).varuint(62);};
+  open("");
+  require(send(Writer{}.varuint(3).varuint(45).varuint(1)).size()==1 &&
+          send(ready(5)).size()==1 && authority.world().map().map_id()=="desert","quit test did not enter Desert");
+  auto& desert=authority.world();
+  auto actor=authority.player().value();
+  world::Loadout gear{};
+  gear[0]={world::Petal::rose,world::Rarity::rare};
+  desert.enqueue_level(actor.owner,42);
+  desert.enqueue_talents(actor.owner,{7});
+  desert.enqueue_loadout(actor.owner,gear);
+  for (const auto& packet:session.advance()) (void)client.decode_server(packet);
+  // Early, late, wrong-epoch and death exits cannot retire a live flower.
+  require(send(Writer{}.varuint(6).varuint(76).varuint(7).varuint(56).u8(3)).empty() &&
+          send(Writer{}.varuint(6).varuint(62)).empty() &&
+          send(leave(6,2)).empty() && send(leave(6,3),2).empty() &&
+          send(leave(7,3)).empty() && send(leave(6,3).append(ready(9).bytes)).empty() &&
+          authority.player()->id==actor.id,"malformed quit mutated the active run");
+  const auto wait=send(leave(6,3));
+  require(wait.size()==1 && !session.active() && !authority.player() &&
+          !desert.bodies().find(actor.id) && authority.world().map().map_id()=="garden",
+          "native Abandon game did not leave an active run and restore the Garden picker");
+  require(send(leave(6,3)).empty(),"duplicate quit did not stay idempotent");
+  const auto ack=wait.front();
+  wire::Reader r(ack);
+  require(r.u8()==1 && r.varuint()==1 && r.varuint()!=0 && r.varuint()==8,
+          "voluntary quit lobby did not acknowledge native leave command");
+  const auto inside_spawn=[&](const auto& fresh) {
+    const auto& areas=authority.world().map().respawn_areas();
+    return std::any_of(areas.begin(),areas.end(),[&](const auto& area){
+      const auto [x,y]=fresh.position;
+      const auto& b=area.bounds;
+      return x>=b.min_x+fresh.radius && x<=b.max_x-fresh.radius &&
+             y>=b.min_y+fresh.radius && y<=b.max_y-fresh.radius;
+    });
+  };
+  const auto confirm_spawn=[&] {
+    auto fresh=authority.player().value();
+    const auto snap=authority.persistent_snapshot().value();
+    const auto& p=authority.world().profile(fresh.id)->status;
+    require(fresh.alive && snap.health==snap.max_health && inside_spawn(fresh) &&
+            p.invulnerable_until>=authority.world().elapsed()+4.9 &&
+            p.spawn_protected_until>=authority.world().elapsed()+4.9 &&
+            snap.name=="LeaveTest" && snap.account==actor.owner && snap.level==42 &&
+            snap.loadout==gear && snap.talents.contains(7),"voluntary quit did not preserve account and safe Garden spawn");
+    return fresh;
+  };
+  require(send(leave(6,3).append(ready(9).bytes)).size()==1,"replayed exit suppressed an explicit Ready");
+  const auto garden=confirm_spawn();
+  require(send(leave(10,3)).size()==1 && !authority.player(),"second native quit did not clear the flower");
+  session.close(connection);
+  connection=core::ConnectionId(12);
+  open("cf-test-guest");
+  require(send(ready(5)).size()==1,"same-process quit then reload did not show Ready");
+  const auto second=confirm_spawn();
+  require(second.life!=garden.life && (second.position-garden.position).length()>1.,
+          "Garden reused a life or always spawned at one fixed point");
+  require(send(leave(6,3)).size()==1 &&
+          send(Writer{}.varuint(9).varuint(45).varuint(2)).size()==1 &&
+          send(ready(10)).size()==1 && authority.world().map().map_id()=="ocean" &&
+          authority.persistent_snapshot()->loadout==gear,"explicit Ocean selection did not override default Garden");
+  std::cout<<"Native voluntary quit: Garden picker, random safe spawn and explicit map override; no save changes\n";
+}
+
 struct Leg {
   std::string_view from, to;
   std::string_view portal;
@@ -150,6 +239,7 @@ int main(int argc,char** argv) {
   if (argc!=2) return 2;
   using namespace florr;
   check_home_picker(argv[1]);
+  check_voluntary_quit(argv[1]);
   candidate_test::GardenAuthority authority(argv[1],false,true);
   auto connection=core::ConnectionId(1);
   namespace cf=wire::candidate::cf6185d2;

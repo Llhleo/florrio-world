@@ -81,7 +81,7 @@ class GardenAuthority {
     world().enqueue_talents(account_,talents);
     if (gear) world().enqueue_loadout(account_,*gear);
     pending_resume_.reset();
-    selected_spawn_=true;
+    next_spawn_=world::JoinSpawn::respawn;
   }
 
   world::WorldEntityView join(core::ConnectionId connection) {
@@ -103,14 +103,14 @@ class GardenAuthority {
       }
       pending_resume_.reset();
     } else {
-      world().enqueue_join(account_,connection,selected_spawn_ ? world::JoinSpawn::respawn : world::JoinSpawn::regular);
+      world().enqueue_join(account_,connection,next_spawn_);
       // Ready in a new document cannot replay the previous death modal.
       // The join rebinds first; the same step validates the exact dead life
       // and applies ordinary checkpoint, gear and protection rules once.
       const auto* previous=world().players().find_account(account_);
       if (previous && !previous->controller.valid() && previous->phase==sim::PlayerPhase::dead)
         world().enqueue_respawn(connection,previous->life);
-      selected_spawn_=false;
+      next_spawn_=world::JoinSpawn::regular;
       tick();
     }
     const auto* current = world().players().find_connection(connection);
@@ -128,6 +128,20 @@ class GardenAuthority {
     connection_ = {};
   }
 
+  // An intentional quit ends this run; a dropped socket still uses leave().
+  // Move only the account route and progression into its Garden lobby.
+  // Ready, not the quit itself, creates a new protected flower.
+  void quit(core::ConnectionId connection) {
+    if (!connection.valid() || connection!=connection_)
+      throw std::invalid_argument("Quit requires the active connection");
+    acknowledge_destination();
+    world().enqueue_leave(connection,sim::LeaveKind::voluntary);
+    tick();
+    connection_={};
+    if (home_map(0)) start_selected(connection,0);
+    next_spawn_=world::JoinSpawn::garden_respawn;
+  }
+
   bool queue(core::ConnectionId connection, const sim::PlayerInput& input) {
     if (!connection.valid() || connection != connection_ || input.sequence <= last_sequence_ ||
         !input.finite()) return false;
@@ -137,9 +151,9 @@ class GardenAuthority {
     return true;
   }
   bool queue_respawn(core::ConnectionId connection,core::LifeId expected_life) {
-    if (selected_spawn_ && connection==connection_) {
+    if (next_spawn_==world::JoinSpawn::respawn && connection==connection_) {
       world().enqueue_join(account_,connection,world::JoinSpawn::respawn);
-      selected_spawn_=false;
+      next_spawn_=world::JoinSpawn::regular;
       return true;
     }
     return connection==connection_ && app::candidate::cf6185d2::queue_bound_respawn(
@@ -213,7 +227,7 @@ class GardenAuthority {
   std::uint32_t last_sequence_{};
   std::optional<world::TransferPlayer> pending_resume_;
   std::string entry_name_{"CfGarden"};
-  bool selected_spawn_{};
+  world::JoinSpawn next_spawn_{world::JoinSpawn::regular};
 };
 
 }  // namespace florr::candidate_test

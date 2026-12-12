@@ -41,6 +41,29 @@ already present. Use `erase` before reusing a slot with a new generation.
   existing server's catalogue. A client-side descriptor alone cannot grant
   access to a server item that is not in that catalogue.
 
+## Native combat feedback
+
+Snapshot commands follow the second post-entity skip byte, outside the
+declared entity block. Each command is prefixed by `tick + 1`. f1460
+64845–65308 applies the corresponding freshness test before invoking f2010,
+so replaying an old snapshot cannot duplicate effects. Keep the zero
+command terminator, two skipped footer bytes and final zero varuint.
+
+| cf6185d2 f2010 command | Native payload | Behavior |
+| --- | --- | --- |
+| 66 | u32le handle, u8 kind, f32le amount | Absolute floating amount. Kinds 0, 1, 2, 3 select red, purple, cyan and pink respectively. The client owns placement, same-kind merging, animation and visibility preferences. |
+| 39 | u32le handle, u8 strength | Native hit flash and own-flower shake. Strength is floor(damage / maximum HP × 255), clamped to a byte. Zero still uses the client's minimum flash. |
+
+These are **not** the older client's command 99/58 IDs. Resolve feedback only
+from authoritative health changes for the followed flower or a projected
+target, including the Jungle Target Dummy. Do not infer damage from
+interpolated health bytes. Preserve actual overkill numbers and retain an
+already-projected killed mob's native handle for its 400 ms fade,
+since deletion precedes command execution and can arrive before rendering. An unseen mob has no native
+anchor. One flash per target per snapshot, and a bounded event budget
+prevent command spam. An event cursor is scoped to the current world/life;
+a refresh or map change does not replay old damage.
+
 ## Verification boundary
 
 Run the CMake target `world_cf6185d2_projection_test`, then

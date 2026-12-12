@@ -80,6 +80,29 @@ and a wrong well-formed random-token namespace with zero profile frames.
     export WORLD_CANDIDATE_GATEWAY_BINARY="$PWD/build/world/native/world_cf6185d2_local_gateway"
     node --test tests/candidate/local-gateway.test.mjs
 
+## Native equipment (cf6185d2)
+
+Dragging a worn petal away releases the copy back to inventory. The pinned
+client sends command 61 alone with the worn slot, petal ID and rarity.
+For an occupied-slot replacement it sends 61 followed by 36 for the same
+slot, so the server verifies the old descriptor and ownership before
+changing either. Command 36 by itself fills an empty main or reserve slot.
+Dragging between slots sends 59 with both original descriptors (an empty
+slot has type 0 and no rarity byte). The server checks both occupants before
+swapping either and never creates an owned copy. A stale edit is acknowledged
+without changing equipment; refusing a valid removal or swap clogs the reliable
+stream and blocks subsequent drags. Owned counts include worn copies and do not change when releasing
+one. Equipment and its orbit projection are applied on the same world tick.
+
+With the assets, browser and gateway variables above, run:
+
+    node --test tests/candidate/portrait-equipment.browser.test.mjs
+
+The test uses a rotated 428×744 mobile Chromium context with the original
+touch UI and a disposable Lv200 guest. It removes starter Basics, equips
+Fossil and Dust into separate rows, swaps occupied and empty slots and
+verifies the changes after restarting the isolated gateway. It does not emulate a physical iPhone or Safari.
+
 ## Native talent tree (cf6185d2)
 
 Select talents from the in-game tree by **holding** a node. A short tap

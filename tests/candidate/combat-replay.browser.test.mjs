@@ -113,6 +113,15 @@ test('native mouse attack hits a Garden Ladybug only with the attack bit; the cl
       },
       async afterMovement({ page, frames, send }) {
         await observeCombat(page, motion, 4, 255);
+        await page.evaluate(()=>{
+          window.candidateCombatPaints={};
+          const draw=CanvasRenderingContext2D.prototype.fillText;
+          CanvasRenderingContext2D.prototype.fillText=function(text,...args){
+            if (/^\d[\d.,]*$/.test(text) && this.globalAlpha>0.05)
+              window.candidateCombatPaints[text]=this.fillStyle;
+            return draw.call(this,text,...args);
+          };
+        });
         let attack, active, release;
         const trigger = frames().length;
         await page.mouse.down({ button: 'left' });
@@ -127,6 +136,12 @@ test('native mouse attack hits a Garden Ladybug only with the attack bit; the cl
           assert.ok(attack.hp > 0 && attack.hp < motion.hp);
           send(decode(attack.frame));
           active = await observeCombat(page, motion, 5, Math.round(255 * attack.hp / motion.hp));
+          for (let attempt=0;attempt<30;++attempt) {
+            if (await page.evaluate(()=>window.candidateCombatPaints[9]==='#ff5555')) break;
+            await pause(40);
+          }
+          assert.ok(await page.evaluate(()=>window.candidateCombatPaints[9]==='#ff5555'),
+            'Pinned native canvas did not paint the red 9');
           await waitForReceipt(frames, 5);
         } finally {
           release = frames().length;
@@ -137,7 +152,7 @@ test('native mouse attack hits a Garden Ladybug only with the attack bit; the cl
         const stop = await waitForRecord(frames, release, prefix => {
           const result = replay(prefix, trigger, release);
           assert.equal(result.attack?.frame, attack.frame, 'Replay diverged before release');
-          return result.stop;
+          return result.stop && {...result.stop,terminal:result.terminal};
         }, 'stationary control following release');
         assert.ok(stop.sequence > attack.sequence && stop.reloadTicks > 1);
         assert.notEqual(stop.petal, motion.petal);
@@ -149,6 +164,19 @@ test('native mouse attack hits a Garden Ladybug only with the attack bit; the cl
         await waitForReceipt(frames, 7);
         assert.deepEqual([stopped.x, stopped.y], [active.x, active.y]);
         assert.deepEqual([restored.x, restored.y], [active.x, active.y]);
+        await pause(350); // Native text merges matching kinds within 200 ms.
+        send(decode(stop.terminal.frame));
+        await waitForReceipt(frames, 8);
+        assert.ok(stop.terminal.amount>attack.hp);
+        const painted=amount=>window.candidateCombatPaints[amount]==='#ff5555';
+        for (let attempt=0;attempt<30;++attempt) {
+          if (await page.evaluate(painted,stop.terminal.amount)) break;
+          await pause(40);
+        }
+        assert.ok(await page.evaluate(painted,stop.terminal.amount),
+          'Pinned native canvas did not paint the settled terminal amount '+stop.terminal.amount);
+        send(decode(stop.terminal.next));
+        await waitForReceipt(frames, 9);
         verified = true;
       },
     },

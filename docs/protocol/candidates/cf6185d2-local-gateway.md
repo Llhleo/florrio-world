@@ -27,6 +27,11 @@ WebSockets. It requires the exact hostname and port, enforces the exact
 same local browser Origin on upgrades, rejects unrecognized endpoints, and
 caps concurrent sockets (24), incoming frames (8 KiB) and traffic (240 frames
 per second). `/healthz` correctly reports `productionReady:false`.
+The native chat input accepts typing but this single-owner preview has
+no chat delivery or local echo. The gateway consumes the known submit
+record without retaining or relaying its content, so a message does not
+block later movement, equipment or lifecycle commands.
+
 There is no admin/account endpoint, persistence, or multiplayer. The
 one game socket now runs the existing authoritative map router: the old
 map and its entities are removed, a new baseline follows the transferred

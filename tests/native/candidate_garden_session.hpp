@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <functional>
+#include <iterator>
 #include <utility>
 
 namespace florr::candidate_test {
@@ -143,11 +144,13 @@ class LocalProofSession {
         }
         return {};
       }
-      // A modal still sends pointer input. Drain only fully observed,
-      // contiguous controls, optionally bracketing exactly one native
-      // Continue/exit(2)/leave sequence. Never apply controls to a corpse,
-      // never permit an embedded Ready, and commit only after full validation.
-      if (death_published_ && phase_==Phase::active && fixed_clock_updates_) {
+      // A leave can share the reliable stream with pointer input. Drain only
+      // fully observed contiguous records around exactly one native triple:
+      // 76, exit(2) for Continue or exit(3) for Abandon game, then 62.
+      const auto new_leave=std::any_of(batch.records.begin(),batch.records.end(),[&](const auto& item) {
+        return item.tick_or_sequence>latest_accepted_ && item.kind==Kind::death_continue;
+      });
+      if ((death_published_ || new_leave) && phase_==Phase::active && fixed_clock_updates_) {
         if (batch.command_count!=batch.records.size()) return {};
         enum class Step { before, status, leave, done } step=Step::before;
         auto cursor=latest_accepted_;
@@ -158,7 +161,7 @@ class LocalProofSession {
           if (n<=cursor && passive) continue;
           if (n<=cursor || n-cursor!=1) return {};
           if (step==Step::status) {
-            if (observation.kind!=Kind::exit_status || observation.status!=2) return {};
+            if (observation.kind!=Kind::exit_status || observation.status!=(death_published_ ? 2 : 3)) return {};
             step=Step::leave;
           } else if (step==Step::leave) {
             if (observation.kind!=Kind::leave_run) return {};
@@ -170,7 +173,8 @@ class LocalProofSession {
         }
         if (cursor==latest_accepted_ || step==Step::status || step==Step::leave) return {};
         const auto actor=garden_.player();
-        if (!actor || actor->alive) return {};
+        if (!actor || actor->alive==death_published_) return {};
+        if (!death_published_) return step==Step::done ? quit_to_lobby(cursor) : Frames{};
         latest_accepted_=cursor;
         if (step==Step::before) {
           dead_controls_pending_=true;
@@ -198,20 +202,22 @@ class LocalProofSession {
       }
       // Inventory and tree edits can share the reliable stream with movement.
       // No lifecycle commands, gaps, partial replacements or partial purchases.
-      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment || r.talent || r.dummy;})) {
+      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment || r.swap || r.talent || r.dummy;})) {
         if (batch.command_count!=batch.records.size()) return {};
         auto cursor=latest_accepted_;
         std::optional<std::uint8_t> source_slot;
         std::optional<core::TalentSet> edits;
         bool valid=true;
         for (const auto& item:batch.records) {
-          if (item.epoch!=1 || (!item.control && !item.equipment && !item.talent && !item.dummy && item.kind!=Kind::renderer_report)) return {};
+          if (item.epoch!=1 || (!item.control && !item.equipment && !item.swap && !item.talent && !item.dummy && item.kind!=Kind::renderer_report)) return {};
           if (item.tick_or_sequence<=cursor) continue;
           if (item.tick_or_sequence-cursor!=1) return {};
-          if (source_slot) {
-            if (item.kind!=Kind::equip_request || item.equipment->slot!=*source_slot) return {};
-            source_slot.reset();
-          } else if (item.kind==Kind::replace_source) source_slot=item.equipment->slot;
+          // A remove followed immediately by an equip of the same slot
+          // is a replacement; validate both before changing either.
+          if (source_slot && item.kind==Kind::equip_request && item.equipment->slot!=*source_slot)
+            return {};
+          if (item.kind==Kind::replace_source) source_slot=item.equipment->slot;
+          else source_slot.reset();
           if (item.dummy && cursor<ready_sequence_) return {};
           if (item.talent && valid) {
             if (!edits) edits=pending_talents_.value_or(garden_.profile_talents());
@@ -220,14 +226,14 @@ class LocalProofSession {
           }
           cursor=item.tick_or_sequence;
         }
-        if (source_slot) return {}; // 61 alone is never an unequip command.
         // A known but unaffordable/invalid chain is a processed no-op.
         // Do not let an old failed tap retry itself after a later refund.
         if (valid && edits) pending_talents_=std::move(edits);
       }
       const CandidateEquipObservation* source=nullptr;
       std::uint32_t ack=0;
-      for (const auto& observation:batch.records) {
+      for (auto it=batch.records.begin();it!=batch.records.end();++it) {
+        const auto& observation=*it;
         const auto n=observation.tick_or_sequence;
         if (observation.epoch==1 && observation.kind==Kind::receipt &&
             destination_tick_ && n>=destination_tick_ && n<=tick_) {
@@ -236,7 +242,15 @@ class LocalProofSession {
         }
         if (n<=latest_accepted_) continue;
         if (observation.kind==Kind::replace_source) {
-          source=&*observation.equipment;
+          const auto next=std::next(it);
+          if (next!=batch.records.end() && next->kind==Kind::equip_request)
+            source=&*observation.equipment;
+          else {
+            // Native dragging a worn petal off its slot sends 61 alone.
+            // ACK also when stale, so it cannot block all later reliable input.
+            unequip(*observation.equipment);
+            ack=n;
+          }
           continue;
         }
         if (observation.equipment) {
@@ -244,6 +258,11 @@ class LocalProofSession {
           // a replay must not equip the item after a future pickup.
           equip(*observation.equipment,source);
           source=nullptr;
+          ack=n;
+          continue;
+        }
+        if (observation.swap) {
+          swap_equipment(*observation.swap);
           ack=n;
           continue;
         }
@@ -396,9 +415,38 @@ class LocalProofSession {
     return publish(*actor,false);
   }
  private:
+  Frames quit_to_lobby(std::uint32_t acknowledged) {
+    if (const auto snapshot=current_saved_actor()) save_(garden_.world(),*snapshot);
+    garden_.quit(connection_);
+    latest_accepted_=acknowledged;
+    phase_=Phase::lobby;
+    home_choice_.reset();
+    destination_tick_=camera_tick_=0;
+    camera_shift_={};
+    pending_loadout_.reset();
+    pending_talents_.reset();
+    projected_loadout_.reset();
+    WorldProjection wait(1,++tick_,acknowledged);
+    interest_.clear(wait);
+    wait.erase(player_handle());
+    ++player_generation_;
+    const auto& current=garden_.world();
+    if (projected_world_!=&current) {
+      wait.erase(core::WireHandle::from_parts(3,scene_generation_).value());
+      ++scene_generation_;
+      wait.region(core::WireHandle::from_parts(3,scene_generation_).value(),current.map().map_id());
+      projected_world_=&current;
+    }
+    clock(wait);
+    return {codec_.encode_server(wait.view(fixture_view,0,current.map().spawn_point(),1,true).packet())};
+  }
+
   Frames home_input(std::span<const std::uint8_t> logical) {
     using Kind=BootstrapObservation::Kind;
-    const auto batch=decode_candidate_observations(logical,false,false,{},true);
+    // The native client may replay acknowledged 76/56/62 with the first
+    // picker request. Parsing is not permission: only already ACKed copies
+    // are skipped; a new exit record falls through to rejection below.
+    const auto batch=decode_candidate_observations(logical,false,true,{},true);
     if (!batch.complete || batch.command_count!=batch.records.size()) return {};
     auto cursor=latest_accepted_;
     auto next=home_choice_;
@@ -519,6 +567,40 @@ class LocalProofSession {
     }
     packets.push_back(project(actor,spawn));
     return packets;
+  }
+  void swap_equipment(const CandidateSwapObservation& request) {
+    const auto actor=garden_.persistent_snapshot();
+    if (!actor || actor->connection!=connection_) return;
+    const auto slots=pending_talents_ ? core::talent_effects(*pending_talents_).slots :
+                                      garden_.world().talent_stats(actor->account).slots;
+    const auto& a=request.first;
+    const auto& b=request.second;
+    if (a.slot==b.slot || a.slot%world::active_loadout_slots>=slots ||
+        b.slot%world::active_loadout_slots>=slots) return;
+    auto next=pending_loadout_.value_or(actor->loadout);
+    const auto matches=[&](const auto& wanted) {
+      const auto& current=next.at(wanted.slot);
+      return wanted.type==world::client_petal(current.kind) &&
+             wanted.rarity==world::client_rarity(current.rarity);
+    };
+    if (!matches(a) || !matches(b) || next[a.slot]==next[b.slot]) return;
+    // This only permutes already owned copies; neither slot can be lost
+    // or published before the other is updated.
+    std::swap(next[a.slot],next[b.slot]);
+    pending_loadout_=next;
+  }
+  void unequip(const CandidateEquipObservation& request) {
+    const auto actor=garden_.persistent_snapshot();
+    if (!actor || actor->connection!=connection_) return;
+    const auto slots=pending_talents_ ? core::talent_effects(*pending_talents_).slots :
+                                      garden_.world().talent_stats(actor->account).slots;
+    if (request.slot%world::active_loadout_slots>=slots) return;
+    auto next=pending_loadout_.value_or(actor->loadout);
+    const auto& original=next.at(request.slot);
+    if (request.type!=world::client_petal(original.kind) ||
+        request.rarity!=world::client_rarity(original.rarity)) return;
+    next[request.slot]={};
+    pending_loadout_=next;
   }
   void equip(const CandidateEquipObservation& request,const CandidateEquipObservation* source) {
     const auto actor=garden_.persistent_snapshot();

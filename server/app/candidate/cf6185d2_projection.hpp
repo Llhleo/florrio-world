@@ -208,6 +208,36 @@ class WorldProjection {
     return append(fields);
   }
 
+  // The pinned client resolves the text position from this exact native
+  // handle. These are build-specific snapshot commands, not reliable opcodes.
+  WorldProjection& combat_number(std::uint32_t handle, double amount, std::uint8_t kind) {
+    check_handle(handle);
+    if (kind > 3 || !(amount > 0) || !std::isnormal(scalar(amount)))
+      throw std::invalid_argument("Invalid candidate combat text");
+    commands_.varuint(command_tick()).varuint(66).u32(handle).u8(kind).f32(scalar(amount));
+    return *this;
+  }
+
+  WorldProjection& hit_flash(std::uint32_t handle, double amount, double maximum) {
+    check_handle(handle);
+    if (!(amount > 0) || !(maximum > 0) || !std::isfinite(amount) || !std::isfinite(maximum))
+      throw std::invalid_argument("Invalid candidate hit flash");
+    const auto relative = std::clamp(std::floor(amount / maximum * 255), 0., 255.);
+    commands_.varuint(command_tick()).varuint(39).u32(handle).u8(static_cast<std::uint8_t>(relative));
+    return *this;
+  }
+
+  WorldProjection& retire_combat_target(std::uint32_t handle) {
+    // Entity deletions precede every command. Keep a terminal hit's transform
+    // for this snapshot, hide its HP, and start the native renderer's fade.
+    Sparse fields(handle);
+    fields.tag(2).u8(1);
+    fields.tag(24).u8(0);
+    fields.tag(25).u8(0);
+    fields.tag(26).u8(0);
+    return append(fields);
+  }
+
   WorldProjection& erase(std::uint32_t handle) {
     check_handle(handle);
     if (deleted_.size() >= 32767 * 4) throw std::invalid_argument("Too many candidate deletions");
@@ -226,11 +256,16 @@ class WorldProjection {
     Writer result;
     result.u8(1).varuint(epoch_).varuint(tick_).varuint(ack_)
         .varuint(static_cast<std::uint32_t>(block.size())).append(block.bytes)
-        .u16(0).varuint(0).u16(0).varuint(0);
+        .u16(0).append(commands_.bytes).varuint(0).u16(0).varuint(0);
     return result.take();
   }
 
  private:
+  [[nodiscard]] std::uint32_t command_tick() const {
+    if (tick_ == std::numeric_limits<std::uint32_t>::max())
+      throw std::length_error("Too many candidate world ticks");
+    return tick_ + 1;
+  }
   static void check_handle(std::uint32_t handle) {
     if (handle < 32768) throw std::invalid_argument("Missing candidate entity generation");
   }
@@ -327,7 +362,7 @@ class WorldProjection {
   }
 
   std::uint32_t epoch_, tick_, ack_;
-  Writer deleted_, records_;
+  Writer deleted_, records_, commands_;
 };
 
 }  // namespace florr::wire::candidate::cf6185d2
