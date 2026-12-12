@@ -82,3 +82,35 @@ to 20751.625 with Y = 24320. Contact changed the simulation's 100 HP to
 respective deletes. No external requests or page errors occurred. This proves
 the sampled outbound projection and **not** a live user input loop, persistence,
 all maps, all mob effects, or a completed deployment.
+
+## Functional petal state
+
+This preview formerly hardcoded the live field 82 to 1 and the visible region
+to 1200 units. It now derives both from authoritative vision so Antennae,
+Mecha Antennae, talent vision and Goggles affect camera and culling together.
+Changing or removing gear refreshes both; the lobby camera remains unchanged.
+
+The native active-slot component uses f1460 sparse fields 28–32. f837 installs
+the HUD component, and f911 reads the u16 recharge fraction and divides by
+65535. Fields 28/29 are varuint counter/recharge; 30/31/32 are u8 flags, active
+index and normalized HP. A missing counter is hidden; present values are biased
+by one. Only equipped and unlocked **active** slots get records. Reserve slots
+have no active simulation or HUD status. Per-socket generation-bearing handles
+are cleared on death, quit, transfer or loss of the corresponding slot.
+
+| Effect | Verified |
+| --- | --- |
+| Antennae and Mecha Antennae | Authority read, distinct wear flag, effective camera scale and far entity enter/leave after swapping or removing gear. |
+| Golden Leaf | Ultra applies the catalogue's 0.825 multiplier to an already recharging Moon; removing it preserves progress and restores the old rate. The new HUD consumes that same authoritative progress rather than inferring the timer from client item descriptions. |
+| Faster | Common adds 0.5 rad/s to the authoritative orbit rate; unequip removes it. The individual petals follow authoritative transforms. Native field 21 writes the signed rate to flower +192, which f4586 smooths for the dial. Verified base rate from the pinned client and positive/negative packet values. |
+| Active slots (not reserve) | Local pinned browser loaded five fresh Basic slot-state components from the real candidate gateway. Wire tests separately validate counter, partial recharge, disabled flag, health and active index. |
+
+The catalogue audit examined the 118-entry legacy source plus the preview's
+separate Fossil entry. The verified overlay changes Golden Leaf damage, not
+its recharge attribute; no server timing change was needed for Golden Leaf.
+A preliminary literal cross-check found 64 of the 95 catalogue attribute
+names in shared world code; that is an audit queue, not a completeness score:
+some relationships are implemented in code with a different name (e.g.
+Mecha Antennae/Mecha Missile activation and summon descriptors), and several
+fields do not claim a gameplay effect. No claim of 119-petal parity follows
+from the named runtime and browser checks.

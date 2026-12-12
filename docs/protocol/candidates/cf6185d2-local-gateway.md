@@ -49,3 +49,29 @@ WORLD_CANDIDATE_GATEWAY_BINARY=build/candidate-local/world_cf6185d2_local_gatewa
 WORLD_BROWSER=/path/to/chromium \
 node --test tests/candidate/local-gateway.test.mjs
 ```
+
+### Connection lifetime and stalled peers
+
+The 30-minute transport-age cutoff applies to unadmitted and latency
+connections, not to a game after a successful guest hello. This does **not**
+renew a private-beta login or bypass the edge's separate expiry or revocation.
+An admitted game gets a WebSocket ping after 30 seconds of silence and times
+out after 60 seconds without a response. Before admission and on latency
+sockets, the idle timeout stays at 25 seconds with no automatic ping.
+
+The single admitted game can queue 64 small outbound frames instead of 24
+while a write stalls. The 64 KiB per-frame and 1.5 MiB total payload bounds
+remain in force. Frames are ordered and never selectively discarded: the
+codec is stateful. A persistent stall exceeding either budget still causes a
+disconnect rather than replaying an unbounded backlog.
+
+Run the deterministic CTest `world_cf6185d2_gateway_limits` for duration and
+queue boundaries. To test real idle expiry, slot reuse, and a responsive
+browser during an 85-second name-entry pause, set the three variables above
+and run:
+
+```sh
+WORLD_CANDIDATE_IDLE_PROBE=1 node --test \
+  --test-name-pattern='radio-stall|native home selection' \
+  tests/candidate/gateway-idle.test.mjs tests/candidate/local-gateway.test.mjs
+```

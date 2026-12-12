@@ -80,6 +80,40 @@ and a wrong well-formed random-token namespace with zero profile frames.
     export WORLD_CANDIDATE_GATEWAY_BINARY="$PWD/build/world/native/world_cf6185d2_local_gateway"
     node --test tests/candidate/local-gateway.test.mjs
 
+## Native game settings (cf6185d2)
+
+The stock checkbox controls use authenticated server settings, even for
+local rendering options like Screen shake. Without the full settings message,
+the native client displayed those controls but never produced a settings edit.
+Once the stock opening handshake has been acknowledged and the lobby is
+published, the candidate sends reliable command 75 with the stock default
+state. Sending it earlier can insert the client's immediate command-17
+revision reply into the opening handshake. Valid command-17 deltas share the
+same reliable ACK as equipment and movement; revision metadata is consumed,
+not mistaken for a guest preference. The first screen shows original defaults, including damage
+numbers on and Hide other petals off, unless the guest previously changed them.
+
+An authenticated guest's explicit booleans are saved to an additive
+`cf_preview_settings` table and replayed by stock command 17 after the full
+message. It uses the same saved guest identity and survives a browser reload,
+a gateway restart, and relogin on the original browser origin. It does not
+rewrite the actor, inventory or identity, and rollback can ignore the new table.
+Display quality and language still use the browser's original local storage;
+language takes effect on restart. No client binary or menu layout changes.
+
+Settings do not add unsupported services: Realm still uses one local
+instance, squad matching/invites are unavailable, and pickup remains
+inventory-only. Older deployments may hide those controls; this activation
+does not introduce new implementations or claims for them. Hide other petals
+remains selectable and persistent, but a single-guest preview cannot prove
+its visual effect on an actual second player.
+
+`node --test tests/candidate/native-global-settings.browser.test.mjs` exercises
+the actual rotated portrait Settings canvas using touch, checks native defaults,
+toggles two authoritative preferences, checks local dropdowns, restarts the
+gateway against disposable state, then enters the game and changes the native
+damage-number checkbox from inside the map. It does not emulate physical Safari.
+
 ## Native equipment (cf6185d2)
 
 Dragging a worn petal away releases the copy back to inventory. The pinned
@@ -94,9 +128,17 @@ without changing equipment; refusing a valid removal or swap clogs the reliable
 stream and blocks subsequent drags. Owned counts include worn copies and do not change when releasing
 one. Equipment and its orbit projection are applied on the same world tick.
 
+For an unlocked width `N`, the client packs its active row into `0..N-1`
+and its reserve row into `N..2N-1`. The simulation and v1 save retain a
+fixed stride of ten. Native R sends one command 59 per changed pair, and a
+number shortcut sends only one. The session translates the indices for
+equip, unequip and swap; it repacks field 14 and clears old positions when
+a talent changes the width. Nothing changes the underlying petal cooldown.
+
+
 With the assets, browser and gateway variables above, run:
 
-    node --test tests/candidate/portrait-equipment.browser.test.mjs
+    node --test tests/candidate/portrait-equipment.browser.test.mjs tests/candidate/native-quick-swap.browser.test.mjs
 
 The test uses a rotated 428×744 mobile Chromium context with the original
 touch UI and a disposable Lv200 guest. It removes starter Basics, equips

@@ -10,8 +10,8 @@ import { installNativeUiObserver, readNativeUi } from '../../tools/client/native
 
 const inputs={assets:process.env.WORLD_CANDIDATE_ASSETS, binary:process.env.WORLD_CANDIDATE_GATEWAY_BINARY};
 const chrome=process.env.WORLD_BROWSER;
-test('portrait mobile can remove, equip and swap primary and alternate petals', {
-  skip:!(inputs.assets && inputs.binary && chrome),timeout:100000,
+test('portrait mobile loadout edits survive restart and native Abandon/Ready', {
+  skip:!(inputs.assets && inputs.binary && chrome),timeout:140000,
 }, async t=>{
   const saveDirectory=await mkdtemp(path.join(tmpdir(),'cf-equipment-test-'));
   const db=path.join(saveDirectory,'cf6185d2-preview.sqlite3');
@@ -146,6 +146,16 @@ test('portrait mobile can remove, equip and swap primary and alternate petals', 
   await waitSlots([[0,111,8],[1,119,8],[10,0,0]],'Dragging into an empty slot did not move the worn item');
   await stop();
   await resume();
-  await waitSlots([[0,111,8],[1,119,8],[10,0,0]],'Both slot swaps must survive restart');
+  const committed=[[0,111,8],[1,119,8],[10,0,0]];
+  await waitSlots(committed,'Both slot swaps must survive restart');
+  // In the Lv200 portrait toolbar the actual red X at (408,183) is
+  // the landscape canvas point (183,20). This touch emits exit status 4
+  // on the pinned native client, unlike the desktop mouse's status 3.
+  await tap(183,20);
+  await painted('Ready');
+  assert.equal(await slot(),null,'The old flower remained attached after Abandon');
+  await click('Ready');
+  await waitSlots(committed,'The same username lost its committed loadout after Abandon and Ready');
+  await painted('Lvl 200');
   assert.deepEqual(errors,[]);
 });

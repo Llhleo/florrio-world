@@ -5,6 +5,7 @@
 #include "core/bytes.hpp"
 #include "core/hash.hpp"
 #include "world/world_instance.hpp"
+#include "wire/candidate/cf6185d2_settings.hpp"
 
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
@@ -97,6 +98,10 @@ class LocalPreviewSave {
          "CREATE TRIGGER IF NOT EXISTS cf_preview_life_committed "
          "AFTER UPDATE OF actor ON cf_preview_guest "
          "BEGIN DELETE FROM cf_preview_death WHERE slot=NEW.slot; END");
+    exec("CREATE TABLE IF NOT EXISTS cf_preview_settings("
+         "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
+         "present INTEGER NOT NULL CHECK(typeof(present)='integer' AND present BETWEEN 0 AND 67108863),"
+         "enabled INTEGER NOT NULL CHECK(typeof(enabled)='integer' AND enabled BETWEEN 0 AND 67108863))");
     read_existing();
     exec("COMMIT");  // Exclusive mode retains SQLite's lock until close.
   }
@@ -181,6 +186,36 @@ class LocalPreviewSave {
       if (required!=result) throw std::runtime_error("Candidate loadout exceeds ownership");
     }
     return result;
+  }
+
+  using SettingsPreferences=wire::candidate::cf6185d2::SettingsPreferences;
+
+  [[nodiscard]] SettingsPreferences preferences() const {
+    if (!authorized_) throw std::logic_error("Candidate settings not authorized");
+    auto row=statement("SELECT present,enabled FROM cf_preview_settings WHERE slot=1");
+    const auto status=sqlite3_step(row.get());
+    if (status==SQLITE_DONE) return {};
+    if (status!=SQLITE_ROW || sqlite3_column_type(row.get(),0)!=SQLITE_INTEGER ||
+        sqlite3_column_type(row.get(),1)!=SQLITE_INTEGER)
+      throw std::runtime_error("Invalid candidate settings row");
+    const auto present=sqlite3_column_int64(row.get(),0),enabled=sqlite3_column_int64(row.get(),1);
+    if (present<0 || present>0x03ffffff || enabled<0 || enabled>0x03ffffff)
+      throw std::runtime_error("Candidate settings mask out of range");
+    SettingsPreferences result{static_cast<std::uint32_t>(present),static_cast<std::uint32_t>(enabled)};
+    if (!result.valid()) throw std::runtime_error("Invalid candidate settings mask");
+    done(row);
+    return result;
+  }
+
+  void record_preferences(const SettingsPreferences& value) {
+    if (!authorized_ || !value.valid()) throw std::invalid_argument("Invalid candidate settings update");
+    auto row=statement("INSERT INTO cf_preview_settings(slot,present,enabled) "
+                       "SELECT slot,?1,?2 FROM cf_preview_guest WHERE slot=1 "
+                       "ON CONFLICT(slot) DO UPDATE SET present=excluded.present,enabled=excluded.enabled");
+    check(sqlite3_bind_int64(row.get(),1,value.present));
+    check(sqlite3_bind_int64(row.get(),2,value.enabled));
+    done(row);
+    if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Candidate settings lost their owner");
   }
 
   void record_progress(const PreviewProgress& value) {

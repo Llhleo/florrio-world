@@ -198,6 +198,7 @@ struct PlayerStats {
   double attack_range_bonus{};
   double collision_resistance{};
   double petal_attraction{};
+  double petal_health_bonus{};  // Additive fraction of base petal HP (Dead Leaf).
 };
 
 }  // namespace florr::world

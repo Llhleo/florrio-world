@@ -77,6 +77,20 @@ void lobby() {
   }
 }
 
+void native_slot() {
+  constexpr std::uint32_t handle=32772;
+  const auto packet=WorldProjection(1,5,6).active_petal_slot(handle,4,127,32768,true,4).packet();
+  auto in=block(packet,5,6);
+  check(in.u32()==0,"HUD status unexpectedly deleted an entity");
+  sparse(in,handle);
+  check(in.varuint()==(28u^1u) && in.varuint()==5 &&
+          in.varuint()==0 && in.varuint()==32768 && in.varuint()==0 && in.u8()==2 &&
+          in.varuint()==0 && in.u8()==4 && in.varuint()==0 && in.u8()==127 && in.varuint()==1,
+        "CF active HUD tag ordering, active index, counter, recharge or health byte");
+  end_block(in);
+  rejects([]{WorldProjection(1,5,6).active_petal_slot(handle,10,255,65535,false,{});});
+}
+
 void spawn_and_move() {
   world::WorldEntityView p;
   p.kind = world::EntityKind::player;
@@ -90,6 +104,7 @@ void spawn_and_move() {
   p.invulnerable = true;
   p.attack = true;
   p.appearance_flags = 34;
+  p.orbit_speed = 3;
   WorldProjection spawn(1, 3, 5);
   spawn.entity(player, map, p).view(camera, player, p.position, 1.25f);
   const auto data = spawn.packet();
@@ -101,7 +116,8 @@ void spawn_and_move() {
         "Player layer/flags");
   check(in.varuint() == 8 && in.varuint() == 33 && in.varuint() == 0 && in.u8() == 64,
         "Flower attack/defend and independent gaze");
-  check(in.varuint() == 13 && in.u8() == 128 && in.varuint() == 0 && in.u8() == 26 &&
+  check(in.varuint() == 8 && in.f32() == 3, "Native CF orbit dial field 21");
+  check(in.varuint() == 2 && in.u8() == 128 && in.varuint() == 0 && in.u8() == 26 &&
         in.varuint() == 0 && in.u8() == 1, "Normalized health, shield and protection");
   check(in.varuint() == 44 && in.cstring() == p.name && in.varuint() == 1,
         "Only public player display name");
@@ -112,6 +128,7 @@ void spawn_and_move() {
   p.attack = false;
   p.defend = true;
   p.facing = {-1, 0};
+  p.orbit_speed = -3;
   WorldProjection motion(1, 517, 321);
   motion.move(player, p).view(camera, player, p.position).erase(32769);
   const auto moved = motion.packet();
@@ -123,7 +140,8 @@ void spawn_and_move() {
         delta.f32() == 956.25f && delta.varuint() == 0 && delta.f32() == 751.75f,
         "Movement must preserve Y before X and keep the player upright");
   check(delta.varuint() == 4 && delta.varuint() == 34 && delta.varuint() == 0 &&
-        delta.u8() == 128 && delta.varuint() == 1, "Movement updates face without reinstalling geometry");
+        delta.u8() == 128 && delta.varuint() == 8 && delta.f32() == -3 &&
+        delta.varuint() == 1, "Movement updates face and signed dial speed without reinstalling geometry");
   view(delta, player, 751.75f, 956.25f, 1);
   end_block(delta);
 }
@@ -260,6 +278,7 @@ void invalid() {
 int main() {
   lobby();
   spawn_and_move();
+  native_slot();
   combat();
   status_and_loot();
   leech_shared_health();

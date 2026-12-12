@@ -1291,7 +1291,8 @@ core::EntityId WorldInstance::materialize_petal(PetalSlot& slot) {
       !spend_mana(slot, mana_cost(slot), "petal-spawn")) return {};
   const auto position = owner->position;
   const auto facing = owner->facing;
-  const double health = slot.health * talent_stats(player->account).petal_health;
+  const double health = slot.health * (talent_stats(player->account).petal_health +
+                                      player_stats(slot.owner_life).petal_health_bonus);
   const auto radius = slot.kind == Petal::moon ? moon_radius(slot.rarity) : slot.radius;
   const auto entity = spawn_entity(EntityKind::petal, slot.name, position, radius, health,
                                    player->account, slot.owner_life);
@@ -1909,7 +1910,7 @@ void WorldInstance::step(double dt) {
           slot.attack_timer = elapsed_ + (slot.attack_timer - elapsed_) * effects.reload / previous_effects.reload;
         if (auto* petal = profile(slot.entity)) {
           const double fraction = petal->max_health > 0 ? petal->health / petal->max_health : 0;
-          petal->max_health = slot.health * effects.petal_health;
+          petal->max_health = slot.health * (effects.petal_health + player_stats(life).petal_health_bonus);
           petal->health = petal->max_health * fraction;
         }
       }

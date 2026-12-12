@@ -1,0 +1,111 @@
+#pragma once
+
+#include "wire/reader.hpp"
+#include "wire/writer.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <stdexcept>
+
+namespace florr::wire::candidate::cf6185d2 {
+
+inline constexpr std::uint32_t settings_delta_command = 17;
+inline constexpr std::uint32_t full_settings_command = 75;
+inline constexpr std::uint32_t settings_bool_mask = 0x03ffffe8u; // tags 3 and 5..25
+
+// Track only explicitly chosen native preferences. An absent bit keeps the
+// original settings defaults, including damage numbers on and Hide Other Petals off.
+struct SettingsPreferences {
+  std::uint32_t present{}, enabled{};
+  bool operator==(const SettingsPreferences&) const = default;
+  [[nodiscard]] constexpr bool valid() const {
+    return !(present & ~settings_bool_mask) && !(enabled & ~present);
+  }
+  void set(std::uint32_t tag, bool value) {
+    if (tag>25 || !(settings_bool_mask & (std::uint32_t{1}<<tag)))
+      throw std::invalid_argument("Unknown native settings preference");
+    const auto bit=std::uint32_t{1}<<tag;
+    present|=bit;
+    enabled=(enabled & ~bit) | (value ? bit : 0u);
+  }
+  void apply(const SettingsPreferences& changes) {
+    enabled=(enabled & ~changes.present) | changes.enabled;
+    present|=changes.present;
+  }
+};
+
+inline SettingsPreferences read_settings_preferences(Reader& command) {
+  const auto size=command.varuint();
+  if (!size || size>4096) throw core::ByteError("Invalid native settings length");
+  Reader fields(command.take(size));
+  SettingsPreferences preferences;
+  std::uint32_t tag{};
+  for (;;) {
+    const auto delta=fields.varuint()^1u;
+    if (!delta) break;
+    if (delta>27u-tag) throw core::ByteError("Unknown native settings field");
+    tag+=delta;
+    const auto size=fields.varuint();
+    if (!size || size>4096) throw core::ByteError("Invalid native settings field length");
+    Reader value(fields.take(size));
+    if (settings_bool_mask & (std::uint32_t{1}<<tag)) {
+      const auto enabled=value.u8();
+      if (enabled>1) throw core::ByteError("Invalid native settings toggle");
+      preferences.set(tag,enabled!=0);
+    } else if (tag==1 || tag==27) {
+      // Native metadata; the preview does not use it to change a world.
+      (void)value.u8();
+    } else if (tag==4) {
+      // f2490's optional version/revision sync, sent immediately after
+      // receiving full settings on a fresh client. It is not a preference.
+      const auto present=value.u8();
+      if (present>1) throw core::ByteError("Invalid native settings sync");
+      if (present) (void)value.varuint();
+    } else if (tag==2) {
+      unsigned preset{};
+      for (;;) {
+        const auto step=value.varuint()^1u;
+        if (!step) break;
+        if (step>20-preset) throw core::ByteError("Invalid native saved preset index");
+        preset+=step;
+        for (unsigned slot=0;slot<20;++slot) {
+          const auto petal=value.varuint();
+          if (petal>119 || (petal && value.u8()>=10))
+            throw core::ByteError("Invalid native saved preset petal");
+        }
+        const auto zoom=value.f32();
+        if (!std::isfinite(zoom) || zoom<0) throw core::ByteError("Invalid native saved preset zoom");
+      }
+    } else if (tag==26) {
+      // f2013's five indexed 14-byte tune blocks. They are not loadout or
+      // talent authorizations, and are not applied by this preview.
+      unsigned index{};
+      for (;;) {
+        const auto step=value.varuint()^1u;
+        if (!step) break;
+        if (step>5-index) throw core::ByteError("Invalid native settings tune index");
+        index+=step;
+        (void)value.take(14);
+      }
+    }
+    if (!value.empty()) throw core::ByteError("Trailing native settings field bytes");
+  }
+  if (!fields.empty()) throw core::ByteError("Trailing native settings bytes");
+  return preferences;
+}
+
+inline Writer settings_preferences_delta(const SettingsPreferences& preferences) {
+  if (!preferences.valid()) throw std::invalid_argument("Invalid native preferences");
+  Writer fields;
+  std::uint32_t previous{};
+  for (std::uint32_t tag=3;tag<=25;++tag) {
+    const auto bit=std::uint32_t{1}<<tag;
+    if (!(preferences.present & bit)) continue;
+    fields.varuint((tag-previous)^1u).varuint(1).u8((preferences.enabled & bit)!=0);
+    previous=tag;
+  }
+  fields.varuint(1);
+  return Writer{}.varuint(static_cast<std::uint32_t>(fields.size())).append(fields.bytes);
+}
+
+} // namespace florr::wire::candidate::cf6185d2

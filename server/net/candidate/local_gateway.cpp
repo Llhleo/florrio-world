@@ -1,4 +1,5 @@
 #include "candidate_garden_session.hpp"
+#include "net/candidate/gateway_limits.hpp"
 #include "app/candidate/cf6185d2_local_save.hpp"
 
 #include <boost/asio.hpp>
@@ -9,7 +10,6 @@
 #include <charconv>
 #include <filesystem>
 #include <cstdlib>
-#include <deque>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -28,10 +28,9 @@ using florr::app::candidate::LocalPreviewSave;
 using florr::candidate_test::GardenAuthority;
 using florr::candidate_test::LocalProofSession;
 using florr::core::ConnectionId;
-namespace cf = florr::wire::candidate::cf6185d2;
+namespace limits = florr::net::candidate;
 
 constexpr std::size_t socket_budget = 24, frame_budget = 8192, max_frames_per_second = 240;
-constexpr std::size_t outgoing_limit=24, outgoing_frame_limit=65536;
 constexpr std::string_view game_path = "/world/socket/world-map-0";
 constexpr std::string_view latency_path = "/world/socket/world-latency";
 constexpr std::string_view admissions_path = "/internal/admin/admissions";
@@ -77,7 +76,9 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
     }
     // Test data only. Fail at startup rather than take a WebSocket that cannot play.
     garden_ = std::make_unique<GardenAuthority>(root_,true,true,stage);
-    if (save_directory.empty()) session_=std::make_unique<LocalProofSession>(*garden_,true);
+    if (save_directory.empty()) session_=std::make_unique<LocalProofSession>(*garden_,true,
+        LocalProofSession::AdmitGuest{},LocalProofSession::SaveActor{},LocalProofSession::Journal::Commit{},
+        LocalProofSession::ChooseName{},LocalProofSession::SaveActor{},true);
     else {
       save_=std::make_unique<LocalPreviewSave>(save_directory);
       session_=std::make_unique<LocalProofSession>(*garden_,true,
@@ -91,12 +92,13 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
           return LocalProofSession::GuestProfile{std::move(admission.token),std::move(admission.public_id),
                                                   std::move(admission.display_name),
                                                   save_->progress(*garden_->world().catalog()),
-                                                  save_->needs_nickname(),save_->full_owner_unlock()};
+                                                  save_->needs_nickname(),save_->full_owner_unlock(),save_->preferences()};
         },
         [this](const auto& world,const auto& actor){save_->record(world,actor);},
         [this](const auto& progress){save_->record_progress(progress);},
         [this](const auto& name){return save_->choose_nickname(name);},
-        [this](const auto& world,const auto& actor){save_->record_death(world,actor);});
+        [this](const auto& world,const auto& actor){save_->record_death(world,actor);},true,
+        [this](const auto& options){save_->record_preferences(options);});
     }
   }
 
@@ -211,7 +213,7 @@ class Peer : public std::enable_shared_from_this<Peer> {
         return respond(http::status::not_found);
       }
       socket_.next_layer().expires_never();
-      socket_.set_option(ws::stream_base::timeout{5s, 25s, false});
+      socket_.set_option(ws::stream_base::timeout{5s, limits::pending_idle, false});
       socket_.read_message_max(frame_budget);
       socket_.binary(true);
       socket_.async_accept(request, [self = shared_from_this()](beast::error_code ec) {
@@ -270,6 +272,9 @@ class Peer : public std::enable_shared_from_this<Peer> {
   }
 
   void frame() {
+    // A read completion may already be queued when a write or timer closes
+    // this peer. Never let it open or feed the replacement guest's session.
+    if (closed_ || (!latency_ && connection_ != gateway_.game)) return stop();
     try {
       if (!socket_.got_binary() || read_.size() < 1 || read_.size() > frame_budget)
         return stop();
@@ -278,21 +283,19 @@ class Peer : public std::enable_shared_from_this<Peer> {
         second_ = now;
         rate_ = 0;
       }
-      if (++rate_ > max_frames_per_second || now - created_ >= std::chrono::minutes(30))
+      if (++rate_ > max_frames_per_second || limits::age_expired(exchanged_hello_, now - created_))
         return stop();
       const auto* data = static_cast<const std::uint8_t*>(read_.data().data());
       const std::span<const std::uint8_t> frame(data, read_.size());
-      if (output_.size() >= outgoing_limit) return stop();
       LocalProofSession::Frames frames;
       if (latency_) {
         if (frame.size() != 1 || frame[0] != 0) return stop();
         frames = {{0}};
       } else if (!exchanged_hello_) {
         frames = gateway_.session().open(connection_, frame);
-        // The native title can remain silent while the owner types. Only
-        // after authentication let Beast ping at half the idle timeout;
-        // unopened sessions and unresponsive peers still expire as before.
-        socket_.set_option(ws::stream_base::timeout{5s, 25s, true});
+        // Give mobile handoffs one ping interval of grace. Silent clients
+        // still release the slot; latency sockets never reach this branch.
+        socket_.set_option(ws::stream_base::timeout{5s, limits::game_idle, true});
         exchanged_hello_ = true;
       } else {
         frames = gateway_.session().receive(connection_, frame);
@@ -307,14 +310,10 @@ class Peer : public std::enable_shared_from_this<Peer> {
 
   bool send_frames(LocalProofSession::Frames frames) {
     if (closed_) return false;
-    if (output_.size()+frames.size()>outgoing_limit ||
-        std::any_of(frames.begin(),frames.end(),[](const auto& frame) {
-          return frame.empty() || frame.size()>outgoing_frame_limit;
-        })) {
+    if (!output_.append(std::move(frames), exchanged_hello_)) {
       stop();
       return false;
     }
-    for (auto& frame:frames) output_.push_back(std::move(frame));
     if (!writing_ && !output_.empty()) write_frame();
     return true;
   }
@@ -337,8 +336,8 @@ class Peer : public std::enable_shared_from_this<Peer> {
     tick_.async_wait([self=shared_from_this()](beast::error_code ec){
       if (ec || self->closed_) return;
       try {
-        if (self->gateway_.game!=self->connection_ || self->output_.size()>=outgoing_limit ||
-            std::chrono::steady_clock::now()-self->created_>=std::chrono::minutes(30))
+        if (self->gateway_.game!=self->connection_ ||
+            limits::age_expired(self->exchanged_hello_, std::chrono::steady_clock::now()-self->created_))
           return self->stop();
         if (self->exchanged_hello_ && !self->send_frames(self->gateway_.session().advance())) return;
         self->arm_tick();
@@ -369,7 +368,7 @@ class Peer : public std::enable_shared_from_this<Peer> {
   beast::flat_buffer read_{frame_budget};
   http::request_parser<http::empty_body> parser_;
   ConnectionId connection_;
-  std::deque<cf::Codec::Bytes> output_;
+  limits::Outbox output_;
   std::size_t rate_{};
   bool writing_{};
   const std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();

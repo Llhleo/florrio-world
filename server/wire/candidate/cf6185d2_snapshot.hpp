@@ -54,7 +54,7 @@ struct CandidateDummyObservation {
 };
 
 struct BootstrapObservation {
-  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel, talent_request, dummy_request, swap_request };
+  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel, talent_request, dummy_request, swap_request, settings_request };
   Kind kind;
   std::uint32_t epoch;
   std::uint32_t tick_or_sequence;
@@ -65,6 +65,7 @@ struct BootstrapObservation {
   std::optional<CandidateTalentObservation> talent{};
   std::optional<CandidateDummyObservation> dummy{};
   std::optional<CandidateSwapObservation> swap{};
+  std::optional<SettingsPreferences> settings{};
 };
 
 struct CandidateObservations {
@@ -176,6 +177,13 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           const auto zoom=command.f32();
           if (!std::isfinite(zoom) || zoom<=0 || zoom>16) return result;
           result.records.push_back({Kind::renderer_report,epoch,sequence});
+          break;
+        }
+        case settings_delta_command: { // f2013: tagged RemoteSettings updates.
+          if (!observe_home && !observe_lifecycle) return result;
+          BootstrapObservation event{Kind::settings_request,epoch,sequence};
+          event.settings=read_settings_preferences(command);
+          result.records.push_back(event);
           break;
         }
         case 82: { // Native chat: text, channel selector and target.

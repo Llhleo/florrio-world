@@ -197,6 +197,10 @@ if(BUILD_TESTING)
   add_test(NAME world_cf6185d2_clocked_rehearsal
            COMMAND world_cf6185d2_authority_replay "${CMAKE_CURRENT_SOURCE_DIR}" --clock-check)
 
+  add_executable(world_cf6185d2_gateway_limits_test tests/native/cf6185d2_gateway_limits_test.cpp)
+  target_include_directories(world_cf6185d2_gateway_limits_test PRIVATE server)
+  add_test(NAME world_cf6185d2_gateway_limits COMMAND world_cf6185d2_gateway_limits_test)
+
   add_executable(world_cf6185d2_loopback_test tests/native/cf6185d2_loopback_test.cpp)
   target_link_libraries(world_cf6185d2_loopback_test PRIVATE world_server world_boost_headers Threads::Threads)
   add_test(NAME world_cf6185d2_loopback

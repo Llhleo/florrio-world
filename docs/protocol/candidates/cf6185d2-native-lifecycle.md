@@ -25,3 +25,11 @@ in Garden and runs existing engine death, valid/invalid respawn, protection,
 motion and same-life reconnect on the eight enabled map packages. This
 does not replace full original-client gameplay on every actual gateway map,
 persistent account recovery, or separate HTTPS preview acceptance.
+
+Native **Abandon game** uses the same bounded sequence, but sends exit
+status 3 in desktop Chromium and 4 in iPhone portrait touch Chromium.
+Both explicit abandon variants end the current run and return to the
+Garden picker, even if authoritative death just preceded the click.
+Status 2 remains reserved for a dead player's ordinary Continue.
+Unconfirmed in-run edits superseded by exit are not applied to the new
+life; the last committed name, level, loadout and talent state persist.

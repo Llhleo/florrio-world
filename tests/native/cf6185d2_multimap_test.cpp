@@ -170,7 +170,7 @@ void check_voluntary_quit(const std::filesystem::path& root) {
   // Early, late, wrong-epoch and death exits cannot retire a live flower.
   require(send(Writer{}.varuint(6).varuint(76).varuint(7).varuint(56).u8(3)).empty() &&
           send(Writer{}.varuint(6).varuint(62)).empty() &&
-          send(leave(6,2)).empty() && send(leave(6,3),2).empty() &&
+          send(leave(6,2)).empty() && send(leave(6,5)).empty() && send(leave(6,3),2).empty() &&
           send(leave(7,3)).empty() && send(leave(6,3).append(ready(9).bytes)).empty() &&
           authority.player()->id==actor.id,"malformed quit mutated the active run");
   const auto wait=send(leave(6,3));
@@ -216,7 +216,44 @@ void check_voluntary_quit(const std::filesystem::path& root) {
           send(Writer{}.varuint(9).varuint(45).varuint(2)).size()==1 &&
           send(ready(10)).size()==1 && authority.world().map().map_id()=="ocean" &&
           authority.persistent_snapshot()->loadout==gear,"explicit Ocean selection did not override default Garden");
-  std::cout<<"Native voluntary quit: Garden picker, random safe spawn and explicit map override; no save changes\n";
+  auto& ocean=authority.world();
+  const auto sea=authority.player().value();
+  const auto worn_before_quit=authority.persistent_snapshot()->loadout;
+  const auto queued_unequip=Writer{}.varuint(11).varuint(61).u8(0)
+      .varuint(world::client_petal(worn_before_quit[0].kind))
+      .u8(world::client_rarity(worn_before_quit[0].rarity));
+  // A user clicking while the latest in-run edit has not been ACKed can
+  // send the two requests together. Abandon must win before applying
+  // the pending edit, without discarding or changing any owned item.
+  const auto abandon=queued_unequip.bytes;
+  require(send(queued_unequip).empty(),"quit test edit unexpectedly published early");
+  require(send(Writer{}.append(abandon).append(leave(12,4).bytes)).size()==1 &&
+          !authority.player() && authority.world().map().map_id()=="garden" &&
+          !ocean.bodies().find(sea.id),"portrait Abandon or a retransmitted equipment edit stalled return to lobby");
+  require(send(Writer{}.append(abandon).append(leave(12,4).bytes).append(ready(15).bytes)).size()==1 &&
+          authority.persistent_snapshot()->loadout==worn_before_quit,
+          "stale equipment or leave replay stalled Ready or applied during Abandon");
+  confirm_spawn();
+  auto& garden_after_quit=authority.world();
+  const auto victim=authority.player().value();
+  // Client view may be one authoritative tick behind combat. Its click
+  // remains Abandon (status 3), even after the server published death.
+  garden_after_quit.enqueue_kill(victim.life);
+  for (const auto& packet:session.advance()) (void)client.decode_server(packet);
+  require(authority.player() && !authority.player()->alive,"quit race test did not settle death");
+  // Simulate a newly coalesced (not retransmitted) live gear request
+  // from the old view and the full Abandon triple arriving after death.
+  const auto fresh_edit=Writer{}.varuint(16).varuint(61).u8(0)
+      .varuint(world::client_petal(worn_before_quit[0].kind))
+      .u8(world::client_rarity(worn_before_quit[0].rarity)).bytes;
+  const auto fresh_quit=Writer{}.append(fresh_edit).append(leave(17,3).bytes).bytes;
+  require(send(Writer{}.append(fresh_quit).append(ready(20).bytes)).empty() && authority.player() &&
+          !authority.player()->alive,"a racing Abandon allowed an embedded Ready");
+  require(send(Writer{}.append(fresh_quit)).size()==1 && !authority.player() && !session.active(),
+          "a native Abandon coalesced with a fresh edit and racing death stayed at Loading");
+  require(send(ready(20)).size()==1,"Abandon after death did not enable deliberate Ready");
+  confirm_spawn();
+  std::cout<<"Native voluntary quit: pending edit, replay, death race, Garden and chosen map\n";
 }
 
 struct Leg {

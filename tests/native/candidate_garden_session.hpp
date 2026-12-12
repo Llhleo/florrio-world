@@ -24,13 +24,13 @@ using namespace wire::candidate::cf6185d2;
 
 inline Codec::Bytes authority_projection(const world::WorldEntityView& actor,
                                   std::uint32_t tick, std::uint32_t acknowledged,
-                                  bool emit_player_identity) {
+                                  bool emit_player_identity,float zoom=1) {
   if (tick < 3 || acknowledged < 5 || actor.kind != world::EntityKind::player)
     throw std::invalid_argument("Unauthorized fixture actor for projection");
   WorldProjection projection(1,tick,acknowledged);
   if (emit_player_identity) projection.entity(fixture_player,fixture_region,actor);
   else projection.move(fixture_player,actor);
-  return projection.view(fixture_view,fixture_player,actor.position).packet();
+  return projection.view(fixture_view,fixture_player,actor.position,zoom).packet();
 }
 
 inline Codec::Bytes authority_lobby(core::Vec2 center) {
@@ -58,16 +58,20 @@ class LocalProofSession {
     std::string token, public_id, display_name;
     std::optional<Progress> progress{};
     bool needs_nickname{},full_owner_unlock{};
+    SettingsPreferences preferences{};
   };
   using ChooseName=std::function<bool(const std::string&)>;
   using AdmitGuest=std::function<GuestProfile(std::string_view)>;
   using SaveActor=std::function<void(const world::WorldInstance&,const world::TransferPlayer&)>;
+  using SaveSettings=std::function<void(const SettingsPreferences&)>;
   explicit LocalProofSession(candidate_test::GardenAuthority& garden,bool fixed_clock_updates=false,
                              AdmitGuest admit={}, SaveActor save={}, Journal::Commit persist={},
-                             ChooseName choose_name={}, SaveActor save_death={})
+                             ChooseName choose_name={}, SaveActor save_death={},
+                             bool remote_settings=false, SaveSettings save_settings={})
       : garden_(garden), fixed_clock_updates_(fixed_clock_updates),
         admit_(std::move(admit)), save_(std::move(save)), choose_name_(std::move(choose_name)),
-        save_death_(std::move(save_death)) {
+        save_death_(std::move(save_death)), remote_settings_(remote_settings),
+        save_settings_(std::move(save_settings)) {
     journal_->commit=std::move(persist);
     if (static_cast<bool>(admit_)!=static_cast<bool>(save_) || ((journal_->commit || save_death_) && !admit_))
       throw std::invalid_argument("Incomplete candidate save configuration");
@@ -85,6 +89,7 @@ class LocalProofSession {
     }
     needs_nickname_=admitted.needs_nickname;
     full_owner_unlock_=admitted.full_owner_unlock;
+    preferences_=admitted.preferences;
     if (needs_nickname_ && (!choose_name_ || !admit_ || !fixed_clock_updates_ || !garden_.home_map_mask()))
       throw std::logic_error("Incomplete candidate title setup");
     connection_=connection;
@@ -104,6 +109,8 @@ class LocalProofSession {
     reordered_open_=false;
     home_choice_.reset();
     interest_=GardenInterest{};
+    native_slots_={};
+    native_slot_generation_={};
     projected_talents_=garden_.profile_talents();
     pending_talents_.reset();
     projected_loadout_.reset();
@@ -126,10 +133,14 @@ class LocalProofSession {
     if (phase_==Phase::active || phase_==Phase::respawn_lobby || phase_==Phase::respawn_pending) {
       const bool camera_window=phase_==Phase::active && !death_published_ &&
           camera_tick_ && tick_-camera_tick_<12;
-      const bool equipment=fixed_clock_updates_ && !death_published_ && phase_==Phase::active;
+      // Decode bounded edits even on the death tick. A client may include
+      // an unconfirmed live edit before its exit triple; decoding is not
+      // permission to apply it to an ended run.
+      const bool equipment=fixed_clock_updates_ && phase_==Phase::active;
       const auto batch=decode_candidate_observations(logical,equipment,fixed_clock_updates_,
           camera_window ? camera_shift_ : TransferCameraShift{});
       if (!batch.complete) return {};
+      if (!remote_settings_ && std::any_of(batch.records.begin(),batch.records.end(),[](const auto& item){return item.settings.has_value();})) return {};
       if (phase_==Phase::respawn_pending) return {};
       if (phase_==Phase::respawn_lobby) {
         for (const auto& observation:batch.records) {
@@ -146,35 +157,49 @@ class LocalProofSession {
       }
       // A leave can share the reliable stream with pointer input. Drain only
       // fully observed contiguous records around exactly one native triple:
-      // 76, exit(2) for Continue or exit(3) for Abandon game, then 62.
+      // 76, exit(2) for Continue or exit(3/4) for Abandon game, then 62.
       const auto new_leave=std::any_of(batch.records.begin(),batch.records.end(),[&](const auto& item) {
         return item.tick_or_sequence>latest_accepted_ && item.kind==Kind::death_continue;
       });
       if ((death_published_ || new_leave) && phase_==Phase::active && fixed_clock_updates_) {
         if (batch.command_count!=batch.records.size()) return {};
         enum class Step { before, status, leave, done } step=Step::before;
+        bool abandon=false;
         auto cursor=latest_accepted_;
+        auto preferences=preferences_;
         for (const auto& observation:batch.records) {
           if (observation.epoch!=1) return {};
           const auto n=observation.tick_or_sequence;
-          const bool passive=observation.control || observation.kind==Kind::renderer_report;
-          if (n<=cursor && passive) continue;
-          if (n<=cursor || n-cursor!=1) return {};
+          // A prior valid edit may still be in the client's retransmit
+          // window even though the server already processed its sequence.
+          if (n<=cursor) continue;
+          if (n-cursor!=1) return {};
+          const bool passive=observation.control || observation.settings || observation.kind==Kind::renderer_report;
+          const bool edit=observation.equipment || observation.swap || observation.talent || observation.dummy;
           if (step==Step::status) {
-            if (observation.kind!=Kind::exit_status || observation.status!=(death_published_ ? 2 : 3)) return {};
+            if (observation.kind!=Kind::exit_status) return {};
+            // Native Desktop uses 3 and portrait touch clients use 4.
+            abandon=observation.status==3 || observation.status==4;
+            // A red-X click can race a combat tick. The client still
+            // sends a voluntary status even if the server has already published
+            // the death. Status 2 still requires an actual death.
+            if (!abandon && !(death_published_ && observation.status==2)) return {};
             step=Step::leave;
           } else if (step==Step::leave) {
             if (observation.kind!=Kind::leave_run) return {};
             step=Step::done;
           } else if (step==Step::before && observation.kind==Kind::death_continue) {
             step=Step::status;
-          } else if (!passive) return {};
+          } else if (!passive && !(step==Step::before && edit)) return {};
+          if (observation.settings) preferences.apply(*observation.settings);
           cursor=n;
         }
         if (cursor==latest_accepted_ || step==Step::status || step==Step::leave) return {};
         const auto actor=garden_.player();
         if (!actor || actor->alive==death_published_) return {};
-        if (!death_published_) return step==Step::done ? quit_to_lobby(cursor) : Frames{};
+        update_preferences(preferences);
+        if (step==Step::done && abandon) return quit_to_lobby(cursor);
+        if (!death_published_) return {};
         latest_accepted_=cursor;
         if (step==Step::before) {
           dead_controls_pending_=true;
@@ -185,6 +210,7 @@ class LocalProofSession {
         dead_controls_pending_=false;
         WorldProjection wait(1,++tick_,latest_accepted_);
         interest_.clear(wait);
+        clear_native_slots(wait);
         wait.erase(player_handle());
         return {codec_.encode_server(wait.view(fixture_view,0,actor->position,1,true).packet())};
       }
@@ -194,7 +220,7 @@ class LocalProofSession {
         auto cursor=latest_accepted_;
         for (const auto& item:batch.records) {
           if (item.epoch!=1 || (!item.control && item.kind!=Kind::stale_camera &&
-              item.kind!=Kind::renderer_report)) return {};
+              item.kind!=Kind::renderer_report && !item.settings)) return {};
           if (item.tick_or_sequence<=cursor) continue;
           if (item.tick_or_sequence-cursor!=1) return {};
           cursor=item.tick_or_sequence;
@@ -202,14 +228,16 @@ class LocalProofSession {
       }
       // Inventory and tree edits can share the reliable stream with movement.
       // No lifecycle commands, gaps, partial replacements or partial purchases.
-      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment || r.swap || r.talent || r.dummy;})) {
+      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment || r.swap || r.talent || r.dummy || r.settings;})) {
         if (batch.command_count!=batch.records.size()) return {};
         auto cursor=latest_accepted_;
         std::optional<std::uint8_t> source_slot;
         std::optional<core::TalentSet> edits;
         bool valid=true;
         for (const auto& item:batch.records) {
-          if (item.epoch!=1 || (!item.control && !item.equipment && !item.swap && !item.talent && !item.dummy && item.kind!=Kind::renderer_report)) return {};
+          if (item.epoch!=1 || (!item.control && !item.equipment && !item.swap && !item.talent &&
+              !item.dummy && !item.settings && item.kind!=Kind::renderer_report &&
+              item.kind!=Kind::stale_camera)) return {};
           if (item.tick_or_sequence<=cursor) continue;
           if (item.tick_or_sequence-cursor!=1) return {};
           // A remove followed immediately by an equip of the same slot
@@ -231,6 +259,7 @@ class LocalProofSession {
         if (valid && edits) pending_talents_=std::move(edits);
       }
       const CandidateEquipObservation* source=nullptr;
+      auto preferences=preferences_;
       std::uint32_t ack=0;
       for (auto it=batch.records.begin();it!=batch.records.end();++it) {
         const auto& observation=*it;
@@ -272,6 +301,11 @@ class LocalProofSession {
           ack=n;
           continue;
         }
+        if (observation.settings) {
+          preferences.apply(*observation.settings);
+          ack=n;
+          continue;
+        }
         if (observation.talent) {
           ack=n;
           continue;
@@ -286,6 +320,7 @@ class LocalProofSession {
         if (garden_.queue(connection_,{n,static_cast<std::uint8_t>(m.buttons),m.angle,m.distance,m.mode,m.zoom})) ack=n;
       }
       if (!ack) return {};
+      update_preferences(preferences);
       latest_accepted_=ack;
       return fixed_clock_updates_ ? Frames{} : advance();
     }
@@ -317,7 +352,17 @@ class LocalProofSession {
       WorldProjection lobby(1,2,latest_accepted_);
       lobby.region(fixture_region,current.map().map_id());
       clock(lobby);
-      return {codec_.encode_server(lobby.view(fixture_view,0,center,1,true).packet())};
+      Frames packets{codec_.encode_server(lobby.view(fixture_view,0,center,1,true).packet())};
+      if (remote_settings_) {
+        // The full frame synchronizes native defaults and immediately causes
+        // a native Settings revision reply. Send it only after the opening
+        // handshake, when the lobby can accept that reply without deadlock.
+        packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,
+            full_settings_command,Writer{}.varuint(1).varuint(1).bytes)));
+        if (preferences_.present) packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,
+            settings_delta_command,settings_preferences_delta(preferences_).bytes)));
+      }
+      return packets;
     }
     if (phase_==Phase::lobby && observation->kind==Kind::ready_request && n>=5) {
       const auto actor=garden_.join(connection_);
@@ -420,6 +465,7 @@ class LocalProofSession {
     garden_.quit(connection_);
     latest_accepted_=acknowledged;
     phase_=Phase::lobby;
+    death_published_=dead_controls_pending_=false;
     home_choice_.reset();
     destination_tick_=camera_tick_=0;
     camera_shift_={};
@@ -428,6 +474,7 @@ class LocalProofSession {
     projected_loadout_.reset();
     WorldProjection wait(1,++tick_,acknowledged);
     interest_.clear(wait);
+    clear_native_slots(wait);
     wait.erase(player_handle());
     ++player_generation_;
     const auto& current=garden_.world();
@@ -443,13 +490,14 @@ class LocalProofSession {
 
   Frames home_input(std::span<const std::uint8_t> logical) {
     using Kind=BootstrapObservation::Kind;
-    // The native client may replay acknowledged 76/56/62 with the first
-    // picker request. Parsing is not permission: only already ACKed copies
-    // are skipped; a new exit record falls through to rejection below.
-    const auto batch=decode_candidate_observations(logical,false,true,{},true);
+    // The first picker request may replay already ACKed exit or gear
+    // records. Parse their known layouts only to skip these stale copies:
+    // neither an edit nor an exit with a fresh sequence is allowed here.
+    const auto batch=decode_candidate_observations(logical,true,true,{},true);
     if (!batch.complete || batch.command_count!=batch.records.size()) return {};
     auto cursor=latest_accepted_;
     auto next=home_choice_;
+    auto preferences=preferences_;
     const std::string* requested_name=nullptr;
     bool ready=false;
     for (const auto& item:batch.records) {
@@ -471,6 +519,9 @@ class LocalProofSession {
       } else if (item.kind==Kind::ready_request) {
         if (ready || n<5) return {};
         ready=true;
+      } else if (item.settings) {
+        if (!remote_settings_) return {};
+        preferences.apply(*item.settings);
       } else if (!item.control && item.kind!=Kind::home_metadata && item.kind!=Kind::renderer_report) return {};
       cursor=n;
     }
@@ -481,6 +532,7 @@ class LocalProofSession {
         // 91(name)+104(1) together. ACK both but wait for a second explicit
         // Ready at the real map picker, just like the old quick-start flow.
         if (!choose_name_(*requested_name)) return {};
+        update_preferences(preferences);
         nickname_=*requested_name;
         garden_.prepare_persistent_name(nickname_);
         needs_nickname_=false;
@@ -508,6 +560,7 @@ class LocalProofSession {
       clock(lobby);
       responses.push_back(codec_.encode_server(lobby.packet()));
     }
+    update_preferences(preferences);
     latest_accepted_=cursor;
     home_choice_=next;
     if (!ready) return responses;
@@ -529,6 +582,11 @@ class LocalProofSession {
     auto packets=publish(actor,true);
     for (auto& p:packets) responses.push_back(std::move(p));
     return responses;
+  }
+  void update_preferences(const SettingsPreferences& value) {
+    if (preferences_==value) return;
+    if (save_settings_) save_settings_(value);
+    preferences_=value;
   }
   void clock(WorldProjection& out) const {
     if (!fixed_clock_updates_ || !garden_.home_map_mask()) return;
@@ -568,6 +626,18 @@ class LocalProofSession {
     packets.push_back(project(actor,spawn));
     return packets;
   }
+  // CF packs its two native rows using the *current* unlocked width.
+  // Simulation/save storage instead always uses a stride of ten.
+  static std::optional<std::size_t> storage_slot(std::size_t native,std::size_t slots) {
+    if (!slots || slots>world::active_loadout_slots || native>=2*slots) return {};
+    return native<slots ? native : world::active_loadout_slots+(native-slots);
+  }
+  static world::Loadout native_loadout(const world::Loadout& stored,std::size_t slots) {
+    world::Loadout native{};
+    for (std::size_t i=0;i<native.size();++i)
+      if (const auto slot=storage_slot(i,slots)) native[i]=stored[*slot];
+    return native;
+  }
   void swap_equipment(const CandidateSwapObservation& request) {
     const auto actor=garden_.persistent_snapshot();
     if (!actor || actor->connection!=connection_) return;
@@ -575,18 +645,17 @@ class LocalProofSession {
                                       garden_.world().talent_stats(actor->account).slots;
     const auto& a=request.first;
     const auto& b=request.second;
-    if (a.slot==b.slot || a.slot%world::active_loadout_slots>=slots ||
-        b.slot%world::active_loadout_slots>=slots) return;
+    const auto first=storage_slot(a.slot,slots),second=storage_slot(b.slot,slots);
+    if (!first || !second || first==second) return;
     auto next=pending_loadout_.value_or(actor->loadout);
-    const auto matches=[&](const auto& wanted) {
-      const auto& current=next.at(wanted.slot);
+    const auto matches=[](const auto& wanted,const auto& current) {
       return wanted.type==world::client_petal(current.kind) &&
              wanted.rarity==world::client_rarity(current.rarity);
     };
-    if (!matches(a) || !matches(b) || next[a.slot]==next[b.slot]) return;
+    if (!matches(a,next[*first]) || !matches(b,next[*second]) || next[*first]==next[*second]) return;
     // This only permutes already owned copies; neither slot can be lost
     // or published before the other is updated.
-    std::swap(next[a.slot],next[b.slot]);
+    std::swap(next[*first],next[*second]);
     pending_loadout_=next;
   }
   void unequip(const CandidateEquipObservation& request) {
@@ -594,12 +663,13 @@ class LocalProofSession {
     if (!actor || actor->connection!=connection_) return;
     const auto slots=pending_talents_ ? core::talent_effects(*pending_talents_).slots :
                                       garden_.world().talent_stats(actor->account).slots;
-    if (request.slot%world::active_loadout_slots>=slots) return;
+    const auto slot=storage_slot(request.slot,slots);
+    if (!slot) return;
     auto next=pending_loadout_.value_or(actor->loadout);
-    const auto& original=next.at(request.slot);
+    const auto& original=next[*slot];
     if (request.type!=world::client_petal(original.kind) ||
         request.rarity!=world::client_rarity(original.rarity)) return;
-    next[request.slot]={};
+    next[*slot]={};
     pending_loadout_=next;
   }
   void equip(const CandidateEquipObservation& request,const CandidateEquipObservation* source) {
@@ -608,7 +678,8 @@ class LocalProofSession {
     if (!actor || actor->connection!=connection_) return;
     const auto slots=pending_talents_ ? core::talent_effects(*pending_talents_).slots :
                                       map.talent_stats(actor->account).slots;
-    if (request.slot%world::active_loadout_slots>=slots) return;
+    const auto slot=storage_slot(request.slot,slots);
+    if (!slot) return;
     const auto kind=app::candidate::cf6185d2::preview_petal_from_client(request.type,request.rarity);
     const auto rank=world::rarity_from_client(request.rarity);
     if (!kind || !rank) return;
@@ -616,14 +687,14 @@ class LocalProofSession {
     if (!definition || !definition->rarities[*rank]) return;
     const world::LoadoutPetal item{*kind,*rank};
     auto next=pending_loadout_.value_or(actor->loadout);
-    const auto& original=next.at(request.slot);
+    const auto& original=next[*slot];
     // Native drag onto an occupied slot sends 61(old) + 36(new). Check
     // both descriptors against the same state and never expose a gap.
     if (source ? (source->type!=world::client_petal(original.kind) ||
                   source->rarity!=world::client_rarity(original.rarity)) :
                  original.kind!=world::Petal::none) return;
     if (original==item) return;
-    next[request.slot]=item;
+    next[*slot]=item;
     const auto owned=journal_->progress.inventory.at(Progress::index(*kind,*rank));
     if (std::count(next.begin(),next.end(),item)>owned) return;
     pending_loadout_=next;
@@ -671,20 +742,74 @@ class LocalProofSession {
     target->training_controls=settings;
   }
 
+  struct NativeSlot {
+    std::uint32_t handle{};
+    std::uint8_t health{};
+    std::uint16_t recharge{};
+    bool disabled{};
+    std::optional<std::uint32_t> counter;
+    bool operator==(const NativeSlot&) const = default;
+  };
+  void clear_native_slots(WorldProjection& out) {
+    for (auto& previous:native_slots_) {
+      if (previous.handle) out.erase(previous.handle);
+      previous={};
+    }
+  }
+  void append_native_slots(WorldProjection& out,const world::WorldInstance& current,
+                           const world::WorldEntityView& actor,const world::Loadout* worn) {
+    if (!actor.alive) {
+      clear_native_slots(out);
+      return;
+    }
+    const auto count=current.talent_stats(actor.owner).slots;
+    const auto status=current.petal_slot_status(actor.life);
+    for (std::size_t slot=0;slot<status.size();++slot) {
+      auto& previous=native_slots_[slot];
+      if (!worn || slot>=count || (*worn)[slot].kind==world::Petal::none) {
+        if (previous.handle) out.erase(previous.handle);
+        previous={};
+        continue;
+      }
+      auto handle=previous.handle;
+      if (!handle) {
+        auto& generation=native_slot_generation_[slot];
+        // Fixed slots 4..13 are disjoint from player/view/region and interest
+        // handles. Reuse the index only with a new generation after deletion.
+        if (generation==core::WireHandle::max_generation) continue;
+        handle=core::WireHandle::from_parts(static_cast<std::uint32_t>(slot+4),++generation).value();
+      }
+      const auto& state=status[slot];
+      const NativeSlot value{
+        handle,
+        static_cast<std::uint8_t>(std::clamp(std::lround(state.health_fraction*255),1L,255L)),
+        static_cast<std::uint16_t>(std::clamp(state.recharge_progress,0.,1.)*65535),
+        state.disabled,state.counter,
+      };
+      if (value==previous) continue;
+      out.active_petal_slot(handle,static_cast<std::uint8_t>(slot),value.health,value.recharge,
+                            value.disabled,value.counter);
+      previous=value;
+    }
+  }
+
   Codec::Bytes project(const world::WorldEntityView& actor,bool spawn) {
     // Bound disk syncs to 4 Hz, plus the first Ready and a committed map
     // transition. The snapshot always reflects the server, never coordinates
     // submitted by a browser. Live combat/death durability is not asserted.
     const auto snapshot=garden_.persistent_snapshot();
-    const bool changed=snapshot && projected_loadout_!=snapshot->loadout;
+    const auto& current=garden_.world();
+    const auto slots=current.talent_stats(actor.owner).slots;
+    const auto packed=snapshot ? std::optional{native_loadout(snapshot->loadout,slots)} : std::nullopt;
+    const bool changed=packed && projected_loadout_!=packed;
     const auto& selected=garden_.profile_talents();
     const bool talent_change=selected!=projected_talents_;
     if (save_ && snapshot && (spawn || changed || talent_change || tick_%5==0 || projected_world_!=&garden_.world()))
       save_(garden_.world(),*snapshot);
     if (!fixed_clock_updates_)
-      return codec_.encode_server(authority_projection(actor,tick_,latest_accepted_,spawn));
+      return codec_.encode_server(authority_projection(actor,tick_,latest_accepted_,spawn,
+          authoritative_view_zoom(garden_.world(),actor)));
     WorldProjection out(1,tick_,latest_accepted_);
-    const auto& current=garden_.world();
     const auto handle=[&](unsigned slot) {
       return core::WireHandle::from_parts(slot,scene_generation_).value();
     };
@@ -692,6 +817,7 @@ class LocalProofSession {
       camera_tick_=tick_;
       camera_shift_={previous_position_.x-actor.position.x,previous_position_.y-actor.position.y};
       interest_.clear(out);
+      clear_native_slots(out);
       out.erase(player_handle()).erase(handle(3));
       ++player_generation_;
       ++scene_generation_;
@@ -713,8 +839,8 @@ class LocalProofSession {
     }
     // Field 14 and the orbiting entities must come from the same applied
     // simulation tick, never from a pending drag or an inventory fixture.
-    if (snapshot && (spawn || changed)) {
-      const auto& worn=snapshot->loadout;
+    if (packed && (spawn || changed)) {
+      const auto& worn=*packed;
       for (std::size_t i=0;i<worn.size();++i) {
         if (spawn ? worn[i].kind==world::Petal::none :
             projected_loadout_ && worn[i]==(*projected_loadout_)[i]) continue;
@@ -723,12 +849,14 @@ class LocalProofSession {
       }
       projected_loadout_=worn;
     }
+    append_native_slots(out,current,actor,snapshot ? &snapshot->loadout : nullptr);
     interest_.append(out,current,actor,region,player);
     clock(out);
     const auto* dummy=current.profile(nearest_dummy(actor));
     const auto settings=dummy ? std::optional(dummy->training_controls.value_or(
                      world::EntityProfile::TrainingDummyControls{})) : std::nullopt;
-    return codec_.encode_server(out.view(fixture_view,player,actor.position,1,false,settings).packet());
+    return codec_.encode_server(out.view(fixture_view,player,actor.position,authoritative_view_zoom(current,actor),
+                                        false,settings).packet());
   }
   enum class Phase{profile,empty,lobby,active,respawn_lobby,respawn_pending};
   candidate_test::GardenAuthority& garden_;
@@ -737,8 +865,14 @@ class LocalProofSession {
   SaveActor save_;
   ChooseName choose_name_;
   SaveActor save_death_;
+  bool remote_settings_{};
+  SaveSettings save_settings_;
+  SettingsPreferences preferences_{};
+
   bool needs_nickname_{},full_owner_unlock_{};
   GardenInterest interest_;
+  std::array<NativeSlot,world::active_loadout_slots> native_slots_{};
+  std::array<std::uint32_t,world::active_loadout_slots> native_slot_generation_{};
   std::shared_ptr<Journal> journal_{std::make_shared<Journal>()};
   core::TalentSet projected_talents_;
   std::optional<core::TalentSet> pending_talents_;

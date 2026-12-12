@@ -290,6 +290,7 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
         result.reload_multiplier *= std::max(0.0, 1.0 - attribute("reload_perc", 0));
         break;
       case Petal::dead_leaf:
+        result.petal_health_bonus += attribute("petal_health_bonus", 0);
         result.reload_multiplier *= 1.0 + attribute("reload_perc_inc", 0);
         break;
       case Petal::cutter:
@@ -336,6 +337,19 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
   result.evasion = std::clamp(result.evasion, 0.0, std::nextafter(1.0, 0.0));
   result.collision_resistance = std::clamp(result.collision_resistance, 0.0, 0.95);
   result.poison_resistance = std::clamp(result.poison_resistance, 0.0, 1.0);
+  if (result.petal_health_bonus != player_stats(life).petal_health_bonus) {
+    for (const auto& slot:petal_slots_) {
+      if (slot.owner_life!=life) continue;
+      if (auto* petal=profile(slot.entity); petal && petal->kind==EntityKind::petal &&
+          petal->max_health>0) {
+        // An ally summoned by the slot is not an equipped petal; changing
+        // passive equipment must not create health or alter a damaged fraction.
+        const double fraction=petal->health/petal->max_health;
+        petal->max_health=slot.health*(talent.petal_health+result.petal_health_bonus);
+        petal->health=petal->max_health*fraction;
+      }
+    }
+  }
   stats_[life] = result;
   if (const auto* player = players_.find_life(life)) {
     if (auto* value = profile(player->body)) {

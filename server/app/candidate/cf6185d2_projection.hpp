@@ -103,6 +103,7 @@ class WorldProjection {
     }
     if (actor.kind == player) {
       face(fields, actor);
+      orbit_speed(fields, actor);
     } else if (actor.kind == mob && (dummy || type == 63 || type == 66 || type == 70 || type == 83)) {
       // These NPCs need a flower pose, never a player name component.
       fields.tag(11).varuint(0);
@@ -181,13 +182,33 @@ class WorldProjection {
     return append(fields);
   }
 
+  // Pinned f1460 tags 28–32 install f837's HUD component. Its counter is
+  // zero for no label; otherwise the native renderer displays value minus one.
+  WorldProjection& active_petal_slot(std::uint32_t handle, std::uint8_t slot,
+                                     std::uint8_t health, std::uint16_t recharge,
+                                     bool disabled, std::optional<std::uint32_t> counter) {
+    if (slot >= world::active_loadout_slots ||
+        counter == std::numeric_limits<std::uint32_t>::max())
+      throw std::invalid_argument("Invalid candidate active petal slot");
+    Sparse fields(handle);
+    fields.tag(28).varuint(counter ? *counter + 1 : 0);
+    fields.tag(29).varuint(recharge);
+    fields.tag(30).u8(disabled ? 2 : 0);
+    fields.tag(31).u8(slot);
+    fields.tag(32).u8(health);
+    return append(fields);
+  }
+
   WorldProjection& move(std::uint32_t handle, const world::WorldEntityView& actor) {
     Sparse fields(handle);
     const auto point = position(actor);
     fields.tag(3).u16(angle(actor));
     fields.tag(5).f32(scalar(point.y));
     fields.tag(6).f32(scalar(point.x));
-    if (actor.kind == world::EntityKind::player) face(fields, actor);
+    if (actor.kind == world::EntityKind::player) {
+      face(fields, actor);
+      orbit_speed(fields, actor);
+    }
     return append(fields);
   }
 
@@ -323,6 +344,10 @@ class WorldProjection {
     fields.tag(11).varuint((actor.appearance_flags & ~3u) | (actor.attack ? 1u : 0u) |
                            (actor.defend ? 2u : 0u));
     fields.tag(12).u8(static_cast<std::uint8_t>(std::round(turns(actor.facing) * 255)));
+  }
+  static void orbit_speed(Sparse& fields, const world::WorldEntityView& actor) {
+    // f1460 field 21 writes flower +192; the native f4586 dial smooths it.
+    fields.tag(21).f32(scalar(actor.orbit_speed));
   }
   static void vitality(Sparse& fields, const world::WorldEntityView& actor) {
     if (!std::isfinite(actor.health) || !std::isfinite(actor.max_health) ||

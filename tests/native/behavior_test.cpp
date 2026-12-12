@@ -383,6 +383,42 @@ void golden_leaf_reload() {
         "Unequipping Golden Leaf restores the rate and preserves progress");
 }
 
+void dead_leaf_petal_health() {
+  auto instance=make_world();
+  const auto account=player(*instance).account;
+  w::Loadout loadout{};
+  loadout[0]={w::Petal::basic,w::Rarity::common};
+  instance->enqueue_loadout(account,loadout);
+  step(*instance,25);
+  const auto original=instance->petal_states().front().entity;
+  check(original.valid(), "Dead Leaf fixture has a live Basic petal");
+  if (!original.valid()) return;
+  auto* petal=instance->profile(original);
+  const double base=petal->max_health;
+  petal->health=base*.4;
+  loadout[1]={w::Petal::dead_leaf,w::Rarity::ultra};
+  loadout[2]={w::Petal::dead_leaf,w::Rarity::mythic};
+  instance->enqueue_loadout(account,loadout);
+  step(*instance,1);
+  const auto close=[](double a,double b){return std::abs(a-b)<1e-5;};
+  const auto fits=[&](double factor){
+    const auto* value=instance->profile(original);
+    return value && close(value->max_health,base*factor) &&
+        close(value->health/value->max_health,.4);
+  };
+  check(fits(1.45),"Ultra+Mythic Dead Leaf add 45% of base petal health, preserving damage fraction");
+  instance->enqueue_talents(account,{100});
+  step(*instance,1);
+  check(fits(1.6),"Petal Health talent adds to Dead Leaf rather than multiplying it");
+  loadout[1]={w::Petal::dead_leaf,w::Rarity::legendary};
+  loadout[2]={};
+  instance->enqueue_loadout(account,loadout);
+  step(*instance,1);
+  check(fits(1.15),"Removing the two health bonuses (Legendary gives 0) restores talent-only HP");
+  check(close(instance->player_stats(player(*instance).life).reload_multiplier,1.05),
+        "Dead Leaf still has its independent 5% slower recharge at Legendary");
+}
+
 // Moon has its own slow displacement and keeps ordinary petals outside
 // its body while their angles advance around it.
 void moon_anchor() {
@@ -2313,6 +2349,7 @@ int main() {
     mana_loop();
     mimic_copy();
     golden_leaf_reload();
+    dead_leaf_petal_health();
     moon_anchor();
     nazar_charges();
     sacrifice_on_death();

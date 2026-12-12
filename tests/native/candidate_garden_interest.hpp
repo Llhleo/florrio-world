@@ -5,6 +5,7 @@
 #include "wire/candidate/cf6185d2_scene.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <map>
 #include <set>
 
@@ -12,6 +13,11 @@ namespace florr::candidate_test {
 
 // Fixture-only vicinity publication for a single observed Garden player. The
 // authoritative world owns the entity. Native handles are per connection.
+[[nodiscard]] inline float authoritative_view_zoom(
+    const world::WorldInstance& world, const world::WorldEntityView& viewer) {
+  return static_cast<float>(1 / (1 + world.player_stats(viewer.life).vision_delta));
+}
+
 class GardenInterest {
  public:
   void append(wire::candidate::cf6185d2::WorldProjection& out,
@@ -32,7 +38,7 @@ class GardenInterest {
     world_=&world;
     life_=viewer.life;
     event_cursor_=world.event_cursor();
-    auto visible=world.entities_in_interest(viewer.position,1200);
+    auto visible=world.entities_in_interest(viewer.position,1200 / authoritative_view_zoom(world,viewer));
     std::sort(visible.begin(),visible.end(),[&](const auto& a,const auto& b){
       const auto da=(a.position-viewer.position).squared_length();
       const auto db=(b.position-viewer.position).squared_length();
@@ -73,12 +79,11 @@ class GardenInterest {
         out.move(previous->second.handle,actor).status(previous->second.handle,actor,leader);
         previous->second.max_health=actor.max_health;
       } else {
-        if (next_slot_>core::WireHandle::slot_mask) return;
-        const auto slot=core::WireHandle::from_parts(next_slot_,1).value();
+        const auto slot=take_handle();
+        if (!slot) return;
         const auto owner=actor.owner_life.valid() && actor.owner_life==viewer.life ? viewer_handle : 0;
-        out.entity(slot,region,actor,owner,leader);
-        ++next_slot_;
-        handles_.emplace(actor.id,TrackedEntity{slot,actor.kind,actor.max_health});
+        out.entity(*slot,region,actor,owner,leader);
+        handles_.emplace(actor.id,TrackedEntity{*slot,actor.kind,actor.max_health});
       }
       now.insert(actor.id);
     };
@@ -96,7 +101,7 @@ class GardenInterest {
         target.retiring_until=world.elapsed()+.4;
       }
       if (target.retiring_until > world.elapsed()+1e-9) { ++it; continue; }
-      out.erase(it->second.handle);
+      retire(out,it->second.handle);
       it=handles_.erase(it);
     }
     std::set<std::uint32_t> flashed;
@@ -127,10 +132,9 @@ class GardenInterest {
   }
 
   void clear(wire::candidate::cf6185d2::WorldProjection& out) {
-    for (const auto& entry:handles_) out.erase(entry.second.handle);
+    for (const auto& entry:handles_) retire(out,entry.second.handle);
     handles_.clear();
     world_=nullptr;
-    // Do not recycle slots within the same open socket.
   }
 
   [[nodiscard]] std::optional<std::uint32_t> handle(core::EntityId id) const {
@@ -139,6 +143,27 @@ class GardenInterest {
   }
 
  private:
+  // Preserve the original numbering for the first 32,752 objects, then
+  // use only explicitly erased slots, oldest first. Slots 1–15 are reserved.
+  std::optional<std::uint32_t> take_handle() {
+    if (next_slot_<=core::WireHandle::slot_mask)
+      return core::WireHandle::from_parts(next_slot_++,1).value();
+    if (released_.empty()) return std::nullopt;
+    const auto next=released_.front();
+    released_.pop_front();
+    return next;
+  }
+
+  void retire(wire::candidate::cf6185d2::WorldProjection& out,std::uint32_t handle) {
+    // Deletions precede all new entities on the wire, including map changes.
+    // A fading or visible object never enters this queue. Never wrap a
+    // generation to an old value even after a very long session.
+    out.erase(handle);
+    const core::WireHandle old(handle);
+    if (old.generation()<core::WireHandle::max_generation)
+      released_.push_back(core::WireHandle::from_parts(old.slot(),old.generation()+1).value());
+  }
+
   static bool feedback_amount(double amount) {
     return amount>=std::numeric_limits<float>::min() && amount<=std::numeric_limits<float>::max();
   }
@@ -153,6 +178,7 @@ class GardenInterest {
   core::LifeId life_;
   std::uint64_t event_cursor_{};
   std::uint32_t next_slot_{16};
+  std::deque<std::uint32_t> released_;
 };
 
 }  // namespace florr::candidate_test

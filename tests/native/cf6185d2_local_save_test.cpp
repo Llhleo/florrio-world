@@ -55,6 +55,46 @@ std::string file_contents(const fs::path& path) {
 // Same authorized owner across three complete gateway lifetimes. The first
 // saves a living critical-health state and then settles death; the second
 // must not revive that stale location/HP; a later living rejoin must not heal.
+void restart_native_settings(const fs::path& state) {
+  namespace cf=wire::candidate::cf6185d2;
+  using wire::Reader;
+  const std::array sync{std::uint8_t{5},std::uint8_t{5},std::uint8_t{2},
+                       std::uint8_t{1},std::uint8_t{17},std::uint8_t{1}};
+  Reader startup(sync);
+  check(cf::read_settings_preferences(startup).present==0 && startup.empty(),
+        "A native bootstrap revision sync is not a user preference");
+  cf::SettingsPreferences expected;
+  expected.set(11,true);
+  expected.set(13,false);
+  const auto encoded=cf::settings_preferences_delta(expected);
+  Reader fields(encoded.bytes);
+  check(cf::read_settings_preferences(fields)==expected && fields.empty(),
+        "A native Settings delta dropped the explicit off choice");
+  for (const auto& malformed : {std::vector<std::uint8_t>{4,12,1,2,1},
+                               std::vector<std::uint8_t>{4,12,1,1},
+                               std::vector<std::uint8_t>{4,66,1,1,1}}) {
+    rejects([&]{ Reader data(malformed); (void)cf::read_settings_preferences(data); });
+    auto command=wire::Writer{}.varuint(1).varuint(cf::settings_delta_command).append(malformed).bytes;
+    cf::transform_reliable_payload(command);
+    check(!cf::decode_candidate_observations(wire::Writer{}.u8(1).varuint(1).append(command).bytes).complete,
+          "Invalid native settings did not reject the whole command safely");
+  }
+  std::string token;
+  {
+    Save save(state);
+    rejects([&]{save.record_preferences(expected);});
+    token=save.authorize("").token;
+    check(!save.preferences().present,"Fresh guest settings replaced native defaults");
+    save.record_preferences(expected);
+  }
+  {
+    Save save(state);
+    (void)save.authorize(token);
+    check(save.preferences()==expected,"Server restart lost the authenticated owner's Settings choices");
+    check(!save.actor(),"Setting a preference rewrote the guest's absent actor");
+  }
+}
+
 void restart_after_death(const fs::path& root,const fs::path& state) {
   namespace cf=wire::candidate::cf6185d2;
   using wire::Writer;
@@ -406,7 +446,7 @@ void gameplay_progress(const fs::path& root,const fs::path& state) {
   (void)command(Writer{}.varuint(9).varuint(61).u8(0).varuint(basic).u8(0).append(equip(10,1).bytes));
   (void)step();
   check(garden.persistent_snapshot()->loadout[0].kind==Petal::basic,"Partial batch equipped an item");
-  (void)command(equip(9,6)); // locked
+  (void)command(equip(9,10)); // inaccessible with five native primary + five reserve slots
   (void)command(equip(10,0)); // occupied, missing the original descriptor
   (void)command(Writer{}.varuint(11).varuint(61).u8(0).varuint(basic).u8(1).append(equip(12,0).bytes));
   (void)step();
@@ -471,11 +511,11 @@ void gameplay_progress(const fs::path& root,const fs::path& state) {
   (void)command(remove(18,0,basic,0)); // stale occupant descriptor
   check(ack(step())==18 && garden.persistent_snapshot()->loadout==worn,
         "Stale or repeated unequip removed another item or blocked input");
-  (void)command(Writer{}.varuint(19).varuint(36).u8(10).varuint(basic).u8(0));
+  (void)command(Writer{}.varuint(19).varuint(36).u8(5).varuint(basic).u8(0));
   worn[10]={Petal::basic,Rarity::common};
   const auto alternate=step();
   check(ack(alternate)==19 && garden.persistent_snapshot()->loadout==worn &&
-        contains(alternate,hud(10,basic,0)),
+        contains(alternate,hud(5,basic,0)),
         "Native reserve equip was blocked after unequip");
   const auto swap=[](unsigned sequence,unsigned first,unsigned a,unsigned ar,
                      unsigned second,unsigned b,unsigned br) {
@@ -485,22 +525,22 @@ void gameplay_progress(const fs::path& root,const fs::path& state) {
     if (b) edit.u8(br);
     return edit;
   };
-  (void)command(swap(20,0,iris,rank,10,iris,rank)); // stale reserve occupancy
+  (void)command(swap(20,0,iris,rank,5,iris,rank)); // stale reserve occupancy
   check(ack(step())==20 && garden.persistent_snapshot()->loadout==worn,
         "Stale swap was not a processed no-op");
   (void)command(swap(21,0,iris,rank,16,0,0)); // locked reserve slot
   check(ack(step())==21 && garden.persistent_snapshot()->loadout==worn,
         "Swap moved a petal to a locked reserve slot");
-  (void)command(swap(22,0,iris,rank,10,basic,0).u8(23).u8(99));
+  (void)command(swap(22,0,iris,rank,5,basic,0).u8(23).u8(99));
   check(ack(step())==21 && garden.persistent_snapshot()->loadout==worn,
         "Partial swap changed either worn item");
-  (void)command(swap(22,0,iris,rank,10,basic,0));
+  (void)command(swap(22,0,iris,rank,5,basic,0));
   std::swap(worn[0],worn[10]);
   const auto swapped=step();
   check(ack(swapped)==22 && garden.persistent_snapshot()->loadout==worn &&
-        contains(swapped,hud(0,basic,0)) && contains(swapped,hud(10,iris,rank)),
+        contains(swapped,hud(0,basic,0)) && contains(swapped,hud(5,iris,rank)),
         "Native two-descriptor swap did not exchange primary and reserve items");
-  (void)command(swap(23,10,iris,rank,1,0,0));
+  (void)command(swap(23,5,iris,rank,1,0,0));
   std::swap(worn[10],worn[1]);
   check(ack(step())==23 && garden.persistent_snapshot()->loadout==worn,
         "Native swap into an empty slot did not move exactly one copy");
@@ -664,13 +704,15 @@ int main(int argc,char** argv) {
     check(reordered_guest_opening(reordered(true)) && !reordered_guest_opening(reordered(false)) &&
           !reordered_guest_opening(reordered(true,29)), "Invalid reordered bootstrap grammar");
     // A replay that proves the actual session gate, not just the detector.
-    {
+    for (const bool settings:{false,true}) {
       candidate_test::GardenAuthority world(argv[1]);
-      candidate_test::LocalProofSession session(world,true);
+      candidate_test::LocalProofSession session(world,true,{},{},{},{},{},settings);
       const core::ConnectionId peer(10);
       const auto hello=Writer{}.u8(guest_opcode).cstring(protocol_version).cstring("").cstring(resource_build).bytes;
       auto codec=Codec{};
-      for (const auto& frame:session.open(peer,hello)) (void)codec.decode_server(frame);
+      const auto profile=session.open(peer,hello);
+      check(profile.size()==2,"Settings emitted before the strict opening handshake");
+      for (const auto& frame:profile) (void)codec.decode_server(frame);
       const auto send=[&](const auto& logical) {return session.receive(peer,codec.encode_client(logical));};
       check(send(reordered(false)).empty(),"An incomplete reordered prefix was ACKed");
       const auto first=send(reordered(true));
@@ -678,13 +720,17 @@ int main(int argc,char** argv) {
       check(codec.decode_server(first[0])==WorldProjection(1,1,3).packet(),"Wrong alternate bootstrap ACK");
       check(send(Writer{}.u8(2).varuint(1).varuint(9).bytes).empty(),"Wrong tick advanced alternate admission");
       const auto lobby=send(Writer{}.u8(2).varuint(1).varuint(1).bytes);
-      check(lobby.size()==1,"Exact alternate receipt did not publish a lobby");
+      check(lobby.size()==(settings?2:1),"Exact alternate receipt did not publish a lobby and its enabled settings");
       const auto unpacked=codec.decode_server(lobby[0]);
       wire::Reader reader(unpacked);
       check(reader.u8()==1 && reader.varuint()==1 && reader.varuint()==2 && reader.varuint()==3,
             "Alternate lobby falsely acknowledged another request");
+      if (settings) check(codec.decode_server(lobby[1])==
+            reliable_packet(1,3,full_settings_command,Writer{}.varuint(1).varuint(1).bytes),
+            "Native settings defaults did not follow the lobby acknowledgement");
     }
     Temporary temporary;
+    restart_native_settings(temporary.directory("native-settings"));
     restart_after_death(argv[1],temporary.directory("death-restart"));
     gameplay_progress(argv[1],temporary.directory("profile"));
     talent_progress(argv[1],temporary.directory("talents"));

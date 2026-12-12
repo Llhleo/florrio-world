@@ -44,6 +44,58 @@ Summary read(const cf::WorldProjection& snapshot,std::uint32_t tick) {
   return result;
 }
 
+// Exercise more than two complete 15-bit slot ranges on one connection.
+// The original projection stopped publishing new entities after slot 32767.
+void sustained_interest(const char* root) {
+  candidate_test::GardenAuthority garden(root);
+  const auto actor=garden.join(core::ConnectionId(10));
+  auto& map=garden.world();
+  candidate_test::GardenInterest interest;
+  const auto anchor=map.spawn_mob(world::Mob::ladybug,actor.position,20,50);
+  std::optional<std::uint32_t> pinned;
+  std::map<std::uint32_t,std::uint32_t> previous;
+  std::vector<std::uint32_t> retire;
+  std::uint32_t generation=0;
+  for (unsigned i=0;i<1050;++i) {
+    std::vector<core::EntityId> shots;
+    for (unsigned n=0;n<64;++n) {
+      auto shot=map.spawn_entity(world::EntityKind::projectile,"churn",
+                                 actor.position+core::Vec2{1,0},5,50);
+      map.profile(shot)->petal=world::Petal::missile;
+      shots.push_back(shot);
+    }
+    cf::WorldProjection frame(1,3+i,6);
+    interest.append(frame,map,actor);
+    const auto packet=read(frame,3+i);
+    check(interest.handle(anchor).has_value(),"stable neighbor missing");
+    if (!pinned) pinned=interest.handle(anchor);
+    check(interest.handle(anchor)==pinned,"live neighbor handle changed");
+    std::set<std::uint32_t> live{core::WireHandle(*pinned).slot()};
+    for (auto old : retire)
+      check(std::ranges::count(packet.deleted,old)==1,"stale projectile not erased exactly once");
+    retire.clear();
+    for (auto id : shots) {
+      const auto projected=interest.handle(id);
+      check(projected.has_value(),"projectile disappeared during a long session");
+      const auto wire=core::WireHandle(*projected);
+      check(wire.slot()>=16 && live.insert(wire.slot()).second,"slot aliases a live or reserved entity");
+      check(wire.generation()==previous[wire.slot()]+1,"stale entity generation was reused");
+      previous[wire.slot()]=wire.generation();
+      generation=std::max(generation,wire.generation());
+      retire.push_back(*projected);
+      check(map.erase_entity(id),"fixture shot not removed");
+    }
+  }
+  check(generation>=3,"fixture did not exercise two full recycle passes");
+  cf::WorldProjection swap(1,1053,6);
+  interest.clear(swap);
+  check(!interest.handle(anchor),"old map handle survived a clear");
+  interest.append(swap,map,actor);
+  const auto new_anchor=interest.handle(anchor);
+  check(new_anchor && new_anchor!=pinned,"map swap reused the old entity handle");
+  check(std::ranges::count(read(swap,1053).deleted,*pinned)==1,"map swap did not erase old generation");
+}
+
 void feedback(const char* root) {
   candidate_test::GardenAuthority garden(root);
   auto& map=garden.world();
@@ -133,11 +185,73 @@ void feedback(const char* root) {
 }
 } // namespace
 
+void functional_petals(const std::filesystem::path& root) {
+  using namespace florr;
+  namespace cf=wire::candidate::cf6185d2;
+  using world::Petal;
+  using world::Rarity;
+  candidate_test::GardenAuthority game(root);
+  auto actor=game.join(core::ConnectionId(10));
+  auto& map=game.world();
+  const auto wear=[&](const world::Loadout& loadout) {
+    map.enqueue_loadout(actor.owner,loadout);
+    game.tick();
+    actor=*game.player();
+  };
+  const auto near=[](double a,double b) {return std::abs(a-b)<1e-6;};
+  world::Loadout loadout{};
+  loadout[0]={Petal::moon,Rarity::ultra};
+  wear(loadout);
+  const auto probe=map.spawn_mob(world::Mob::ladybug,actor.position+core::Vec2{-1850,0},15,100);
+  candidate_test::GardenInterest interest;
+  unsigned tick=3;
+  const auto publish=[&] {
+    cf::WorldProjection view(1,tick++,6);
+    interest.append(view,map,actor);
+    return interest.handle(probe).has_value();
+  };
+  check(!publish(),"Plain viewport projected the remote marker");
+  check(near(candidate_test::authoritative_view_zoom(map,actor),1),"Plain viewport zoom is not restored");
+  const auto recharge=[&] {return map.petal_slot_status(actor.life)[0].recharge_progress;};
+  const auto started=recharge();
+  const auto ordinary_orbit=actor.orbit_speed;
+  loadout[1]={Petal::antennae,Rarity::ultra};
+  loadout[2]={Petal::golden_leaf,Rarity::ultra};
+  loadout[3]={Petal::faster,Rarity::common};
+  wear(loadout);
+  check(near(candidate_test::authoritative_view_zoom(map,actor),
+             1/(1+map.player_stats(actor.life).vision_delta)) &&
+            candidate_test::authoritative_view_zoom(map,actor)<.5 &&
+            (actor.appearance_flags&4),"Ultra Antennae scale or native wear bit is missing");
+  check(publish(),"Ultra Antennae enlarged camera without projecting the newly visible mob");
+  check(near(actor.orbit_speed,ordinary_orbit+.5),"Faster did not increase authoritative orbit rate");
+  const auto boosted=recharge();
+  check(near(boosted-started,.05/(100*.825)),
+        "Golden Leaf did not physically accelerate the already recharging Moon");
+  loadout[1]={Petal::mecha_antennae,Rarity::ultra};
+  wear(loadout);
+  check(candidate_test::authoritative_view_zoom(map,actor)<.6 &&
+            (actor.appearance_flags&16384) && !(actor.appearance_flags&4),
+        "Mecha Antennae swap did not replace the visual and camera effects");
+  loadout[1]={};
+  loadout[2]={};
+  loadout[3]={};
+  wear(loadout);
+  check(near(actor.orbit_speed,ordinary_orbit),"Removing Faster left a stale orbit boost");
+  check(near(candidate_test::authoritative_view_zoom(map,actor),1) && !publish() &&
+            !(actor.appearance_flags&(4|16384)),
+        "Unequip leaves stale vision, wearer effect or offscreen entities");
+  check(near(recharge()-boosted,.05/(100*.825)+.05/100),
+        "Removing Golden Leaf changed prior progress rather than restoring the rate");
+}
+
 int main(int argc,char** argv) {
   using namespace florr;
   namespace cf=wire::candidate::cf6185d2;
   if (argc!=2) return 2;
   feedback(argv[1]);
+  sustained_interest(argv[1]);
+  functional_petals(argv[1]);
   const auto fail=[](bool ok,const char* note){if (!ok) throw std::runtime_error(note);};
   candidate_test::GardenAuthority garden(argv[1]);
   const auto actor=garden.join(core::ConnectionId(10));

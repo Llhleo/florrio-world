@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cf6185d2_codec.hpp"
+#include "cf6185d2_settings.hpp"
 #include "wire/writer.hpp"
 
 #include <array>
@@ -44,7 +45,8 @@ inline void transform_reliable_payload(std::span<std::uint8_t> body) {
 
 inline Codec::Bytes reliable_packet(std::uint32_t epoch, std::uint32_t sequence,
                                     std::uint32_t command, std::span<const std::uint8_t> data) {
-  if (!epoch || !sequence || (command != identity_command && command != profile_command) ||
+  if (!epoch || !sequence || (command != identity_command && command != profile_command &&
+      command != full_settings_command && command != settings_delta_command) ||
       data.empty() || data.size() > 8192)
     throw std::invalid_argument("Invalid cf6185d2 guest bootstrap packet");
   Writer body;
