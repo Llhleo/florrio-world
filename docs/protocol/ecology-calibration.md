@@ -102,3 +102,6 @@ wiki 明确描述其周期波次，本次统计不能确定波次调度。
 Hornet 从 34 增至 297、Spider 从 23 增至 206；Jungle 从 317 条错误的 Garden
 蜈蚣变为 66 条正确的 Jungle 蜈蚣，Mantis 从 351 增至 689、Wasp 从 369 增至 660。
 这些全图固定种子数量用于检查本地实现效果，不代表录像或官方服务器的精确存量。
+
+高难区 M/Ultra 的独立稀有度校准、实测及边界见 [high-rarity-ecology.md](high-rarity-ecology.md)；
+此次没有调整区域容量或基准头部密度。

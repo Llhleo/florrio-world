@@ -397,9 +397,16 @@
             "cstring target"
           ],
           "meaning": "C string message, varuint selector, C string target; chat",
-          "localReader": "requests.hpp:parse_client_requests (boundary only)",
+          "localReader": "Session::submit_chat",
           "previousCommand": 93,
           "source": "reference/2026-12-04/evidence/client-update/agent-auth-c2s-report.md",
+          "writer": "f2028"
+        },
+        {
+          "command": 56,
+          "fields": ["cstring slash-command"],
+          "meaning": "Native slash command; /print-players lists nearby public IDs only",
+          "source": "docs/protocol/chat.md",
           "writer": "f2028"
         },
         {

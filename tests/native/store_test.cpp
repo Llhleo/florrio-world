@@ -561,10 +561,15 @@ void additive_settings_migration(const std::filesystem::path& path) {
   }
   {
     Database legacy(path);
-    legacy.execute("DROP TABLE server_settings;");
+    legacy.execute("DROP TABLE server_settings; DROP TABLE drop_settings;");
   }
   {
     florr::store::Guests upgraded(path);
+    require(upgraded.base_drop_multiplier() == 1 &&
+                !upgraded.set_base_drop_multiplier(4, 5) &&
+                upgraded.set_base_drop_multiplier(1, 4) &&
+                upgraded.base_drop_multiplier() == 4,
+            "A legacy store gains an independent 1x drop setting and rejects stale writes");
     require(upgraded.identify(token).restored && upgraded.talent_limit() == 399 &&
                 upgraded.pickup(token, "before-settings", 5, 1).replayed &&
                 upgraded.set_talent_limit(550) &&
@@ -594,7 +599,8 @@ void additive_settings_migration(const std::filesystem::path& path) {
   }
   {
     florr::store::Guests recovered(path);
-    require(recovered.identify(token).restored && recovered.talent_limit() == 550 &&
+    require(recovered.base_drop_multiplier() == 4 && recovered.identify(token).restored &&
+                recovered.talent_limit() == 550 &&
                 recovered.pickup(token, "after-settings", 5, 2).replayed,
             "Known prerelease schema 13 retains its settings and progress");
   }
@@ -903,11 +909,29 @@ void talent_transactions(const std::filesystem::path& path) {
               reopened.set_talent_limit(10000), "TP limit validates and persists");
   florr::store::Guests settings_check(path);
   require(settings_check.talent_limit() == 10000, "TP limit survives database reopen");
-  require(reopened.admin_unlock_players({token}, {}, true).has_value() &&
-              reopened.talents(token).size() == florr::core::talent_definitions().size(),
-          "Admin can grant all talents beyond original level cap");
+  const auto ordinary = reopened.identify("").token;
+  const auto to_fill = reopened.identify("").token;
+  require(reopened.set_talent_limit(45), "Lower the global cap for isolation");
+  require(!reopened.admin_unlock_players({ordinary, "missing-account"}, {}, false).has_value() &&
+              reopened.talent_limit(ordinary) == 45,
+          "A failed batch rolls back the selected account's entitlement");
+  require(reopened.admin_unlock_players({token}, {}, false).has_value() &&
+              reopened.talent_limit(token) == 993 && reopened.talent_limit(ordinary) == 45 &&
+              reopened.talent_limit() == 45 && reopened.talents(token).contains(12),
+          "Unselected players keep the default and existing talents are preserved");
+  florr::store::Guests personalized_reopen(path);
+  require(personalized_reopen.talent_limit(token) == 993,
+          "The personal unlock survives restart");
+  require(reopened.change_talents(token, "antennae-with-personal-cap", 86).committed,
+          "The actual server purchase gate can spend extra points");
+  require(reopened.admin_unlock_players({to_fill}, {}, true).has_value() &&
+              reopened.talents(to_fill).size() == florr::core::talent_definitions().size(),
+          "Optional auto-fill can grant all talents while the global cap stays at 45");
+  require(reopened.set_talent_limit(1200) && reopened.talent_limit(token) == 1200 &&
+              reopened.set_talent_limit(45) && reopened.talent_limit(token) == 993,
+          "The entitlement never reduces a higher global cap");
   require(reopened.change_talents(token, "reset", std::nullopt).committed &&
-              reopened.talents(token).empty() &&
+              reopened.talents(token).empty() && reopened.talent_limit(token) == 993 &&
               reopened.change_talents(token, "reset", std::nullopt).replayed,
           "Reset is free, durable and idempotent");
 }

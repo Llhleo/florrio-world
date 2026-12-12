@@ -1,0 +1,190 @@
+#include "candidate_garden_session.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace florr;
+void require(bool value, std::string_view message) {
+  if (!value) throw std::runtime_error(std::string(message));
+}
+struct Leg {
+  std::string_view from, to;
+  std::string_view portal;
+  unsigned kind;
+  world::Mob target;
+};
+constexpr std::array<Leg,11> route{{
+    {"garden","desert","111",2,world::Mob::cactus}, {"desert","jungle","150",4,world::Mob::leafbug},
+    {"jungle","ocean","153",3,world::Mob::starfish}, {"ocean","garden","151",1,world::Mob::ladybug},
+    {"garden","sewers","113",17,world::Mob::silverfish}, {"sewers","garden","12",1,world::Mob::ladybug},
+    {"garden","factory","264",19,world::Mob::spider_mecha}, {"factory","garden","28",1,world::Mob::ladybug},
+    {"garden","ant_hell","115",7,world::Mob::ant_soldier},
+    {"ant_hell","jungle","49",4,world::Mob::leafbug},
+    {"jungle","garden","137",1,world::Mob::ladybug},
+}};
+}
+int main(int argc,char** argv) {
+  if (argc!=2) return 2;
+  using namespace florr;
+  candidate_test::GardenAuthority authority(argv[1],false,true);
+  auto connection=core::ConnectionId(1);
+  namespace cf=wire::candidate::cf6185d2;
+  candidate_test::LocalProofSession session(authority,true);
+  cf::Codec client;
+  unsigned sequence=7;
+  const auto open=[&](std::string_view guest) {
+    client.reset();
+    sequence=7;
+    const auto frames=session.open(connection,wire::Writer{}.u8(48).cstring(cf::protocol_version)
+        .cstring(guest).cstring(cf::resource_build).bytes);
+    require(frames.size()==2,"profile responses");
+    for (const auto& frame:frames) (void)client.decode_server(frame);
+    const auto request=[&](wire::Writer request) {
+      cf::transform_reliable_payload(request.bytes);
+      const auto frames=session.receive(connection,client.encode_client(
+          wire::Writer{}.u8(1).varuint(1).append(request.bytes).bytes));
+      require(frames.size()==1,"entry scene response");
+      (void)client.decode_server(frames[0]);
+    };
+    request(wire::Writer{}.varuint(1).varuint(30));
+    request(wire::Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("fixture").cstring("").cstring("en"));
+    request(wire::Writer{}.varuint(6).varuint(104).u8(1));
+  };
+  open("");
+  const auto advance=[&](unsigned expected_kind,std::string_view destination={}) {
+    const auto frames=session.advance();
+    require(frames.size()==1,"single player's scene not projected");
+    const auto logical=client.decode_server(frames[0]);
+    wire::Reader reader(logical);
+    require(reader.u8()==1 && reader.varuint()==1,"snapshot envelope");
+    const auto tick=reader.varuint();
+    (void)reader.varuint(); // command acknowledgement
+    (void)reader.varuint(); // block length
+    const auto deleted=reader.varuint();
+    (void)reader.u16();
+    bool old_region_deleted=false;
+    for (std::uint32_t i=0;i<deleted;++i)
+      old_region_deleted|=core::WireHandle(reader.u32()).slot()==3;
+    (void)reader.u8();
+    if (expected_kind && authority.world().map().map_id()==destination) {
+      require(old_region_deleted,"previous native region survived transfer");
+      const auto handle=reader.u32();
+      require(core::WireHandle(handle).slot()==3 && reader.u8()==158 &&
+                  reader.varuint()==3 && reader.varuint()==2 && reader.varuint()==1,
+              "destination region geometry was not initialized");
+      (void)reader.take(19); // rotation, parent, Y/X/radius, flags
+      require(reader.u32()==handle && reader.u8()==156 &&
+                  reader.varuint()==1 && reader.varuint()==(50u^1u) &&
+                  reader.varuint()==expected_kind,"client baseline used the wrong map ID");
+      (void)session.receive(connection,client.encode_client(
+          wire::Writer{}.u8(2).varuint(1).varuint(tick).bytes));
+    } else {
+      require(!old_region_deleted,"unexpected region change");
+    }
+  };
+  const auto control=[&](unsigned sequence,float angle,float distance) {
+    auto inner=wire::Writer{}.varuint(sequence).varuint(7).varuint(4)
+        .f32(angle).f32(distance).u8(255).f32(1);
+    cf::transform_reliable_payload(inner.bytes);
+    require(session.receive(connection,client.encode_client(
+        wire::Writer{}.u8(1).varuint(1).append(inner.bytes).bytes)).empty(),
+        "clocked control should not step the world");
+    advance(0);
+  };
+  for (const auto& leg:route) {
+    auto& source=authority.world();
+    require(source.map().map_id()==leg.from,leg.from);
+    const auto old=authority.player().value();
+    const auto portal=std::find_if(source.map().warps().begin(),source.map().warps().end(),
+        [&](const auto& p){return p.kind=="warp" && p.map==leg.to &&
+            p.id.ends_with(std::string("/")+std::string(leg.portal));});
+    require(portal!=source.map().warps().end(),"authored entrance missing");
+    // Pre-position outside the trigger. Only encoded gameplay commands
+    // can move the player through the actual authored entrance.
+    auto* body=source.bodies().find(old.id);
+    require(body,"missing source body");
+    bool approach=false;
+    for (int radius=40;radius<=440 && !approach;radius+=10) {
+      for (unsigned ray=0;ray<16;++ray) {
+        const double angle=ray*6.283185307179586/16;
+        const core::Vec2 d{std::cos(angle)*radius,std::sin(angle)*radius};
+        const auto pt=portal->position+d;
+        if (std::any_of(source.map().warps().begin(),source.map().warps().end(),
+                [&](const auto& warp){return warp.kind=="warp" && warp.contains(pt);})) continue;
+        bool clear=true;
+        for (int n=0;n<=10;++n)
+          clear&=!source.map().blocked(portal->position+d*(n/10.0),old.collision_radius);
+        if (!clear) continue;
+        body->position=pt;
+        approach=true;
+        break;
+      }
+    }
+    require(approach,"no safe playable approach to authored entrance");
+    advance(0);
+    for (int step=0;step<70 && !portal->contains(authority.player()->position);++step) {
+      const auto delta=portal->position-authority.player()->position;
+      control(sequence++,static_cast<float>(std::atan2(delta.y,delta.x)),100);
+    }
+    require(portal->contains(authority.player()->position),
+            std::string(leg.from)+": wire movement never entered the portal");
+    control(sequence++,0,0);
+    for (int step=0;step<10;++step) advance(0);
+    require(authority.world().map().map_id()==leg.from,"portal skipped its real dwell");
+    for (int step=0;step<15 && authority.world().map().map_id()==leg.from;++step)
+      advance(leg.kind,leg.to);
+    require(authority.world().map().map_id()==leg.to,
+            std::string("authoritative portal did not transition to ")+std::string(leg.to));
+    const auto arrived=authority.player().value();
+    require(old.life!=arrived.life && !source.bodies().find(old.id),"source life leaked");
+    require(!authority.world().map().blocked(arrived.position,arrived.collision_radius),
+            "destination blocked");
+    session.close(connection);
+    connection=core::ConnectionId(connection.value()+1);
+    open("cf-test-guest");
+    const auto resumed=authority.player().value();
+    require(arrived.id==resumed.id && arrived.life==resumed.life &&
+                authority.world().map().map_id()==leg.to,"rejoin restored the wrong map or life");
+    bool moved=false;
+    for (const auto angle:std::array<float,4>{0,1.5707963f,3.1415927f,4.712389f}) {
+      control(sequence++,angle,95);
+      if ((authority.player()->position-resumed.position).length()>0.5) {
+        moved=true;
+        break;
+      }
+    }
+    require(moved && authority.world().map().map_id()==leg.to,
+            "post-rejoin control never reached the destination world");
+    control(sequence++,0,0);
+    auto& destination=authority.world();
+    // Standardize health/armor and put a biome-specific test mob at a live
+    // Basic petal. This checks the actual shared combat engine in each map,
+    // not official per-mob damage, natural ecology, or browser attack timing.
+    core::EntityId target;
+    for (const auto& slot:destination.petal_states()) {
+      const auto petal=destination.view(slot.entity);
+      if (!petal || !petal->alive || destination.map().shortcut(petal->position) ||
+          destination.map().blocked(petal->position,12)) continue;
+      target=destination.spawn_mob(leg.target,petal->position,12,100);
+      break;
+    }
+    require(target.valid(),"could not place a local combat target");
+    auto* mob=destination.profile(target);
+    mob->armor=0;
+    for (int step=0;step<4;++step) {
+      const auto current=destination.view(target);
+      if (!current || current->health<100) break;
+      advance(0);
+    }
+    require(destination.view(target).has_value() &&
+                destination.view(target)->health<100,std::string(leg.to)+": Basic petal never landed a real hit");
+    destination.erase_entity(target);
+    std::cout << leg.from << " -> " << leg.to
+              << ": transfer, rejoin, movement, and Basic hit\n";
+  }
+}

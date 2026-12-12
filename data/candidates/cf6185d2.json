@@ -1,0 +1,116 @@
+{
+  "schema": "world.client-candidate/1",
+  "build": "cf6185d2dc13ee53eb001bc77cf608c2106c6e61",
+  "comparedTo": "52618caec8c835bda88ce34c17aa6214ef3f7f84",
+  "evidenceKind": "official-client-catalog-extract",
+  "hashes": {
+    "client.js": "917c05fed8de8c35186c6ffbcdd60cc45e9a578a770cd2cd6f79bae982d1548e",
+    "client.wasm": "bdb01c53285ef8b3cf8b70556845f896b289772119faecc5dd513df77a838959"
+  },
+  "fossil": {
+    "id": 119,
+    "sid": "fossil",
+    "nameZh": "化石",
+    "bodyType": "normal",
+    "damageType": "normal",
+    "rankStats": [
+      {
+        "rarityIndex": 0,
+        "health": 102,
+        "armor": 3.2,
+        "damage": 5,
+        "reloadMs": 10000
+      },
+      {
+        "rarityIndex": 1,
+        "health": 306,
+        "armor": 9.6,
+        "damage": 15,
+        "reloadMs": null
+      },
+      {
+        "rarityIndex": 2,
+        "health": 918,
+        "armor": 28.8,
+        "damage": 45,
+        "reloadMs": null
+      },
+      {
+        "rarityIndex": 3,
+        "health": 2754,
+        "armor": 86.4,
+        "damage": 135,
+        "reloadMs": null
+      },
+      {
+        "rarityIndex": 4,
+        "health": 8262,
+        "armor": 259.2,
+        "damage": 405,
+        "reloadMs": null
+      },
+      {
+        "rarityIndex": 5,
+        "health": 24786,
+        "armor": 777.6,
+        "damage": 1215,
+        "reloadMs": null
+      },
+      {
+        "rarityIndex": 6,
+        "health": 74358,
+        "armor": 2332.8,
+        "damage": 3645,
+        "reloadMs": null
+      },
+      {
+        "rarityIndex": 7,
+        "health": 223074,
+        "armor": 6998.3999,
+        "damage": 10935,
+        "reloadMs": null
+      },
+      {
+        "rarityIndex": 8,
+        "health": 669222,
+        "armor": 20995.2012,
+        "damage": 32805,
+        "reloadMs": null
+      }
+    ],
+    "dropsFrom": [
+      {
+        "id": 79,
+        "sid": "tomb",
+        "chance": null,
+        "clientBaseChanceField": 1
+      }
+    ]
+  },
+  "newNativeUiKeys": [
+    "UI/Disconnected/Reason/Outdated",
+    "UI/Disconnected/Update",
+    "UI/Dummy/BaseArmor",
+    "UI/Dummy/BaseBodyDamage",
+    "UI/Dummy/BodyType",
+    "UI/Dummy/DamageType",
+    "UI/Guild/Demote/Instructions",
+    "UI/Guild/Demote/Title",
+    "UI/Guild/DemoteButton",
+    "UI/Guild/Officer",
+    "UI/Guild/Promote/Instructions",
+    "UI/Guild/Promote/Title",
+    "UI/Guild/PromoteButton",
+    "UI/Login/Delete/Button",
+    "UI/Login/Delete/Cancel",
+    "UI/Login/Delete/Confirm",
+    "UI/Login/Delete/Instructions",
+    "UI/Login/Delete/Scheduled/Info",
+    "UI/Login/Delete/Scheduled/Title",
+    "UI/Login/Delete/Title",
+    "UI/Login/SharingWarning/Confirm",
+    "UI/Login/SharingWarning/ConfirmN",
+    "UI/Login/SharingWarning/Info",
+    "UI/Login/SharingWarning/Title"
+  ]
+}

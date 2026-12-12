@@ -45,15 +45,76 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     assert.equal((await fromBrowser('catalog')).status, 200);
     assert.equal((await fromBrowser('catalog', { Origin:'' })).status, 401);
     assert.equal((await fromBrowser('catalog', { Cookie:session + '0' })).status, 401);
+    // Exercise the same cookie-authenticated action used by the dashboard.
+    assert.equal((await fromBrowser('performance', { Cookie:'' })).status, 401);
+    assert.equal((await fromBrowser('performance', { Origin:'' })).status, 401);
+    assert.equal((await fromBrowser('performance', { Origin:'https://other.invalid' })).status, 404);
+    const first = await fromBrowser('performance');
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get('cache-control'), 'no-store');
+    const initial = await first.json();
+    assert.equal(initial.hostCpuPercent, null, 'first read needs a previous CPU sample');
+    assert.equal(initial.cpuWindowMs, null);
+    await new Promise(resolve => setTimeout(resolve, 2150));
+    const metrics = await (await fromBrowser('performance')).json();
+    assert.equal(metrics.windowSeconds, 60);
+    assert.equal(metrics.playersInGame, 0, 'admin sessions and saved accounts are not players in a run');
+    assert.ok(metrics.tick.samples > 0 && metrics.tick.samples <= 4096);
+    assert.ok(metrics.tick.budgetMs > 0);
+    assert.ok([metrics.tick.p50Ms, metrics.tick.p95Ms, metrics.tick.p99Ms].every(Number.isFinite));
+    assert.ok(metrics.tick.p50Ms <= metrics.tick.p95Ms && metrics.tick.p95Ms <= metrics.tick.p99Ms);
+    assert.ok(metrics.tick.overBudget >= 0 && metrics.tick.overBudget <= metrics.tick.samples);
+    if (metrics.hostCpuPercent !== null) {
+      assert.ok(metrics.hostCpuPercent >= 0 && metrics.hostCpuPercent <= 100 && metrics.cpuWindowMs >= 2000);
+    }
+    if (metrics.memoryTotalKiB !== null) {
+      assert.ok(metrics.memoryTotalKiB > 0 && metrics.memoryAvailableKiB >= 0 &&
+                metrics.memoryAvailableKiB <= metrics.memoryTotalKiB);
+    }
+    const health = await fetch(new URL('/world/health', host.url));
+    assert.equal(health.status, 200);
+    assert.doesNotMatch(await health.text(), /hostCpuPercent|cpuWindowMs|memoryTotalKiB|playersInGame|p95Ms/);
+    assert.equal((await fetch(new URL('/admin/api', host.url), {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:'{"action":"performance"}'})).status, 405);
     const logout = await fromBrowser('logout');
     assert.equal(logout.status, 200);
     assert.match(logout.headers.get('set-cookie'), /florr_admin_session=; Max-Age=0/);
     assert.equal((await fetch(new URL('/api', host.url))).status, 404);
-    assert.match(await (await fetch(admin)).text(), /Florr 私服管理/);
+    const panel = await fetch(admin);
+    assert.equal(panel.headers.get('cache-control'), 'no-store');
+    const html = await panel.text();
+    assert.match(html, /Florr 私服管理/);
+    const settings = html.match(/<section id="server-settings"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+    assert.ok(settings, 'Admin must serve a top-level server settings section');
+    assert.doesNotMatch(settings, /<details\b|\shidden(?:\s|=|>)/);
+    assert.match(settings, /<form id="talent-limit-form"[^>]*>[\s\S]*?保存 TP 上限/);
+    const shortcuts = html.match(/<nav id="workspace-nav"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+    assert.ok(shortcuts, 'The admin panel has authenticated section shortcuts');
+    for (const id of ['server-settings', 'performance-settings', 'player-settings', 'mob-settings']) {
+      assert.ok(shortcuts.includes(`href="#${id}"`) && html.includes(`<section id="${id}"`));
+    }
+    assert.match(html, /id="connection-label"/);
+    assert.match(html, /id="mob-result-count"/);
     const metadata = await (await post({ action:'catalog' })).json();
     assert.ok(metadata.maps.includes('garden'));
     assert.ok(metadata.petals.length > 100);
     const { epoch } = metadata;
+    assert.match(settings, /<form id="drop-multiplier-form"[\s\S]*?保存掉落倍率/);
+    assert.equal(metadata.baseDropMultiplier, 1);
+    const setRate = (expected, value, overrides = {}) => post({
+      action:'set-drop-multiplier', epoch, expected, value, ...overrides
+    });
+    for (const value of [0, 1.5, -1, 4294967296, '2']) assert.equal((await setRate(1,value)).status,400);
+    assert.equal((await setRate(1,2,{epoch:'old-process'})).status,409);
+    assert.equal((await post({action:'set-drop-multiplier', epoch, expected:1, value:2},
+      {Authorization:'Bearer invalid'})).status,401);
+    assert.deepEqual(await (await setRate(1,4294967295)).json(),{baseDropMultiplier:4294967295});
+    assert.equal((await setRate(1,3)).status,409);
+    assert.deepEqual(await (await setRate(4294967295,3)).json(),{baseDropMultiplier:3});
+    const persisted = new DatabaseSync(database);
+    assert.equal(persisted.prepare('SELECT base_multiplier FROM drop_settings WHERE id=1').get().base_multiplier,3);
+    assert.equal(persisted.prepare('PRAGMA user_version').get().user_version,12);
+    persisted.close();
     const configUrl = new URL('/world/client-config', host.url);
     const publicConfig = await fetch(configUrl);
     assert.equal(publicConfig.status, 200);
@@ -96,9 +157,19 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     assert.equal(batch.status, 200);
     assert.deepEqual(await batch.json(), { players:2, variants:1030, adjustedTalents:0 });
     assert.equal((await apply('unlock-players', { players:[player, second] })).status, 200);
+    const clientLimit = async (token) => {
+      const response = await fetch(configUrl, token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+      assert.equal(response.headers.get('vary'), 'Authorization');
+      return (await response.json()).talentLimit;
+    };
+    assert.equal(await clientLimit(identity), 993);
+    assert.equal(await clientLimit(selectedIdentity), 993);
+    assert.equal(await clientLimit(otherIdentity), 399);
+    assert.equal(await clientLimit(), 399);
     for (const id of [player, second]) {
       const unlocked = await (await apply('player', { player:id })).json();
       assert.equal(unlocked.slots, 20);
+      assert.equal(unlocked.talentLimit, 993);
       assert.equal(unlocked.inventory.filter(item => item.count >= 20).length, 1030);
     }
     const saved = new DatabaseSync(database);
@@ -114,6 +185,7 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     const spawned = await apply('spawn-mob', { map:'garden', type:rock.id, rarity:rock.rarities[0] });
     assert.equal(spawned.status, 201);
     const mob = await spawned.json();
+    assert.deepEqual(mob.birth, {source:'admin', x:mob.x, y:mob.y});
     const chosen = { map:'garden', slot:mob.slot, generation:mob.generation };
     const eternal = metadata.rarities.indexOf('eternal');
     assert.ok(rock.rarities.includes(eternal));
@@ -130,6 +202,12 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     assert.equal(segmented.status, 201);
     const head = await segmented.json();
     const before = await (await apply('list-mobs', { map:'garden' })).json();
+    assert.ok(before.every(entry => ['admin', 'natural', 'other'].includes(entry.birth?.source)));
+    const natural = before.filter(entry => entry.birth.source === 'natural');
+    for (const entry of natural) {
+      assert.match(entry.birth.area, /^garden\//);
+      assert.ok(Number.isFinite(entry.birth.x) && Number.isFinite(entry.birth.y));
+    }
     assert.ok(before.every((entry, index) => index === 0 || before[index - 1].rarity >= entry.rarity));
     assert.ok(before.some(entry => entry.slot === elite.slot && entry.generation === elite.generation));
     assert.ok(before.some(entry => entry.slot === head.slot && entry.generation === head.generation));

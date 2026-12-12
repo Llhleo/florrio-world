@@ -1,0 +1,189 @@
+#pragma once
+
+#include "cf6185d2_reliable.hpp"
+#include "wire/reader.hpp"
+
+#include <cmath>
+#include <optional>
+
+namespace florr::wire::candidate::cf6185d2 {
+
+// Empty projection only. f3706 queues epoch-stripped snapshots into f1460:
+// tick, input ACK, blockBytes, deletion count and two skip bytes, entity
+// prefix and terminator, two more skip bytes, then command/footer terminators.
+// This type cannot provide a map, player or authoritative session.
+inline Codec::Bytes empty_snapshot_packet(std::uint32_t epoch, std::uint32_t tick,
+                                          std::uint32_t initial_request_ack) {
+  if (!epoch || !tick || initial_request_ack > 1)
+    throw std::invalid_argument("Invalid cf6185d2 empty bootstrap snapshot");
+  Writer projection;
+  projection.varuint(0).u16(0).u8(0).u32(0);
+  return Writer{}.u8(1).varuint(epoch).varuint(tick).varuint(initial_request_ack)
+      .varuint(static_cast<std::uint32_t>(projection.bytes.size()))
+      .append(projection.bytes).u16(0).varuint(0).u16(0).varuint(0).bytes;
+}
+
+struct CandidateControl {
+  std::uint32_t buttons;
+  float angle;
+  float distance;
+  std::uint8_t mode;
+  float zoom;
+};
+
+inline constexpr std::uint32_t candidate_last_petal = 119;
+struct CandidateEquipObservation {
+  std::uint8_t slot;
+  std::uint32_t type;
+  std::uint8_t rarity;
+};
+
+struct BootstrapObservation {
+  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera };
+  Kind kind;
+  std::uint32_t epoch;
+  std::uint32_t tick_or_sequence;
+  std::optional<CandidateControl> control{};
+  std::optional<CandidateEquipObservation> equipment{};
+  std::uint8_t status{};
+};
+
+struct CandidateObservations {
+  std::vector<BootstrapObservation> records;
+  bool complete{};
+  unsigned command_count{};
+  bool contains_stale_camera{};
+};
+
+// Supplied exclusively by a clocked session after an authoritative map
+// change. The native pointer may briefly aim back at the source camera.
+// This case is never decoded as a usable movement or attack.
+struct TransferCameraShift {
+  double x{}, y{};
+  [[nodiscard]] bool matches(const CandidateControl& control) const {
+    const double length=std::hypot(x,y);
+    if (!(length>8192) || control.buttons!=4 || control.distance>length+1024) return false;
+    const double px=std::cos(control.angle)*control.distance;
+    const double py=std::sin(control.angle)*control.distance;
+    return px*x+py*y>0 && std::abs(px*y-py*x)<=1024*length;
+  }
+};
+
+// Decode only the bounded known prefix. No length prefix permits resync
+// after an unknown command; fixture diagnostics may use the prefix, while
+// a stateful simulation can demand completion before applying the batch.
+inline CandidateObservations decode_candidate_observations(std::span<const std::uint8_t> logical,
+                                                            bool observe_equipment = false,
+                                                            bool observe_lifecycle = false,
+                                                            TransferCameraShift camera = {}) {
+  CandidateObservations result;
+  if (logical.empty() || logical.size() > 8192) return result;
+  try {
+    Reader frame(logical);
+    const auto opcode = frame.u8();
+    if (opcode != 1 && opcode != 2) return result;
+    const auto epoch = frame.varuint();
+    if (!epoch) return result;
+    if (opcode == 2) {
+      const auto tick = frame.varuint();
+      if (tick && frame.empty()) {
+        result.records.push_back({BootstrapObservation::Kind::receipt,epoch,tick});
+        result.complete=true;
+      }
+      return result;
+    }
+    const auto tail = frame.take(frame.remaining());
+    Codec::Bytes body(tail.begin(),tail.end());
+    transform_reliable_payload(body);
+    Reader command(body);
+    using Kind=BootstrapObservation::Kind;
+    std::uint32_t previous{};
+    for (unsigned count=0;count<32 && !command.empty();++count) {
+      const auto sequence=command.varuint();
+      const auto id=command.varuint();
+      ++result.command_count;
+      if (!sequence || sequence<=previous) return result;
+      previous=sequence;
+      switch (id) {
+        case 30:
+          if (sequence==1) result.records.push_back({Kind::initial_request,epoch,sequence});
+          break;
+        case 83:
+          (void)command.take(2);
+          for (unsigned i=0;i<3;++i) (void)command.cstring(1024);
+          if (sequence==2) result.records.push_back({Kind::following_request,epoch,sequence});
+          break;
+        case 10: {
+          const auto blob_size=command.varuint();
+          if (blob_size>4096) return result;
+          (void)command.take(blob_size);
+          if (command.u8()>1 || command.varuint()>65535) return result;
+          (void)command.take(8);
+          break;
+        }
+        case 7: {
+          const CandidateControl control{command.varuint(),command.f32(),command.f32(),command.u8(),command.f32()};
+          if (!std::isfinite(control.angle) || !std::isfinite(control.distance) ||
+              !std::isfinite(control.zoom) || std::abs(control.angle)>7.0f ||
+              control.distance<0 ||
+              control.zoom<=0 || control.zoom>16.0f || control.buttons>255) return result;
+          if (control.distance>8192.0f) {
+            if (!camera.matches(control)) return result;
+            result.records.push_back({Kind::stale_camera,epoch,sequence});
+            result.contains_stale_camera=true;
+            break;
+          }
+          const auto kind=control.distance>0 ? Kind::moved_input : Kind::stationary_input;
+          result.records.push_back({kind,epoch,sequence,control});
+          break;
+        }
+        case 61:    // Original descriptor before a same-slot replacement.
+        case 36: {  // Native inventory-to-slot drag.
+          // The gameplay gateway cannot ACK a mutation it does not handle.
+          // Callers opt in only if they validate and apply this action.
+          if (!observe_equipment) return result;
+          const auto slot = command.u8();
+          const auto type = command.varuint();
+          const auto rarity = command.u8();
+          if (slot >= 20 || !type || type > candidate_last_petal || rarity >= 10) return result;
+          result.records.push_back({id==61 ? Kind::replace_source : Kind::equip_request, epoch, sequence, {},
+                                    CandidateEquipObservation{slot, type, rarity}});
+          break;
+        }
+        case 76: // cf6185d2 native Continue, empty
+        case 56: // exit status, one byte
+        case 62: { // leave run, empty
+          if (!observe_lifecycle) return result;
+          const auto status=id==56 ? command.u8() : std::uint8_t{};
+          const auto kind=id==76 ? Kind::death_continue :
+              id==56 ? Kind::exit_status : Kind::leave_run;
+          result.records.push_back({kind,epoch,sequence,{}, {}, status});
+          break;
+        }
+        case 104: {
+          const auto ready=command.u8();
+          if (ready>1) return result;
+          if (ready==1) result.records.push_back({Kind::ready_request,epoch,sequence});
+          break;
+        }
+        default: return result;
+      }
+    }
+    result.complete=command.empty();
+  } catch (const core::ByteError&) {
+  }
+  return result;
+}
+
+inline std::optional<BootstrapObservation> observe_bootstrap_frame(std::span<const std::uint8_t> logical) {
+  const auto batch=decode_candidate_observations(logical);
+  std::optional<BootstrapObservation> first;
+  using Kind=BootstrapObservation::Kind;
+  for (const auto& record:batch.records) {
+    if (record.kind==Kind::ready_request) return record;
+    if (!first && record.kind!=Kind::stationary_input) first=record;
+  }
+  return first;
+}
+
+}  // namespace florr::wire::candidate::cf6185d2

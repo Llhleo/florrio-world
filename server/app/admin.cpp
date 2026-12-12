@@ -93,7 +93,8 @@ void definitions_json(std::ostream& out, const Definitions& definitions, Include
   out << ']';
 }
 
-void mob_json(std::ostream& out, const world::WorldEntityView& entity) {
+void mob_json(std::ostream& out, const world::WorldEntityView& entity,
+              const world::WorldInstance& instance) {
   out << "{\"world\":\"" << entity.id.world.value() << "\",\"slot\":" << entity.id.slot
       << ",\"generation\":" << entity.id.generation
       << ",\"type\":" << world::client_mob(entity.mob)
@@ -101,7 +102,18 @@ void mob_json(std::ostream& out, const world::WorldEntityView& entity) {
   quote(out, entity.name);
   out << ",\"sid\":";
   quote(out, entity.mob == world::Mob::none ? std::string_view{"map-object"} : world::mob_sid(entity.mob));
-  out << ",\"x\":" << entity.position.x << ",\"y\":" << entity.position.y << '}';
+  out << ",\"x\":" << entity.position.x << ",\"y\":" << entity.position.y;
+  if (const auto* profile = instance.profile(entity.id)) {
+    out << ",\"birth\":{\"source\":";
+    quote(out, profile->spawn_area ? "natural" : profile->admin_spawned ? "admin" : "other");
+    out << ",\"x\":" << profile->birth_position.x << ",\"y\":" << profile->birth_position.y;
+    if (profile->spawn_area) {
+      out << ",\"area\":";
+      quote(out, instance.map().spawn_areas().at(*profile->spawn_area).id);
+    }
+    out << '}';
+  }
+  out << '}';
 }
 }  // namespace
 
@@ -116,6 +128,26 @@ AdminActions::AdminActions(store::Guests& guests, Sessions& sessions, WorldRoute
                                             entropy.size()));
 }
 
+std::string AdminActions::dashboard_json() const {
+  const auto roster = guests_.admin_roster_counts();
+  std::ostringstream out;
+  out << R"({"totalPlayers":)" << roster.total << R"(,"unlockedPlayers":)" << roster.unlocked
+      << R"(,"lockedPlayers":)" << roster.total - roster.unlocked << R"(,"superByMap":[)";
+  std::size_t total{};
+  bool first = true;
+  for (const auto& [map, instance] : router_.worlds()) {
+    if (!first) out << ',';
+    first = false;
+    const auto count = instance->admin_super_population();
+    total += count;
+    out << R"({"map":)";
+    quote(out, map);
+    out << R"(,"count":)" << count << '}';
+  }
+  out << R"(],"superMobs":)" << total << '}';
+  return out.str();
+}
+
 AdminReply AdminActions::execute(std::string_view payload) {
   try {
     const auto request = core::parse_json(payload);
@@ -124,6 +156,7 @@ AdminReply AdminActions::execute(std::string_view payload) {
     if (action == "catalog") {
       out << "{\"epoch\":";
       quote(out, epoch_);
+      out << ",\"baseDropMultiplier\":" << guests_.base_drop_multiplier();
       out << ",\"talentLimit\":" << guests_.talent_limit() << ",\"maps\":[";
       bool first = true;
       for (const auto& [id, map] : router_.maps()) {
@@ -146,8 +179,8 @@ AdminReply AdminActions::execute(std::string_view payload) {
       out << "]}";
       return {200, out.str()};
     }
-    if (action == "players") {
-      const auto players = guests_.admin_players(player_number(request.at("after")));
+    if (action == "players" || action == "locked-players") {
+      const auto players = guests_.admin_players(player_number(request.at("after")), action == "locked-players");
       out << '[';
       bool first = true;
       for (const auto& player : players) {
@@ -161,12 +194,34 @@ AdminReply AdminActions::execute(std::string_view payload) {
       return {200, out.str()};
     }
     if (request.at("epoch").as_string() != epoch_) return error(409, "reload-admin");
+    if (action == "set-drop-multiplier") {
+      const auto value = unsigned_field(request.at("value"));
+      const auto expected = unsigned_field(request.at("expected"));
+      if (!value || !expected) return error(400, "invalid-drop-multiplier");
+      if (!guests_.set_base_drop_multiplier(expected, value)) return error(409, "stale-drop-multiplier");
+      return {200, "{\"baseDropMultiplier\":" + std::to_string(value) + "}"};
+    }
     if (action == "set-talent-limit") {
       const auto limit = request.at("limit").as_number();
       if (!(limit >= 45 && limit <= 10000) || limit != static_cast<std::uint32_t>(limit) ||
           !guests_.set_talent_limit(static_cast<std::uint32_t>(limit))) return error(400, "invalid-talent-limit");
       out << "{\"talentLimit\":" << guests_.talent_limit() << '}';
       return {200, out.str()};
+    }
+    if (action == "broadcast-notice") {
+      const auto& message = request.at("message").as_string();
+      const auto& color = request.at("color").as_string();
+      if (color.size() != 7 || color.front() != '#') return error(400, "invalid-notice-color");
+      std::uint32_t rgb{};
+      const auto [end, ec] = std::from_chars(color.data() + 1, color.data() + color.size(), rgb, 16);
+      if (ec != std::errc{} || end != color.data() + color.size()) return error(400, "invalid-notice-color");
+      const auto now = std::chrono::steady_clock::now();
+      if (now < next_notice_at_) return error(429, "notice-cooldown");
+      const auto count = sessions_.broadcast_notice(message, {static_cast<std::uint8_t>(rgb >> 16),
+          static_cast<std::uint8_t>(rgb >> 8), static_cast<std::uint8_t>(rgb)});
+      if (!count) return error(400, "invalid-notice");
+      next_notice_at_ = now + std::chrono::seconds(5);
+      return {200, "{\"recipients\":" + std::to_string(*count) + "}"};
     }
     if (action == "unlock-players" || action == "unlock-all-talents") {
       const auto& selected = request.at("players").items();
@@ -200,7 +255,7 @@ AdminReply AdminActions::execute(std::string_view payload) {
       if (!identity) return error(404, "player-not-found");
       if (action == "player") {
         out << "{\"slots\":" << 2 * core::talent_effects(guests_.talents(*identity)).slots
-            << ",\"equipment\":[";
+            << ",\"talentLimit\":" << guests_.talent_limit(*identity) << ",\"equipment\":[";
         bool first = true;
         for (const auto& item : guests_.equipment(*identity)) {
           if (!first) out << ',';
@@ -262,7 +317,7 @@ AdminReply AdminActions::execute(std::string_view payload) {
       for (const auto& entity : entities) {
         if (!first) out << ',';
         first = false;
-        mob_json(out, entity);
+        mob_json(out, entity, *instance);
       }
       out << ']';
       return {200, out.str()};
@@ -321,7 +376,7 @@ AdminReply AdminActions::execute(std::string_view payload) {
     }
     const auto entity = instance->view(instance->admin_spawn_mob(*kind, *rarity, position));
     if (!entity) return error(409, "unsafe-or-occupied-spawn");
-    mob_json(out, *entity);
+    mob_json(out, *entity, *instance);
     return {201, out.str()};
   } catch (const core::JsonError&) {
     return error(400, "invalid-request");

@@ -4,98 +4,324 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Florr 私服管理</title>
 <style>
-  :root { color-scheme:dark; font:16px system-ui,sans-serif; background:#111817; color:#e4eee6; }
-  * { box-sizing:border-box; }
-  [hidden] { display:none !important; }
-  body { max-width:1050px; padding:24px 16px 56px; margin:auto; }
-  h1 { margin:0 0 18px; font-size:1.7rem; }
-  h2 { margin:0 0 16px; font-size:1.18rem; }
-  section { background:#1b2521; border:1px solid #394940; border-radius:14px; padding:18px; }
-  #workspace { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  :root {
+    color-scheme: dark;
+    font: 16px/1.5 system-ui, -apple-system, "PingFang SC", sans-serif;
+    --bg: #101713; --panel: #19231d; --well: #131c16; --line: #39493e;
+    --text: #f0f4e8; --muted: #b8c5b8; --leaf: #cef39b; --ink: #233419; --danger: #ffbcb1;
+    background: radial-gradient(ellipse 62rem 26rem at 40% -7rem, #2b3c25, transparent 90%), var(--bg);
+    color: var(--text);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { width:min(100%, 1280px); margin:auto; padding:26px 24px 54px; }
+  h1,h2,p { margin: 0; }
+  h1 { font-size: clamp(1.55rem, 5vw, 2.6rem); line-height: 1.14; letter-spacing: -.04em; white-space:nowrap; }
+  h2 { font-size: 1.24rem; line-height: 1.28; }
+  small,.muted { color: var(--muted); }
+  small { display:block; font-size:.82rem; line-height:1.55; }
+  .masthead { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; margin:0 0 18px; padding-bottom:17px; border-bottom:1px solid var(--line); }
+  .identity { display:flex; align-items:center; gap:14px; min-width:0; }
+  .brand { display:grid; place-items:center; flex:0 0 52px; height:52px; color:var(--leaf); border:1px solid #5b7250; border-radius:18px; background:#354831; }
+  .brand svg { width:32px; height:32px; }
+  .eyebrow { color:var(--leaf); font-size:.68rem; font-weight:750; letter-spacing:.17em; margin-bottom:4px; }
+  .identity .eyebrow { white-space:nowrap; }
+  .header-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .badge { display:inline-flex; min-height:34px; gap:7px; align-items:center; padding:4px 10px; border:1px solid var(--line); border-radius:999px; background:var(--well); color:var(--muted); font-size:.78rem; }
+  .badge::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor; }
+  .badge[data-connected="true"] { color:var(--leaf); }
+  .card { min-width:0; padding:clamp(16px, 3vw, 25px); border:1px solid var(--line); border-radius:15px; background:var(--panel); box-shadow:0 3px 12px #080c092e; scroll-margin-top:84px; }
+  #login { max-width:490px; margin: clamp(22px, 6vw, 64px) auto 0; }
+  .card-head { display:flex; align-items:flex-start; gap:11px; margin:0 0 16px; }
+  .card-head p { margin-top:4px; font-size:.84rem; color:var(--muted); }
+  .index { flex-shrink:0; display:grid; place-items:center; width:32px; height:32px; border:1px solid #56694d; border-radius:10px; background:#2b3927; color:var(--leaf); font:700 .75rem ui-monospace,monospace; }
+  #notice-settings { grid-column:1/-1; }
+  #notice-message { width:100%; min-width:0; min-height:6em; resize:vertical; background:var(--well); color:var(--text); border:1px solid #536459; border-radius:10px; padding:8px 11px; font:inherit; font-size:16px; }
+  #notice-preview { display:block; min-height:42px; margin:0 0 12px; padding:9px; border:1px solid var(--line); border-radius:10px; background:var(--well); white-space:pre-wrap; overflow-wrap:anywhere; }
+  #notice-color { width:4.8rem; padding:4px; }
+  .workspace-nav { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:12px; padding:4px; border:1px solid var(--line); border-radius:12px; background:var(--well); }
+  .workspace-nav a { display:flex; min-height:44px; align-items:center; padding:7px 12px; border:1px solid transparent; border-radius:8px; color:var(--muted); text-decoration:none; font-size:.88rem; font-weight:620; line-height:1.3; }
+  .workspace-nav a[aria-current="location"],.workspace-nav a:focus-visible { background:#30422e; color:var(--leaf); }
+  .card:target { border-color:#728468; }
+  #workspace .card-head { padding-bottom:13px; border-bottom:1px solid var(--line); }
+  .card-head .eyebrow { margin:0 0 4px; color:var(--leaf); font-size:.68rem; }
+  #server-settings > .split + .split { margin-top:14px; padding-top:14px; border-top:1px solid var(--line); }
+  #workspace { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:14px; }
+  #server-settings,#performance-settings { grid-column:1 / -1; }
+  /* One aligned readout, not five nested action cards. */
+  .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr)); gap:1px; margin:0 0 9px; border:1px solid var(--line); background:var(--line); border-radius:10px; overflow:hidden; }
+  .metrics div { min-width:0; padding:11px 12px; background:var(--well); overflow-wrap:anywhere; }
+  .metrics dt,.metrics small { color:var(--muted); font-size:.76rem; }
+  .metrics dd { margin:4px 0; font-size:clamp(1rem,1.3vw,1.28rem); line-height:1.26; font-weight:700; font-variant-numeric:tabular-nums; }
+  .metrics div:first-child dd { color:var(--leaf); }
+
+  /* A live census, not a time series: bars only encode current server counts. */
+  .dash-census { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:12px; overflow:hidden; margin:0 0 12px; }
+  .dash-census > div { min-width:0; background:var(--well); padding:12px; }
+  .dash-census dt { font-size:.82rem; color:var(--muted); }
+  .dash-census dd { margin:3px 0 0; font:700 clamp(1.15rem,3vw,1.65rem)/1.25 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  .dash-census > :first-child { background:#263624; }
+  #perf-players { color:var(--leaf); } #dash-super { color:#ffbaac; }
+  .dash-panes { display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:start; margin-bottom:12px; }
+  .dash-pane { background:var(--well); padding:12px 14px; border:1px solid var(--line); border-radius:10px; min-width:0; }
+  .dash-pane h3,.dash-diag { margin:0 0 6px; font-size:.9rem; }
+  #dash-open-locked { width:100%; margin-top:8px; text-align:left; display:flex; align-items:center; justify-content:space-between; gap:6px; }
+  #dash-open-locked::after { content:"＋"; } #dash-open-locked[aria-expanded="true"]::after { content:"－"; }
+  .dash-track { display:block; height:5px; background:#37463b; border-radius:6px; overflow:hidden; }
+  .dash-track i { display:block; height:100%; background:var(--leaf); }
+  #dash-progress { margin:6px 0; }
+  #dash-map-list { margin:0; padding:0; list-style:none; }
+  #dash-map-list li { display:grid; grid-template-columns:minmax(4em,1fr) minmax(1.5em,1fr) auto; align-items:center; gap:8px; color:var(--muted); font-size:.8rem; }
+  #dash-map-list li span:first-child { overflow-wrap:anywhere; }
+  #dash-map-list i { background:#e6a090; }
+  #dash-map-list b { min-width:2ch; text-align:right; color:var(--text); font-variant-numeric:tabular-nums; }
+  #dash-roster { margin:0 0 12px; padding:12px; border:1px solid var(--line); border-radius:10px; }
+  #dash-locked-list { padding:0; margin:8px 0; list-style:none; display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,118px),1fr)); gap:4px; max-height:min(280px,40vh); overflow:auto; }
+  #dash-locked-list button { width:100%; text-align:left; font-size:.8rem; }
+  #dash-locked-list button > span { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+  #dash-locked-list button > small { font-size:.72rem; }
+  #dash-roster .actions { margin-bottom:5px; }
+  @media (max-width:620px) {
+    .dash-census { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .dash-census > div { padding:9px 12px; }
+    .dash-panes { grid-template-columns:1fr; gap:6px; }
+  }
+  .split { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.3fr); align-items:center; gap:14px 24px; }
+  :is(#talent-limit-form,#drop-multiplier-form) { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:end; margin:0; }
+  :is(#talent-limit-form,#drop-multiplier-form) label { margin:0; }
   form { margin:0; }
-  label { display:grid; gap:5px; margin:0 0 10px; color:#d2e0d5; }
-  input,select,button { font:inherit; border:1px solid #4b5f54; border-radius:7px; padding:9px 10px; min-height:44px; }
-  input,select { width:100%; min-width:0; color:inherit; background:#111a17; }
-  button { cursor:pointer; color:#e4eee6; background:#263830; }
-  button.primary { color:#112417; background:#b5e7a9; border-color:#b5e7a9; font-weight:650; }
-  button.danger { color:#ffc1b6; border-color:#774b44; }
-  button:disabled { cursor:wait; opacity:.6; }
-  button:focus-visible,input:focus-visible,select:focus-visible { outline:2px solid #b5e7a9; outline-offset:2px; }
-  .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-  .actions { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; }
-  .results { max-height:240px; overflow:auto; display:grid; gap:5px; }
-  .results button { text-align:left; }
-  .results button[aria-pressed=true] { border-color:#b5e7a9; }
-  #status { position:sticky; top:0; z-index:1; padding:10px; border-radius:8px; background:#111817; color:#b5e7a9; }
+  label { display:grid; min-width:0; gap:5px; margin:0 0 10px; font-size:.84rem; font-weight:600; color:var(--muted); }
+  input,select,button { min-height:44px; min-width:0; max-width:100%; font:inherit; border:1px solid #536459; border-radius:10px; padding:8px 11px; }
+  input,select { width:100%; color:var(--text); background:var(--well); font-size:16px; }
+  input::placeholder { color:#a1b0a2; font-size:.86rem; }
+  input[type="checkbox"] { width:20px; height:20px; min-height:0; margin:0; padding:0; accent-color:var(--leaf); flex-shrink:0; }
+  button { cursor:pointer; color:var(--text); background:#29372e; font-weight:650; font-size:.88rem; }
+  button.primary { color:var(--ink); background:var(--leaf); border-color:var(--leaf); }
+  button.danger { color:var(--danger); background:#382723; border-color:#875c50; }
+  button:disabled { cursor:not-allowed; opacity:.52; }
+  @media (hover:hover) {
+    button:hover:enabled,.workspace-nav a:hover { border-color:#89a27e; }
+    .workspace-nav a:hover { background:#25332a; color:var(--text); }
+    button.danger:hover:enabled { background:#4b2b26; border-color:var(--danger); }
+    button.primary:hover:enabled { background:#e0ffb5; }
+  }
+  :where(a,button,input,select,textarea,summary):focus-visible { outline:2px solid var(--leaf); outline-offset:3px; }
+  .row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 11px; }
+  .actions:last-child { margin-bottom:0; }
+  #player-form .actions { margin-bottom:11px; }
+  .login-action { width:100%; margin-top:5px; }
+  .inset { margin:15px 0 0; padding:12px; border:1px solid var(--line); border-radius:12px; background:#141d17; }
+  .inset[open] > summary { margin-bottom:10px; }
+  summary { cursor:pointer; min-height:44px; padding:10px 2px; font-weight:650; }
+  summary::marker { color:var(--leaf); }
+  .summary-note { margin:0 5px; color:var(--muted); font-weight:400; font-size:.79rem; }
+  .check-row { min-height:44px; display:flex; align-items:center; gap:9px; margin:0; }
+  .results { max-height:min(310px, 48vh); overflow:auto; display:grid; gap:6px; align-content:start; padding:4px; overscroll-behavior:contain; }
+  .results:empty { display:none; }
+  .results button { text-align:left; overflow-wrap:anywhere; }
+  .mob-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:2px 10px; background:var(--well); }
+  .mob-row > span,.mob-row > small { grid-column:1; min-width:0; }
+  .mob-row::after { content:""; grid-column:2; grid-row:1/3; width:18px; height:18px; display:grid; place-items:center; border:1px solid #728275; border-radius:5px; }
+  .mob-row[aria-pressed="true"]::after { content:"✓"; content:"✓" / ""; color:var(--ink); background:var(--leaf); border-color:var(--leaf); font-size:13px; font-weight:800; line-height:1; }
+  .mob-row small { pointer-events:none; color:var(--muted); font-size:.77rem; font-weight:500; }
+  .results button[aria-pressed=true] { background:#34472e; border-color:#9dbd7e; box-shadow:inset 3px 0 var(--leaf); }
+  #status { position:sticky; top:8px; z-index:2; margin:0 0 13px; padding:9px 12px; border:1px solid #526b47; border-radius:10px; background:#202d20; color:var(--leaf); font-size:.86rem; overflow-wrap:anywhere; }
   #status:empty { display:none; }
-  #status[data-error=true] { color:#ffc1b6; }
-  details { margin:12px 0; }
-  summary { cursor:pointer; padding:7px 0; }
-  small { color:#b7c8bb; }
-  .player-check { display:flex; align-items:center; gap:10px; padding:5px 2px; }
-  .player-check input { width:auto; margin:0; }
-  @media (max-width:730px) { #workspace { grid-template-columns:1fr; } }
+  #status[data-error="true"] { border-color:#875c50; background:#382723; color:var(--danger); }
+  .player-check { display:flex; align-items:center; gap:10px; min-height:44px; padding:8px 10px; margin:0; border-radius:8px; border:1px solid var(--line); overflow-wrap:anywhere; }
+  #bulk-players { grid-template-columns:repeat(auto-fill,minmax(min(100%,6.45rem),1fr)); gap:5px; }
+  #bulk-players .player-check { min-width:0; padding:5px 7px; gap:6px; }
+  .player-card-copy { display:grid; min-width:0; line-height:1.25; }
+  .player-card-copy b { color:var(--text); font-size:.86rem; font-variant-numeric:tabular-nums; }
+  .player-card-copy span { font-size:.77rem; font-weight:500; overflow-wrap:anywhere; }
+  .mob-list-summary { margin:0 0 6px; }
+  #mob-more { margin-top:6px; }
+  .player-check:has(:checked) { border-color:#9dbd7e; background:#2b3b27; }
+  .result-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:4px 0 7px; }
+  .result-head strong { font-size:.88rem; }
+  .meta { font-size:.8rem; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .empty { color:var(--muted); background:var(--well); border:1px dashed var(--line); border-radius:10px; padding:12px; font-size:.82rem; }
+  .selection-bar { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
+  #mob-selected-count { flex:1 0 100%; color:var(--muted); font-size:.82rem; font-variant-numeric:tabular-nums; }
+  /* Keep the same links and reading order; the rail only uses space on wide screens. */
+  @media (min-width:1040px) {
+    main:has(#workspace:not([hidden])) { display:grid; grid-template-columns:9.5rem minmax(0,1fr); align-items:start; gap:18px; }
+    .workspace-nav { position:sticky; top:68px; flex-direction:column; margin:0; padding:6px; }
+  }
+  @media (max-width:760px) {
+    #workspace,.split { grid-template-columns:minmax(0,1fr); }
+    body { padding:16px max(12px,env(safe-area-inset-right)) 36px max(12px,env(safe-area-inset-left)); }
+    .masthead { gap:10px 14px; margin-bottom:12px; padding-bottom:12px; }
+    .identity { gap:10px; }
+    .brand { flex-basis:40px; height:40px; border-radius:12px; }
+    .brand svg { width:26px; height:26px; }
+    .header-actions { gap:6px; }
+    .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .metrics > :last-child:nth-child(odd) { grid-column:1/-1; }
+    .metrics dd { font-size:1.12rem; }
+    .card { padding:15px; }
+    #workspace { gap:12px; }
+  }
+  /* A five-destination dock stays reachable on tall phones. On a short landscape
+     viewport it returns to document flow, so it cannot consume editing space. */
+  @media (max-width:760px) and (min-height:501px) {
+    html:has(#workspace:not([hidden])) { scroll-padding-bottom:calc(5rem + env(safe-area-inset-bottom)); }
+    body:has(#workspace:not([hidden])) { padding-bottom:calc(5rem + env(safe-area-inset-bottom)); }
+    .workspace-nav { position:fixed; inset:auto 0 0; z-index:3; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) repeat(3,minmax(0,1fr)); gap:1px; margin:0; padding:5px max(4px,env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left)); border-width:1px 0 0; border-radius:0; background:#1a251e; box-shadow:0 -4px 12px #0a0f0b55; }
+    .workspace-nav a { justify-content:center; padding:5px 1px; text-align:center; font-size:.78rem; overflow-wrap:anywhere; }
+    .workspace-nav a:focus-visible { outline-offset:-2px; }
+
+  }
+  @media (max-width:360px) {
+    .row { grid-template-columns:minmax(0,1fr); gap:0; }
+    :is(#talent-limit-form,#drop-multiplier-form) { grid-template-columns:minmax(0,1fr); }
+  }
 </style>
-<h1>Florr 私服管理</h1>
-<section id="login">
+<header class="masthead">
+  <div class="identity">
+    <span class="brand" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.5">
+      <path d="M16 10c-6-9-13-2-8 4-10 2-7 11 1 9-1 8 8 10 10 1 7 5 13-2 7-8 8-5 2-12-5-7-1-8-9-8-5 1Z"/><circle cx="16" cy="16" r="3"/>
+    </svg></span>
+    <div><p class="eyebrow">FLORR WORLD / ADMIN</p><h1>Florr 私服管理</h1></div>
+  </div>
+  <div class="header-actions">
+    <span id="connection-label" class="badge">未连接</span>
+    <button id="logout" type="button" hidden>退出管理</button>
+  </div>
+</header>
+<p id="status" role="status" aria-live="polite" aria-atomic="true"></p>
+<main>
+<section class="card" id="login" aria-labelledby="login-heading">
+  <div class="card-head"><div><h2 id="login-heading">连接管理服务</h2><p>验证管理令牌后，即可管理服务器、玩家和地图。</p></div></div>
   <form id="login-form">
     <label>管理令牌<input id="token" type="password" autocomplete="off" spellcheck="false" required /></label>
-    <button class="primary">连接管理服务</button>
+    <button class="primary login-action">连接管理服务</button>
   </form>
 </section>
-<p id="status" role="status" aria-live="polite"></p>
-<div class="actions"><button id="logout" type="button" hidden>退出管理</button></div>
-<div id="workspace" hidden>
-  <section>
-    <h2>玩家装备</h2>
+<nav id="workspace-nav" class="workspace-nav" aria-label="管理分类" hidden>
+  <a href="#performance-settings">服况总览</a><a href="#server-settings">服务器设置</a><a href="#player-settings">玩家装备</a><a href="#mob-settings">怪物管理</a>
+  <a href="#notice-settings">全服公告</a>
+</nav>
+<div id="workspace" aria-label="管理工作区" hidden>
+  <section id="performance-settings" class="card" aria-labelledby="performance-heading">
+    <div class="card-head"><div><p class="eyebrow">WORLD / LIVE</p><h2 id="performance-heading">服况总览</h2><small id="perf-updated">页面可见时约每 5 秒更新</small></div></div>
+    <dl class="dash-census">
+      <div><dt>在线玩家</dt><dd id="perf-players">—</dd><small>已进入游戏</small></div>
+      <div><dt>玩家总数</dt><dd id="dash-total">—</dd><small>累计玩家存档</small></div>
+      <div><dt>存活 Super</dt><dd id="dash-super">—</dd><small>已加载地图 · 不含召唤物</small></div>
+      <div><dt>已全解锁</dt><dd id="dash-unlocked">—</dd><small>有全解锁标记的存档</small></div>
+    </dl>
+    <div class="dash-panes">
+      <div class="dash-pane"><h3>玩家解锁进度</h3>
+        <small id="dash-ratio">暂无统计</small><span class="dash-track" id="dash-progress" aria-hidden="true"><i></i></span>
+        <button type="button" id="dash-open-locked" aria-controls="dash-roster" aria-expanded="false" disabled><span>未标记全解锁 <b id="dash-locked">—</b></span></button>
+      </div>
+      <div class="dash-pane"><h3>Super 分布</h3><ul id="dash-map-list" aria-label="各地图存活 Super 数量"></ul><small id="dash-map-note">暂无统计</small></div>
+    </div>
+    <div id="dash-roster" hidden>
+      <strong>未标记全解锁的玩家</strong><small>按存档标记统计，旧版未写入标记的账号也在此列。点玩家只读取资料，不会解锁。</small>
+      <ul id="dash-locked-list" aria-label="未标记全解锁的玩家"></ul>
+      <div class="actions"><button type="button" id="dash-prev" disabled>上一页</button><button type="button" id="dash-next" disabled>下一页</button><button type="button" id="dash-refresh">刷新名单</button></div>
+      <small id="dash-roster-status" role="status"></small>
+    </div>
+    <h3 class="dash-diag">主机与 Tick</h3>
+    <dl class="metrics">
+      <div><dt>Tick 耗时 · P95</dt><dd id="perf-tick">暂无数据</dd><small id="perf-tick-detail">含模拟及本步推送</small></div>
+      <div><dt>超预算 Tick</dt><dd id="perf-over">暂无数据</dd><small id="perf-budget">最近 60 秒</small></div>
+      <div><dt>整机 CPU 使用率</dt><dd id="perf-cpu">暂无数据</dd><small id="perf-cpu-window">所有逻辑核合计归一化</small></div>
+      <div><dt>整机已用 / 总内存</dt><dd id="perf-memory">暂无数据</dd><small>已用 = 总量 − 可用；非进程占用</small></div>
+    </dl>
+  </section>
+  <section id="server-settings" class="card" aria-labelledby="server-settings-heading">
+    <div class="card-head"><span class="index" aria-hidden="true">01</span><div><h2 id="server-settings-heading">服务器设置</h2><p>管理全服天赋预算与掉落倍率。</p></div></div>
+    <div class="split">
+      <form id="talent-limit-form" class="actions">
+        <label>满级 TP 上限 <input id="talent-limit" type="number" min="45" max="10000" step="1" required></label>
+        <button class="primary" type="submit">保存 TP 上限</button>
+      </form>
+      <small>批量全解锁的玩家至少有点满天赋树所需的 TP。设置重启后保留，游戏内天赋界面会自动更新。</small>
+    </div>
+    <div class="split">
+      <form id="drop-multiplier-form" class="actions">
+        <label>基础掉落倍率 <input id="drop-multiplier" type="number" min="1" max="4294967295" step="1" required></label>
+        <button class="primary" type="submit">保存掉落倍率</button>
+      </form>
+      <small>默认 1 倍。每倍独立判定一次掉落；同种同级合成一叠。保存后立即应用于新掉落，不影响已有库存。</small>
+    </div>
+    <div class="split">
+      <label>面板显示 · 折叠怪物等级<select id="mob-fold-tier" aria-describedby="mob-fold-hint"></select></label>
+      <small id="mob-fold-hint">所选等级及以下默认收起；只影响本浏览器，不改变刷怪或其他管理员的面板。搜索时会包含所有等级。</small>
+    </div>
+  </section>
+  <section id="player-settings" class="card" aria-labelledby="player-settings-heading">
+    <div class="card-head"><span class="index" aria-hidden="true">02</span><div><h2 id="player-settings-heading">玩家装备</h2><p>按编号查找玩家，管理库存、槽位和批量解锁。</p></div></div>
     <form id="player-form">
-      <label>玩家编号<input id="player-id" inputmode="numeric" pattern="[1-9][0-9]*" required /></label>
+      <label>玩家编号<input id="player-id" inputmode="numeric" pattern="[1-9][0-9]*" placeholder="输入游戏内编号" required /></label>
       <div class="actions"><button>读取玩家</button><button id="next-players" type="button">更多玩家</button></div>
     </form>
     <label>从玩家列表选择<select id="players"><option value="">选择玩家</option></select></label>
-    <details>
-      <summary>批量全解锁</summary>
-      <div class="actions">
-        <button id="select-players" type="button">勾选已加载玩家</button>
-        <button id="clear-selection" type="button">清空选择</button>
-        <button id="unlock-players" class="primary" type="button" disabled>解锁所选玩家</button>
-        <label><input id="fill-talents" type="checkbox"> 同时按 TP 预算解锁天赋</label>
-      </div>
-      <form id="talent-limit-form" class="actions">
-        <label>满级 TP 上限 <input id="talent-limit" type="number" min="45" max="10000" step="1" required></label>
-        <button type="submit">保存 TP 上限</button>
-      </form>
-      <small>服务器全局设置，重启保留。游戏内天赋上限会自动更新；也可用批量解锁分配天赋。</small>
-      <div id="bulk-players" class="results" aria-label="批量解锁玩家"></div>
-      <small>升至 200 级，开放 10 个主槽和 10 个备用槽，补齐全装备至每种至少 20 件。保留 TP 预算内的原有天赋。</small>
-    </details>
-    <form id="item-form" hidden>
+    <form id="item-form" hidden class="inset">
+      <p class="result-head"><strong>玩家库存与槽位</strong><small id="player-talent-limit"></small></p>
       <div class="row"><label>花瓣<select id="petal" required></select></label><label>稀有度<select id="petal-tier" required></select></label></div>
       <div class="row"><label>新库存总数<input id="amount" type="number" min="0" max="4294967295" required /></label>
         <label>同时装备到<select id="slot"></select></label></div>
       <div class="actions"><button class="primary">保存库存</button><button id="clear-slot" type="button">卸下所选槽位</button></div>
       <small>库存设为 0 会移除该稀有度的全部同类花瓣，并卸下已装备的副本。</small>
-      <details><summary>玩家库存</summary><div class="results" id="inventory"></div></details>
+      <details><summary>查看玩家库存</summary><div class="results" id="inventory"></div><p class="empty" id="inventory-empty" hidden>暂无库存。</p></details>
     </form>
+    <details class="inset">
+      <summary>批量全解锁 <span class="summary-note" id="player-selection-label">未勾选</span></summary>
+      <div class="actions">
+        <button id="select-players" type="button">补选未处理玩家</button>
+        <button id="clear-selection" type="button">清空选择</button>
+      </div>
+      <small>每批最多 100 名。补选保留当前勾选，跳过本次登录已按当前方式处理的玩家；仍可手动勾选。</small>
+      <div id="bulk-players" class="results" aria-label="批量解锁玩家"></div>
+      <p class="empty" id="bulk-players-empty" hidden>暂无玩家可以解锁。</p>
+      <label class="check-row"><input id="fill-talents" type="checkbox"> 同时点满全部天赋</label>
+      <div class="actions"><button id="unlock-players" class="primary" type="button" disabled>解锁所选玩家</button></div>
+      <small>升至 200 级，开放 10 个主槽和 10 个备用槽，每种装备补至至少 20 件，并为所选玩家永久提高 TP 上限。</small>
+    </details>
   </section>
-  <section>
-    <h2>怪物</h2>
+  <section id="mob-settings" class="card" aria-labelledby="mob-settings-heading">
+    <div class="card-head"><span class="index" aria-hidden="true">03</span><div><h2 id="mob-settings-heading">怪物管理</h2><p>按地图生成、查找和批量删除怪物。</p></div></div>
     <form id="mob-form">
       <label>地图<select id="map" required></select></label>
       <div class="row"><label>种类<select id="mob" required></select></label><label>稀有度<select id="mob-tier" required></select></label></div>
-      <div class="row"><label>坐标 X<input id="x" type="number" step="any" placeholder="留空使用出生点附近" /></label>
-        <label>坐标 Y<input id="y" type="number" step="any" placeholder="留空使用出生点附近" /></label></div>
+      <div class="row"><label>坐标 X<input id="x" type="number" step="any" placeholder="留空使用出生点" /></label>
+        <label>坐标 Y<input id="y" type="number" step="any" placeholder="留空使用出生点" /></label></div>
       <div class="actions"><button class="primary">生成怪物</button><button id="refresh-mobs" type="button">刷新列表</button></div>
     </form>
-    <label>筛选当前怪物<input id="mob-filter" type="search" placeholder="名称、稀有度或实体编号" /></label>
-    <div class="results" id="live-mobs"></div>
-    <div class="actions" style="margin-top:12px">
-      <span id="mob-selected-count" aria-live="polite">未选择怪物</span>
-      <button id="clear-mob-selection" type="button" disabled>清空选择</button>
-      <button class="danger" id="remove-mob" type="button" disabled>删除所选怪物</button>
+    <div class="inset">
+      <div class="result-head"><strong>当前地图怪物</strong><span class="meta" id="mob-result-count"></span></div>
+      <label>筛选当前怪物<input id="mob-filter" type="search" placeholder="可组合搜索，例如：Ultra 自然 Ant" /></label>
+      <div class="mob-list-summary" id="mob-fold-options" hidden><button id="mob-fold-toggle" type="button" aria-controls="live-mobs" aria-expanded="false" hidden></button></div>
+      <div class="results" id="live-mobs" aria-label="当前怪物列表"></div>
+      <button id="mob-more" type="button" aria-controls="live-mobs" hidden>显示更多怪物</button>
+      <p class="empty" id="live-mobs-empty" hidden></p>
+      <div class="actions selection-bar">
+        <span id="mob-selected-count" aria-live="polite">未选择怪物</span>
+        <button id="clear-mob-selection" type="button" disabled>清空选择</button>
+        <button class="danger" id="remove-mob" type="button" disabled>删除所选怪物</button>
+      </div>
     </div>
   </section>
+  <section id="notice-settings" class="card" aria-labelledby="notice-heading">
+    <div class="card-head"><div><p class="eyebrow">LIVE / 全服消息</p><h2 id="notice-heading">全服公告</h2><p>发送到本服各地图和大厅的在线玩家；离线不补发。</p></div></div>
+    <form id="notice-form">
+      <label>公告内容<textarea id="notice-message" rows="3" maxlength="512" required aria-describedby="notice-size"></textarea></label>
+      <small id="notice-size">0 / 512 字节（UTF-8）</small>
+      <div class="row">
+        <label>公告颜色<input id="notice-color" type="color" value="#ffd278"></label>
+        <label>十六进制色值<input id="notice-hex" value="#ffd278" pattern="#[0-9a-fA-F]{6}" maxlength="7" required spellcheck="false" autocomplete="off"></label>
+      </div>
+      <label>游戏内文字预览<output id="notice-preview" for="notice-message notice-color">公告预览</output></label>
+      <button class="primary" type="submit">确认并发送</button>
+    </form>
+  </section>
 </div>
+</main>
 <script>
   'use strict';
   const byId = (id) => document.getElementById(id);
@@ -103,34 +329,56 @@
   const option = (name, id) => new Option(name, id);
   let catalog, playerId, player, mobs = [], after = '0';
   let busy = false;
+  let perfTimer, perfRequest;
   const selection = new Set();
+  const maxPlayerSelection = 100;
+  // This login's successful actions only; never infer permanent unlock state from the UI.
+  const processedPlayers = new Set(), trainedPlayers = new Set();
+  let mobViewMap, mobListReady = false;
   const selectedMobs = new Map();
+  const mobPageSize = 80, mobFoldStoreKey = 'florr.admin.foldThrough.v1';
+  let mobRowLimit = mobPageSize, lowMobsExpanded = false;
+  function setupMobFold() {
+    const picker = byId('mob-fold-tier');
+    const sids = catalog.rarities.map(r => r.toLowerCase());
+    let saved;
+    try { saved = localStorage.getItem(mobFoldStoreKey); } catch {}
+    picker.replaceChildren(option('不折叠', 'off'), ...sids.map((sid, i) => option(catalog.rarities[i] + ' 及以下', sid)));
+    picker.value = saved === 'off' || sids.includes(saved) ? saved : sids.includes('legendary') ? 'legendary' : 'off';
+    lowMobsExpanded = false;
+    mobRowLimit = mobPageSize;
+  }
   const maxMobSelection = 100;
   const cancelled = '已取消操作';
   const errorText = {
     'authentication-required':'令牌错误或登录已过期', 'reload-admin':'服务已重启，请刷新页面后再操作',
     'player-not-found':'找不到该玩家', 'locked-slot':'该玩家尚未解锁此槽位',
     'mob-not-found':'怪物已离开或死亡，请刷新列表', 'unsafe-or-occupied-spawn':'未找到可用位置，或地图怪物数量已满。可换坐标或地图再试',
+    'invalid-notice':'请输入 1 至 512 字节的有效公告', 'invalid-notice-color':'请选择有效颜色',
+    'notice-cooldown':'公告刚刚发送，请等待 5 秒再发下一条',
     'invalid-mob-selection':'每次请选择 1 至 100 只不同的怪物',
     'stale-mob-selection':'所选怪物中有已离开或死亡的怪物，本次未删除。请刷新列表再选',
     'stale-mob-world':'地图实例已变化，本次未删除。请刷新列表再选',
     'unknown-mob-tier':'该怪物没有所选稀有度', 'map-not-loaded':'无法加载所选地图',
+    'invalid-drop-multiplier':'请输入至少为 1 的整数倍率',
+    'stale-drop-multiplier':'倍率已被其他管理员修改，请刷新后重试',
     'invalid-player-selection':'每次请选择 1 至 100 名玩家',
     'invalid-admin-item':'请检查库存数量和槽位', 'invalid-request':'请核对输入值',
   };
-  async function api(action, input = {}, credential) {
+  async function api(action, input = {}, credential, signal) {
     const headers = {'Content-Type':'application/json'};
     if (credential) headers.Authorization = `Bearer ${credential}`;
-    const response = await fetch('/api', {
+    const response = await fetch('api', {
       method:'POST', credentials:'same-origin', headers,
       body:JSON.stringify({action, epoch:catalog?.epoch, ...input}),
-      signal:AbortSignal.timeout(15000),
+      signal:signal ?? AbortSignal.timeout(15000),
     });
     if (response.status === 401 && !credential) showLogin();
     const data = await response.json().catch(() => null);
     if (!response.ok) {
       const error = new Error(errorText[data?.error] || data?.error || `请求失败（HTTP ${response.status}）`);
       error.status = response.status;
+      error.code = data?.error;
       throw error;
     }
     if (data === null) throw new Error('管理服务返回了无效响应');
@@ -168,7 +416,7 @@
   }
   document.addEventListener('invalid', event => status(`失败 · ${event.target.validationMessage}`, true), true);
   const name = (items, id) => items.find((item) => item.id === id)?.name || `#${id}`;
-  const tier = (id) => catalog.rarities[id] || `#${id}`;
+  const tier = (id) => catalog?.rarities?.[id] || `#${id}`;
   function fillTiers(kindId, tierId, definitions) {
     const definition = definitions.find((item) => item.id === Number(value(kindId)));
     const picker = byId(tierId);
@@ -184,8 +432,18 @@
   }
   function showSelection() {
     const count = selection.size;
+    const done = byId('fill-talents').checked ? trainedPlayers : processedPlayers;
+    let canAdd = false;
+    for (const box of byId('bulk-players').querySelectorAll('input')) {
+      box.checked = selection.has(box.value);
+      box.disabled = !box.checked && count >= maxPlayerSelection;
+      if (!box.checked && !done.has(box.value)) canAdd = true;
+    }
+    byId('player-selection-label').textContent = count ? `已勾选 ${count} / ${maxPlayerSelection} 名` : '未勾选';
+    byId('select-players').disabled = !canAdd || count >= maxPlayerSelection;
+    byId('clear-selection').disabled = !count;
     const button = byId('unlock-players');
-    button.disabled = count === 0 || count > 100;
+    button.disabled = !count || count > maxPlayerSelection;
     button.textContent = count ? `解锁 ${count} 名玩家` : '解锁所选玩家';
   }
   async function loadPlayers() {
@@ -199,15 +457,26 @@
       box.type = 'checkbox';
       box.value = id;
       box.onchange = () => {
-        if (box.checked) selection.add(id);
-        else selection.delete(id);
+        if (box.checked && selection.size < maxPlayerSelection) selection.add(box.value);
+        else selection.delete(box.value);
         showSelection();
       };
-      row.append(box, name);
+      const copy = document.createElement('span'), number = document.createElement('b');
+      copy.className = 'player-card-copy';
+      number.textContent = '#' + id;
+      copy.append(number);
+      if (nickname) {
+        const caption = document.createElement('span');
+        caption.textContent = nickname;
+        copy.append(caption);
+      }
+      row.append(box, copy);
       byId('bulk-players').append(row);
     }
+    byId('bulk-players-empty').hidden = byId('bulk-players').childElementCount > 0;
     if (list.length) after = list.at(-1).id;
     byId('next-players').hidden = list.length < 100;
+    showSelection();
     return list.length ? `已加载 ${list.length} 名玩家` : '没有更多玩家';
   }
   async function loadPlayer() {
@@ -215,6 +484,7 @@
     byId('item-form').hidden = true;
     player = await api('player', {player:id});
     playerId = id;
+    byId('player-talent-limit').textContent = `该玩家满级 TP 上限：${player.talentLimit}`;
     const slots = [option('仅改库存', '')];
     for (let index = 0; index < player.slots; ++index) {
       const item = player.equipment.find((entry) => entry.slot === index);
@@ -236,6 +506,7 @@
       };
       inventory.append(button);
     }
+    byId('inventory-empty').hidden = player.inventory.length > 0;
     byId('item-form').hidden = false;
     showAmount();
     return `已读取玩家 #${id}`;
@@ -246,20 +517,45 @@
     const size = selectedMobs.size;
     const hidden = size - visibleSelected;
     byId('mob-selected-count').textContent = size ?
-      `已选 ${size} 只${hidden ? `（含筛选隐藏的 ${hidden} 只）` : ''}` : '未选择怪物';
-    byId('remove-mob').disabled = size === 0;
+      `已选 ${size} 只${hidden ? `（含筛选、折叠或分页隐藏的 ${hidden} 只）` : ''}` : '未选择怪物';
+    if (!mobListReady && size) byId('mob-selected-count').textContent += ' · 请刷新核对';
+    byId('remove-mob').disabled = size === 0 || !mobListReady;
     byId('clear-mob-selection').disabled = size === 0;
   }
   function renderMobs() {
     const list = byId('live-mobs');
-    list.replaceChildren();
+    const rows = document.createDocumentFragment();
+    let shown = 0, eligible = 0, lowCount = 0;
     const filter = value('mob-filter').trim().toLowerCase();
+    const terms = filter.split(/\s+/).filter(Boolean);
+    const threshold = catalog?.rarities.findIndex(r => r.toLowerCase() === value('mob-fold-tier')) ?? -1;
     for (const entity of mobs) {
-      const text = `${entity.name} [${entity.sid || 'ID ' + entity.type}] · ${tier(entity.rarity)} · #${entity.slot}:${entity.generation}`;
-      if (!text.toLowerCase().includes(filter)) continue;
+      const low = Number.isInteger(entity.rarity) && entity.rarity >= 0 && entity.rarity <= threshold;
+      if (low && !filter) {
+        lowCount++;
+        if (!lowMobsExpanded) continue;
+      }
+      // Blank queries do not need to format names or locations for offscreen rows.
+      if (!terms.length && eligible >= mobRowLimit) { eligible++; continue; }
+      const birth = entity.birth;
+      const source = birth?.source === 'natural' ? `自然 · ${birth.area}` :
+        birth?.source === 'admin' ? '管理员生成' : birth?.source === 'other' ? '其他（非自然）' : '来源未知';
+      const text = `${source} · ${entity.name} [${entity.sid || 'ID ' + entity.type}] · ${tier(entity.rarity)} · #${entity.slot}:${entity.generation}`;
+      if (terms.length) {
+        const searchable = text.toLowerCase();
+        if (!terms.every(term => searchable.includes(term))) continue;
+      }
+      if (++eligible > mobRowLimit) continue;
       const button = document.createElement('button');
       button.type = 'button';
-      button.textContent = `${text} (${Math.round(entity.x)}, ${Math.round(entity.y)})`;
+      button.className = 'mob-row';
+      button.disabled = !mobListReady;
+      const heading = document.createElement('span');
+      const metadata = document.createElement('small');
+      heading.textContent = `${entity.name} · ${tier(entity.rarity)}`;
+      metadata.textContent = `${entity.sid || 'ID ' + entity.type} · #${entity.slot}:${entity.generation} · 现址 (${Math.round(entity.x)}, ${Math.round(entity.y)}) · ${source}` +
+        (birth ? ` · 出生 (${Math.round(birth.x)}, ${Math.round(birth.y)})` : '');
+      button.append(heading, metadata);
       const key = mobKey(entity);
       button.setAttribute('aria-pressed', selectedMobs.has(key));
       button.onclick = () => {
@@ -269,35 +565,207 @@
         button.setAttribute('aria-pressed', selectedMobs.has(key));
         updateMobControls();
       };
-      list.append(button);
+      rows.append(button);
+      shown++;
     }
+    list.replaceChildren(rows);
+    const fold = byId('mob-fold-toggle'), more = byId('mob-more');
+    fold.hidden = byId('mob-fold-options').hidden = !lowCount;
+    fold.setAttribute('aria-expanded', String(lowMobsExpanded));
+    fold.textContent = (lowMobsExpanded ? '收起' : '展开') + ' ' + lowCount + ' 只低等级怪物';
+    more.hidden = shown >= eligible;
+    more.textContent = '显示更多怪物（另 ' + Math.min(mobPageSize, eligible - shown) + ' 只）';
+    byId('mob-result-count').textContent = (filter ? `匹配 ${eligible} / 总计 ${mobs.length} 只` : `总计 ${mobs.length} 只`) +
+      (shown < eligible ? ` · 已列 ${shown} 只` : '') + (mobListReady ? '' : ' · 待刷新');
+    const empty = byId('live-mobs-empty');
+    empty.hidden = shown > 0 || (lowCount > 0 && mobListReady);
+    empty.textContent = !mobListReady ? '列表尚未确认，请刷新后再选择。' :
+      filter ? '没有符合筛选条件的怪物。' : '当前地图没有可列出的怪物。';
     updateMobControls();
-    return list.childElementCount;
   }
   async function loadMobs() {
-    selectedMobs.clear();
-    mobs = [];
+    const map = value('map');
+    mobListReady = false;
+    if (map !== mobViewMap) {
+      // Drop the old map's rows before the read, even if the new map is unavailable.
+      selectedMobs.clear();
+      mobs = [];
+      mobViewMap = map;
+      lowMobsExpanded = false; mobRowLimit = mobPageSize;
+      renderMobs();
+    }
+    let fresh;
+    try { fresh = await api('list-mobs', {map}); }
+    catch (error) { renderMobs(); throw error; }
+    const byHandle = new Map(fresh.map(entity => [mobKey(entity), entity]));
+    let expired = 0;
+    for (const key of selectedMobs.keys()) {
+      if (byHandle.has(key)) selectedMobs.set(key, byHandle.get(key));
+      else { selectedMobs.delete(key); expired++; }
+    }
+    mobs = fresh;
+    mobListReady = true;
     renderMobs();
-    mobs = await api('list-mobs', {map:value('map')});
-    renderMobs();
-    return `已加载 ${mobs.length} 只怪物`;
+    return `已加载 ${mobs.length} 只怪物${expired ? `，已移除 ${expired} 个失效选择` : ''}`;
   }
+  const dashboardCount = n => Number.isSafeInteger(n) && n >= 0;
+  let dashKnown = false, rosterRequest, rosterStarts = ['0'], rosterNext = null, rosterPage = -1;
+  const lockedList = byId('dash-locked-list'), roster = byId('dash-roster');
+  function clearRoster() {
+    rosterRequest?.abort(); rosterRequest = undefined;
+    rosterStarts = ['0']; rosterNext = null; rosterPage = -1;
+    lockedList.replaceChildren(); roster.hidden = true;
+    byId('dash-open-locked').setAttribute('aria-expanded','false');
+    byId('dash-roster-status').textContent = '';
+  }
+  function drawDashboard(d) {
+    dashKnown = !!d && [d.totalPlayers,d.unlockedPlayers,d.lockedPlayers,d.superMobs].every(dashboardCount)
+      && d.unlockedPlayers + d.lockedPlayers === d.totalPlayers;
+    for (const [id,key,unit] of [['total','totalPlayers',' 人'],['unlocked','unlockedPlayers',' 人'],['locked','lockedPlayers',' 人'],['super','superMobs',' 只']])
+      byId('dash-'+id).textContent = dashKnown ? d[key].toLocaleString('zh-CN') + unit : '—';
+    const pct = dashKnown && d.totalPlayers ? Math.round(100*d.unlockedPlayers/d.totalPlayers) : null;
+    byId('dash-ratio').textContent = !dashKnown ? '暂无统计' : pct === null ? '暂无玩家存档' : pct + '% 的存档已全解锁';
+    byId('dash-progress').firstElementChild.style.width = (pct ?? 0) + '%';
+    const open = byId('dash-open-locked');
+    open.disabled = !dashKnown || d.lockedPlayers === 0;
+    if (open.disabled && !roster.hidden) clearRoster();
+    const list = byId('dash-map-list'), note = byId('dash-map-note'); list.replaceChildren();
+    if (!dashKnown || !Array.isArray(d.superByMap)) { note.textContent = '暂无地图统计'; return; }
+    if (!d.superMobs) { note.textContent = '当前没有存活的 Super。'; return; }
+    const rows = d.superByMap.filter(x => typeof x?.map === 'string' && dashboardCount(x.count) && x.count > 0)
+      .sort((a,b)=>b.count-a.count || a.map.localeCompare(b.map));
+    for (const {map,count} of rows) {
+      const li=document.createElement('li'), label=document.createElement('span'), track=document.createElement('span'),
+        fill=document.createElement('i'), n=document.createElement('b');
+      label.textContent=map; n.textContent=count; track.className='dash-track'; track.setAttribute('aria-hidden','true');
+      fill.style.width=Math.min(100,100*count/d.superMobs)+'%'; track.append(fill); li.append(label,track,n); list.append(li);
+    }
+    note.textContent=rows.length ? '条长为该图占全服 Super 的比例' : '暂无地图分布';
+  }
+  function rosterControls() {
+    byId('dash-prev').disabled = !!rosterRequest || rosterPage <= 0;
+    byId('dash-next').disabled = !!rosterRequest || !rosterNext;
+    byId('dash-refresh').disabled = !!rosterRequest;
+  }
+  async function loadLockedPage(index, start) {
+    if (!catalog || !dashKnown || roster.hidden || rosterRequest || !start) return;
+    const request = rosterRequest = new AbortController(), session = catalog;
+    const timeout = setTimeout(()=>request.abort(),15000);
+    byId('dash-roster-status').textContent='正在读取名单…'; rosterControls();
+    try {
+      const rows = await api('locked-players', {after:start}, undefined, request.signal);
+      if (rosterRequest !== request || catalog !== session || roster.hidden) return;
+      if (!Array.isArray(rows) || rows.length > 100 || rows.some(r=>!r || !/^[1-9][0-9]*$/.test(r.id) || typeof r.name!=='string'))
+        throw new Error();
+      const frag = document.createDocumentFragment();
+      for (const {id,name} of rows) {
+        const li=document.createElement('li'), button=document.createElement('button'), nickname=document.createElement('span'), number=document.createElement('small');
+        button.type='button'; button.dataset.playerId=id;
+        nickname.textContent=name || '未命名玩家'; number.textContent='#'+id; button.append(nickname,number);
+        button.onclick=run(async()=>{
+          byId('player-id').value=id; location.hash='player-settings';
+          const message=await loadPlayer();
+          requestAnimationFrame(()=>{if(catalog===session) byId('player-id').focus({preventScroll:true});});
+          return message;
+        });
+        li.append(button); frag.append(li);
+      }
+      lockedList.replaceChildren(frag); lockedList.scrollTop=0;
+      rosterPage=index; rosterStarts=rosterStarts.slice(0,index+1); rosterStarts[index]=start;
+      rosterNext=rows.length===100 ? String(rows.at(-1).id) : null;
+      byId('dash-roster-status').textContent='第 '+(index+1)+' 页 · '+(rows.length ? '本页 '+rows.length+' 人' : '本页没有待处理玩家');
+    } catch {
+      if (rosterRequest===request) byId('dash-roster-status').textContent='读取失败，请重试。';
+    } finally {
+      clearTimeout(timeout);
+      if (rosterRequest===request) {rosterRequest=undefined; rosterControls();}
+    }
+  }
+  byId('dash-open-locked').onclick=()=>{
+    if (!roster.hidden) return clearRoster();
+    roster.hidden=false; byId('dash-open-locked').setAttribute('aria-expanded','true'); loadLockedPage(0,'0');
+  };
+  byId('dash-prev').onclick=()=>loadLockedPage(rosterPage-1,rosterStarts[rosterPage-1]);
+  byId('dash-next').onclick=()=>loadLockedPage(rosterPage+1,rosterNext);
+  byId('dash-refresh').onclick=()=>loadLockedPage(0,'0');
+  function clearPerformance(note) {
+    drawDashboard(null);
+    for (const id of ['players','tick','over','cpu','memory']) byId('perf-' + id).textContent = '暂无数据';
+    byId('perf-tick-detail').textContent = '含模拟及本步推送';
+    byId('perf-budget').textContent = '最近 60 秒';
+    byId('perf-cpu-window').textContent = '所有逻辑核合计归一化';
+    byId('perf-updated').textContent = note;
+  }
+  function stopPerformance() {
+    clearTimeout(perfTimer);
+    perfRequest?.abort();
+    perfRequest = undefined;
+  }
+  async function pollPerformance() {
+    if (!catalog || document.hidden || perfRequest) return;
+    clearTimeout(perfTimer);
+    const request = perfRequest = new AbortController();
+    const timeout = setTimeout(() => request.abort(), 10000);
+    try {
+      const p = await api('performance', {}, undefined, request.signal);
+      if (perfRequest !== request || !catalog || document.hidden) return;
+      const t = p.tick;
+      const ms = n => Number.isFinite(n) ? n.toFixed(2) + ' ms' : '暂无采样';
+      byId('perf-players').textContent = dashboardCount(p.playersInGame) ? p.playersInGame + ' 人' : '暂无数据';
+      drawDashboard(p.dashboard);
+      byId('perf-tick').textContent = ms(t.p95Ms);
+      byId('perf-tick-detail').textContent = 'P50 ' + ms(t.p50Ms) + ' · P99 ' + ms(t.p99Ms);
+      byId('perf-over').textContent = t.samples ? t.overBudget + ' / ' + t.samples + ' 步' : '暂无采样';
+      byId('perf-budget').textContent = '最近 ' + p.windowSeconds + ' 秒 · 每步预算 ' + ms(t.budgetMs);
+      byId('perf-cpu').textContent = Number.isFinite(p.hostCpuPercent) ? p.hostCpuPercent.toFixed(1) + '%' : '暂无采样';
+      byId('perf-cpu-window').textContent = p.cpuWindowMs == null ? '需连续两次有效系统读数' :
+        '过去 ' + (p.cpuWindowMs / 1000).toFixed(1) + ' 秒 · 全部逻辑核';
+      byId('perf-memory').textContent = p.memoryTotalKiB == null ? '暂无采样' :
+        ((p.memoryTotalKiB - p.memoryAvailableKiB) / 1048576).toFixed(2) + ' / ' +
+        (p.memoryTotalKiB / 1048576).toFixed(2) + ' GiB';
+      byId('perf-updated').textContent = '刷新于 ' + new Date().toLocaleTimeString() + ' · 页面可见时约每 5 秒更新';
+    } catch {
+      if (perfRequest === request && catalog) clearPerformance('暂时无法读取，稍后自动重试');
+    } finally {
+      clearTimeout(timeout);
+      if (perfRequest === request) {
+        perfRequest = undefined;
+        if (catalog && !document.hidden) perfTimer = setTimeout(pollPerformance, 5000);
+      }
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopPerformance();
+    else if (catalog && !byId('workspace').hidden) pollPerformance();
+  });
   function showLogin() {
+    stopPerformance();
+    clearRoster();
+    clearPerformance('页面可见时约每 5 秒更新');
     catalog = undefined;
     byId('login').hidden = false;
     byId('logout').hidden = true;
     byId('workspace').hidden = true;
+    byId('workspace-nav').hidden = true;
+    byId('connection-label').dataset.connected = 'false';
+    byId('connection-label').textContent = '未连接';
   }
   async function connect() {
     catalog = await api('catalog');
     byId('talent-limit').value = catalog.talentLimit;
+    byId('drop-multiplier').value = catalog.baseDropMultiplier;
     after = '0';
     player = playerId = undefined;
     byId('players').length = 1;
     byId('bulk-players').replaceChildren();
     byId('player-id').value = '';
     byId('item-form').hidden = true;
-    selection.clear();
+    selection.clear(); processedPlayers.clear(); trainedPlayers.clear();
+    byId('fill-talents').checked = false;
+    mobViewMap = undefined; mobListReady = false; mobs = []; selectedMobs.clear();
+    setupMobFold();
+    byId('mob-filter').value = '';
+    renderMobs();
     showSelection();
     for (const [id, definitions] of [['petal',catalog.petals],['mob',catalog.mobs]]) {
       byId(id).replaceChildren(...definitions.filter((item) => item.rarities.length)
@@ -309,6 +777,10 @@
     byId('login').hidden = true;
     byId('logout').hidden = false;
     byId('workspace').hidden = false;
+    byId('workspace-nav').hidden = false;
+    byId('connection-label').dataset.connected = 'true';
+    byId('connection-label').textContent = '已连接';
+    pollPerformance();
     await loadPlayers();
     await loadMobs();
   }
@@ -340,28 +812,46 @@
     return loadPlayer();
   });
   byId('next-players').onclick = run(loadPlayers);
-  for (const [id, checked] of [['select-players', true], ['clear-selection', false]]) {
-    byId(id).onclick = () => {
-      for (const box of byId('bulk-players').querySelectorAll('input')) {
-        box.checked = checked;
-        box.onchange();
-      }
-      status(checked ? `已勾选 ${selection.size} 名玩家` : '已清空选择');
-    };
-  }
+  byId('fill-talents').onchange = showSelection;
+  byId('select-players').onclick = () => {
+    const done = byId('fill-talents').checked ? trainedPlayers : processedPlayers;
+    for (const box of byId('bulk-players').querySelectorAll('input')) {
+      if (selection.size >= maxPlayerSelection) break;
+      if (!done.has(box.value)) selection.add(box.value);
+    }
+    showSelection();
+    status(`已勾选 ${selection.size} 名玩家，每批最多 ${maxPlayerSelection} 名`);
+  };
+  byId('clear-selection').onclick = () => { selection.clear(); showSelection(); status('已清空选择'); };
+  byId('drop-multiplier-form').onsubmit = run(async () => {
+    const rate = Number(value('drop-multiplier'));
+    if (rate >= 100 && !confirm(`设置为 ${rate} 倍？新掉落可能大幅增加，请确认游戏经济可以承受。`)) return cancelled;
+    const result = await api('set-drop-multiplier', {value:rate, expected:catalog.baseDropMultiplier});
+    catalog.baseDropMultiplier = result.baseDropMultiplier;
+    byId('drop-multiplier').value = result.baseDropMultiplier;
+    return `已保存基础掉落倍率 ${result.baseDropMultiplier} 倍`;
+  });
   byId('talent-limit-form').onsubmit = run(async () => {
     const limit = Number(value('talent-limit'));
     const result = await api('set-talent-limit', {limit});
     catalog.talentLimit = result.talentLimit;
     byId('talent-limit').value = result.talentLimit;
-    return `已保存满级 TP 上限 ${result.talentLimit}`;
+    const message = `已保存满级 TP 上限 ${result.talentLimit}`;
+    return playerId && !byId('item-form').hidden ? refreshAfterWrite(message, loadPlayer) : message;
   });
   byId('unlock-players').onclick = run(async () => {
     const players = [...selection];
-    if (!confirm(`为所选 ${players.length} 名玩家解锁？槽位天赋优先，超出 TP 预算的旧天赋会被退还。`)) return cancelled;
-    const result = await api(byId('fill-talents').checked ? 'unlock-all-talents' : 'unlock-players', {players});
+    if (!players.length || players.length > maxPlayerSelection) throw new Error('每批请选择 1 至 100 名玩家');
+    const fill = byId('fill-talents').checked;
+    const preview = players.slice(0, 5).map(id => '#' + id).join('、') + (players.length > 5 ? ' 等' : '');
+    const action = fill ? '同时点满全部天赋' : '不自动点满天赋（超支分配仍按规则修正）';
+    if (!confirm(`为 ${players.length} 名玩家（${preview}）解锁装备、槽位并提高 TP 上限？\n天赋处理：${action}。`)) return cancelled;
+    const result = await api(fill ? 'unlock-all-talents' : 'unlock-players', {players});
+    for (const id of players) { processedPlayers.add(id); if (fill) trainedPlayers.add(id); }
+    selection.clear();
+    showSelection();
     const adjusted = result.adjustedTalents ? `，其中 ${result.adjustedTalents} 人的超支天赋已调整` : '';
-    const message = `已解锁 ${result.players} 名玩家，每人补齐 ${result.variants} 种装备组合${adjusted}`;
+    const message = `已解锁 ${result.players} 名玩家，每人补齐 ${result.variants} 种装备组合，所选玩家的 TP 上限已更新${adjusted}`;
     return players.includes(playerId) && !byId('item-form').hidden
       ? refreshAfterWrite(message, loadPlayer) : message;
   });
@@ -384,7 +874,54 @@
   byId('mob').onchange = () => fillTiers('mob','mob-tier',catalog.mobs);
   byId('map').onchange = run(loadMobs);
   byId('refresh-mobs').onclick = run(loadMobs);
-  byId('mob-filter').oninput = () => status(`显示 ${renderMobs()} 只怪物`);
+  const noticeMessage = byId('notice-message');
+  function updateNoticeSize() {
+    byId('notice-preview').style.color = value('notice-color');
+    byId('notice-preview').textContent = noticeMessage.value || '公告预览';
+    const bytes = new TextEncoder().encode(noticeMessage.value).length;
+    byId('notice-size').textContent = `${bytes} / 512 字节（UTF-8）`;
+    noticeMessage.setCustomValidity(bytes > 512 ? '公告超过 512 字节，请缩短内容' :
+      noticeMessage.value && !noticeMessage.value.trim() ? '公告不能只有空格或换行' : '');
+  }
+  noticeMessage.oninput = updateNoticeSize;
+  byId('notice-color').oninput = () => {
+    byId('notice-hex').value = value('notice-color');
+    updateNoticeSize();
+  };
+  byId('notice-hex').oninput = () => {
+    if (/^#[0-9a-f]{6}$/i.test(value('notice-hex'))) {
+      byId('notice-color').value = value('notice-hex');
+      updateNoticeSize();
+    }
+  };
+  updateNoticeSize();
+  byId('notice-form').onsubmit = run(async () => {
+    const message = noticeMessage.value;
+    if (!confirm(`发送给本服所有在线玩家？离线玩家不会收到。\n\n${message}`)) return cancelled;
+    const {recipients} = await api('broadcast-notice', {message, color:value('notice-color')});
+    noticeMessage.value = '';
+    updateNoticeSize();
+    return recipients ? `公告已发送给 ${recipients} 名在线玩家` : '当前没有在线玩家，公告未投递';
+  });
+  byId('mob-filter').oninput = () => { mobRowLimit = mobPageSize; renderMobs(); };
+  byId('mob-fold-tier').onchange = () => {
+    try { localStorage.setItem(mobFoldStoreKey, value('mob-fold-tier')); } catch {}
+    lowMobsExpanded = false; mobRowLimit = mobPageSize;
+    renderMobs();
+  };
+  byId('mob-fold-toggle').onclick = () => {
+    lowMobsExpanded = !lowMobsExpanded; mobRowLimit = mobPageSize;
+    renderMobs();
+  };
+  byId('mob-more').onclick = () => {
+    const list = byId('live-mobs'), start = list.childElementCount;
+    mobRowLimit += mobPageSize; renderMobs();
+    const next = list.children[start];
+    if (next) {
+      next.focus({preventScroll:true});
+      list.scrollTop += next.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    }
+  };
   byId('clear-mob-selection').onclick = () => { selectedMobs.clear(); renderMobs(); };
   byId('mob-form').onsubmit = run(async () => {
     if (Boolean(value('x')) !== Boolean(value('y'))) throw new Error('请填写两个坐标，或都留空');
@@ -398,14 +935,30 @@
   byId('remove-mob').onclick = run(async () => {
     const chosen = [...selectedMobs.values()];
     if (!chosen.length) throw new Error('请先选择怪物');
+    if (!mobListReady || mobViewMap !== value('map')) throw new Error('请刷新列表后再删除');
     const map = value('map');
     const hidden = chosen.length - byId('live-mobs').querySelectorAll('button[aria-pressed="true"]').length;
     const subject = chosen.length === 1 ?
       `${chosen[0].name} #${chosen[0].slot}:${chosen[0].generation}` : `${chosen.length} 只所选怪物`;
-    if (!confirm(`从 ${map} 删除 ${subject}${hidden ? `（含筛选隐藏的 ${hidden} 只）` : ''}？`))
+    if (!confirm(`从 ${map} 删除 ${subject}${hidden ? `（含筛选、折叠或分页隐藏的 ${hidden} 只）` : ''}？`))
       return cancelled;
-    const {removed} = await api('remove-mobs', {map, world:chosen[0].world,
-      mobs:chosen.map(({slot,generation}) => ({slot,generation}))});
+    let removed;
+    try {
+      ({removed} = await api('remove-mobs', {map, world:chosen[0].world,
+        mobs:chosen.map(({slot,generation}) => ({slot,generation}))}));
+    } catch (error) {
+      // Refresh once on a known atomic rejection, never replay a destructive action.
+      mobListReady = false;
+      renderMobs();
+      if (error.code === 'stale-mob-selection' || error.code === 'stale-mob-world') {
+        let refreshed;
+        try { refreshed = await loadMobs(); }
+        catch { throw new Error('本次未删除，列表刷新失败。请再点「刷新列表」后核对'); }
+        throw new Error(`所选怪物或地图实例已变化，本次未删除。${refreshed}，请重新核对`);
+      }
+      throw error;
+    }
+    selectedMobs.clear();
     return refreshAfterWrite(`已删除 ${removed} / ${chosen.length} 只怪物`, loadMobs);
   });
 </script>

@@ -100,6 +100,38 @@ function replaceInstruction(body, before, after) {
   return join(body.subarray(0, offset), after, body.subarray(offset + before.length));
 }
 
+// The private server projects "nickname · #publicNumber" in entity field 80.
+// Retain the complete world nameplate. Only the local player's own health-bar
+// label gets a shorter read-only string view; no profile or text is rewritten.
+function hudNameLength() {
+  const pointer = 0, length = 1, cut = 2;
+  const sub = [0x6b], add = [0x6a], or = [0x72];
+  const addressBefore = (n) => join(get(pointer), get(cut), add, int(n), sub);
+  const unchangedIf = join([0x04, 0x40], get(length), [0x0f, 0x0b]);
+  return join([1, 1, 0x7f], // one extra i32 local
+    get(length), int(7), [0x49], get(length), int(96), [0x4b], or, unchangedIf,
+    get(length), set(cut), [0x02, 0x40, 0x03, 0x40], // block { loop {
+      get(cut), int(6), [0x4d, 0x0d, 1], // keep at least a name byte and delimiter
+      addressBefore(1), byte(0), int(48), sub, int(9), [0x4b, 0x0d, 1], // not 0..9
+      get(cut), int(1), sub, set(cut), [0x0c, 0, 0x0b, 0x0b],
+    get(cut), get(length), [0x46], unchangedIf, // no trailing digits
+    // Match exactly UTF-8 " · #" (20 c2 b7 20 23); preserve all other text.
+    addressBefore(5), load(0x28, 0, 0), int(0x20b7c220), [0x47],
+    addressBefore(1), byte(0), int(35), [0x47], or, unchangedIf,
+    get(cut), int(5), sub, [0x0b],
+  );
+}
+
+function useOwnHudName(body, lengthIndex) {
+  // f2391 builds a temporary {data, length} for its own f906 health-bar
+  // call. The following widget address distinguishes it from squad/other bars.
+  const copy = join(get(7), get(7), load(0x29, 3, 8928), load(0x37, 3, 72));
+  const ownWidget = join(get(7), int(8936), [0x6a], int(5191128), int(1), get(9));
+  const setLength = join(get(7), get(7), word(72), get(7), word(76),
+    [0x10], leb(lengthIndex), load(0x36, 2, 76));
+  return replaceInstruction(body, join(copy, ownWidget), join(copy, setLength, ownWidget));
+}
+
 function adaptGuestTitle(body) {
   const guestStarted = 5082001;
   // f674 selects the title screen. Start through the same native guest flag
@@ -144,6 +176,26 @@ function useServerTalentBudget(body, capIndex) {
   return replaceInstruction(body, remaining, join(override, remaining));
 }
 
+// Game tab of frozen build 367f7f58. Only the derived private client is changed.
+// f4601 draws and hit-tests the Realm selector followed by the four game toggles.
+// Retain the native layout iterator and lifetimes; skip only the controls lacking
+// corresponding private server features. No new UI and no saved-value rewrite.
+function limitGameSettings(body) {
+  const realm = join(get(7), get(9), [0x10], leb(2103), get(7), [0x10], leb(985));
+  body = replaceInstruction(body, realm, join(get(7), [0x10], leb(985)));
+  // Each checkbox's native clipped-row branch skips its painting AND hit testing.
+  // Rows are AutoJoinSquads, ReceiveSquadInvites, HideOtherPetals, EquipDrops.
+  // The private pickup transaction grants inventory only, regardless of EquipDrops.
+  const gate = join([0x02, 0x40], get(32), get(33), get(17), [0x92, 0x22, 34],
+    get(24), get(20), get(20), get(24), [0x5e, 0x1b, 0x92, 0x5e, 0x0d, 0]);
+  const offsets = [];
+  for (let i = body.indexOf(gate); i >= 0; i = body.indexOf(gate, i + gate.length)) offsets.push(i);
+  if (offsets.length !== 4) throw new Error('Unexpected native game settings rows: ' + offsets.length);
+  for (const i of [offsets[3], offsets[1], offsets[0]])
+    body = join(body.subarray(0, i + 2), [0x0c, 0], body.subarray(i + 2));
+  return body;
+}
+
 export function adaptWorldWasm(original, { guestEntry = false, testTalentBudget = false } = {}) {
   if (createHash('sha256').update(original).digest('hex') !== originalHash)
     throw new Error('Unsupported native World build');
@@ -157,7 +209,7 @@ export function adaptWorldWasm(original, { guestEntry = false, testTalentBudget 
       const [count, data] = readU32(original, start);
       predicateIndex = firstDefinedFunction + count;
       // 4 is the existing (i32, i32) -> i32 function signature.
-      chunks.push(join([section], wrapped(join(leb(count + 1), original.subarray(data, end), leb(4)))));
+      chunks.push(join([section], wrapped(join(leb(count + 2), original.subarray(data, end), leb(4), leb(4)))));
     } else if (section === 6) {
       const [count, data] = readU32(original, start);
       // The frozen module imports functions and no globals.
@@ -180,7 +232,9 @@ export function adaptWorldWasm(original, { guestEntry = false, testTalentBudget 
       const [count, data] = readU32(original, start);
       if (firstDefinedFunction + count !== predicateIndex)
         throw new Error('Native WASM function and code sections disagree');
-      const edits = new Map([[bossHud, (body) => gateBossCandidates(body, predicateIndex)]]);
+      const edits = new Map([[bossHud, (body) =>
+        useOwnHudName(gateBossCandidates(body, predicateIndex), predicateIndex + 1)]]);
+      edits.set(4601, limitGameSettings);
       edits.set(1971, (body) => gateRarePetalParticles(body, particleFlagIndex));
       edits.set(895, (body) => useServerTalentBudget(body, talentCapIndex));
       if (guestEntry) {
@@ -190,7 +244,7 @@ export function adaptWorldWasm(original, { guestEntry = false, testTalentBudget 
         edits.set(3248, () => Buffer.from([0, 0x0b]));
         edits.set(3256, () => Buffer.from([0, 0x0b]));
       }
-      const bodies = [leb(count + 1)];
+      const bodies = [leb(count + 2)];
       let at = data, copied = data;
       for (let index = firstDefinedFunction; index < predicateIndex; ++index) {
         const [length, begin] = readU32(original, at);
@@ -201,7 +255,7 @@ export function adaptWorldWasm(original, { guestEntry = false, testTalentBudget 
         }
         at = begin + length;
       }
-      bodies.push(original.subarray(copied, end), wrapped(viewportPredicate()));
+      bodies.push(original.subarray(copied, end), wrapped(viewportPredicate()), wrapped(hudNameLength()));
       chunks.push(join([section], wrapped(join(...bodies))));
     } else {
       chunks.push(original.subarray(offset, end));

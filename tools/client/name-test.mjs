@@ -28,6 +28,19 @@ const until = async (read, predicate, description) => {
 };
 const labels = async (observed) => (await readNativeUi(observed.page)).map(label => label.text);
 const drawnLabels = (observed) => observed.page.evaluate(() => window.__worldProbe.labels);
+// Observe the permanent in-game bar, not cached/off-screen text or a
+// still-fading title: its own name is horizontally aligned with Lvl.
+async function assertHudName(observed, nickname, number) {
+  const visible = await readNativeUi(observed.page, 220);
+  const level = visible.find(label => /^Lvl \d+$/.test(label.text));
+  assert.ok(level, 'original in-game level bar visible');
+  const inBar = visible.filter(label => label.y < level.y &&
+    level.y - label.y < 50 && Math.abs(label.x - level.x) < 4);
+  assert.ok(inBar.some(label => label.text === nickname) &&
+    !inBar.some(label => label.text.includes('#' + number)),
+    'left HUD must show the permanent nickname without the public number: ' +
+      JSON.stringify(inBar.map(label => label.text)));
+}
 const assertClean = (observed) => {
   assert.deepEqual(observed.errors, [], 'original runtime errors');
   assert.deepEqual(observed.external, [], 'unexpected external requests');
@@ -104,6 +117,11 @@ try {
   await until(() => labels(observed), (value) =>
     value.includes('Petal_1') && value.some((label) => label.startsWith('Lvl ')), 'nickname HUD');
   await observed.page.waitForTimeout(2500);
+  const number = withDatabase(db =>
+    db.prepare('SELECT rowid AS id FROM guests WHERE token=?').get(first.token).id);
+  await assertHudName(observed, 'Petal_1', number);
+  assert.ok((await drawnLabels(observed)).some(label => label.includes('ID') && label.includes('#' + number)),
+    'private login feed keeps the public number');
   assert.equal(storedName(first.token), 'Petal_1');
   await observed.page.screenshot({ path: path.join(output, 'accepted-ingame.png') });
   assertClean(observed);

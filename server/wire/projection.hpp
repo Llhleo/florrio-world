@@ -177,6 +177,14 @@ inline std::vector<std::uint8_t> basic_appearance_delta(const BasicEntity& entit
   return writer.bytes;
 }
 
+inline std::vector<std::uint8_t> player_orbit_speed_delta(std::uint32_t handle, float speed) {
+  if (!handle || !std::isfinite(speed)) throw std::runtime_error("Invalid player orbit speed");
+  return Writer{}.u32(handle).u8(protocol::entity_header::xor_mask)
+      .varuint(protocol::tags::end)
+      .varuint(protocol::entity_field::orbit_speed ^ protocol::tags::xor_mask)
+      .f32(speed).varuint(protocol::tags::end).bytes;
+}
+
 // f1434's flower_flags/gaze update the original flower state. f879 passes flags
 // at +16 to f636 (attack=1, defend=2), and converts gaze at +12 to radians using
 // 2*pi/255, independently of body rotation. Effect tints use effect_flags.

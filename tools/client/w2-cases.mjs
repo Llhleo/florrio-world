@@ -404,6 +404,27 @@ export function w2Cases({ browser, output, temporary, devBinary, startHost, setH
         await until(() => liveScene(observed), scene => !scene.entities.some(entity => entity.mob),
           'Initial ecology retired before native visual observation');
         await installNativeCanvasProbe(observed.page);
+        // Sample the frozen renderer itself on each animation frame. Polling
+        // from Node can miss the short unfold completely on a fast client.
+        await observed.page.evaluate(layout => {
+          const samples = {};
+          window.__worldWebUnfold = samples;
+          const deadline = performance.now() + 10000;
+          const frame = () => {
+            const u32 = p => Module.HEAPU32[p >>> 2];
+            const ecs = u32(u32(layout.globals.world + layout.world.entityChunks));
+            for (let i = 0; ecs && i < Math.min(u32(ecs + layout.ecs.webCount), 256); i++) {
+              const web = u32(u32(ecs + layout.ecs.webs) + i * 4);
+              if (!web) continue;
+              const flags = Module.HEAPU8[web + layout.web.flags];
+              const opacity = Module.HEAPF32[(web + layout.web.opacity) >>> 2];
+              const series = samples[flags] ??= [];
+              if (series.length < 50 && series.at(-1) !== opacity) series.push(opacity);
+            }
+            if (performance.now() < deadline) requestAnimationFrame(frame);
+          };
+          requestAnimationFrame(frame);
+        }, runtimeLayout);
         assert.equal((await post(`fixture?name=recorded-native&group=${observed.group}`)).queued, true);
         // The host publishes every two simulation steps; guarantee that the
         // fixture has reached the ordinary socket publisher before observing.
@@ -484,7 +505,13 @@ export function w2Cases({ browser, output, temporary, devBinary, startHost, setH
         assert.equal(late.lightningEffects.length, 0, 'Original renderer removes expired effects');
         assert.ok(late.entities.find(entity => entity.player)?.secondaryHealth > 0);
         assert.deepEqual(observed.errors, []);
-        await save('W2-recorded-native', { early, late, expectedArcs, canvas: faded,
+        const unfold = await observed.page.evaluate(() => window.__worldWebUnfold);
+        for (const flags of [0, 3]) {
+          const partial = unfold[flags]?.findIndex(value => value > 0 && value < .999);
+          assert.ok(partial >= 0 && unfold[flags].slice(partial + 1).some(value => value > unfold[flags][partial]),
+            'The original renderer must gradually unfold this type of ground Web: ' + flags);
+        }
+        await save('W2-recorded-native', { early, late, expectedArcs, unfold, canvas: faded,
           native: await state() });
         await capture(observed, 'W2-recorded-native-faded');
       } catch (error) {

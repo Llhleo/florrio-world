@@ -1,0 +1,1636 @@
+{
+  "schema": "world.explicit-display-deltas/1",
+  "officialBuild": "cf6185d2dc13ee53eb001bc77cf608c2106c6e61",
+  "legacyBuild": "367f7f58cf1d58cdab9c5375804f83d84adb471f",
+  "evidenceKind": "native-client-catalog",
+  "notEqualToServerParityProof": true,
+  "criticalNumericFieldsVerifiedEqual": 3899,
+  "criticalFieldsWithoutBothNumericValues": 29,
+  "deltas": [
+    {
+      "category": "petals",
+      "id": 10,
+      "sid": "grapes",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        3
+      ],
+      "official": [
+        3.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 10,
+      "sid": "grapes",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        9
+      ],
+      "official": [
+        11.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 10,
+      "sid": "grapes",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        27
+      ],
+      "official": [
+        33.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 10,
+      "sid": "grapes",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        81
+      ],
+      "official": [
+        101.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 10,
+      "sid": "grapes",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        243
+      ],
+      "official": [
+        303.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 10,
+      "sid": "grapes",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        729
+      ],
+      "official": [
+        911.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 10,
+      "sid": "grapes",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        2187
+      ],
+      "official": [
+        2733.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 10,
+      "sid": "grapes",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        6561
+      ],
+      "official": [
+        8201.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 10,
+      "sid": "grapes",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        19683
+      ],
+      "official": [
+        24603.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 14,
+      "sid": "pollen",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        38
+      ],
+      "official": [
+        47.5
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 14,
+      "sid": "pollen",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        114
+      ],
+      "official": [
+        142.5
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 14,
+      "sid": "pollen",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        171
+      ],
+      "official": [
+        213.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 14,
+      "sid": "pollen",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        342
+      ],
+      "official": [
+        427.5
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 14,
+      "sid": "pollen",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        1026
+      ],
+      "official": [
+        1282.5
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 14,
+      "sid": "pollen",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        3078
+      ],
+      "official": [
+        3847.5
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 14,
+      "sid": "pollen",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        9234
+      ],
+      "official": [
+        11542.5
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 14,
+      "sid": "pollen",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        27702
+      ],
+      "official": [
+        34627.5
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 14,
+      "sid": "pollen",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        83106
+      ],
+      "official": [
+        103882.5
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 15,
+      "sid": "dandelion",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        8
+      ],
+      "official": [
+        10
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 15,
+      "sid": "dandelion",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        24
+      ],
+      "official": [
+        30
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 15,
+      "sid": "dandelion",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        72
+      ],
+      "official": [
+        90
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 15,
+      "sid": "dandelion",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        216
+      ],
+      "official": [
+        270
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 15,
+      "sid": "dandelion",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        648
+      ],
+      "official": [
+        810
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 15,
+      "sid": "dandelion",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        972
+      ],
+      "official": [
+        1215
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 15,
+      "sid": "dandelion",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        1944
+      ],
+      "official": [
+        2430
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 15,
+      "sid": "dandelion",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        5832
+      ],
+      "official": [
+        7290
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 15,
+      "sid": "dandelion",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        17496
+      ],
+      "official": [
+        21870
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 22,
+      "sid": "leaf",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        16
+      ],
+      "official": [
+        20
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 22,
+      "sid": "leaf",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        48
+      ],
+      "official": [
+        60
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 22,
+      "sid": "leaf",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        144
+      ],
+      "official": [
+        180
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 22,
+      "sid": "leaf",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        432
+      ],
+      "official": [
+        540
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 22,
+      "sid": "leaf",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        1296
+      ],
+      "official": [
+        1620
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 22,
+      "sid": "leaf",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        3888
+      ],
+      "official": [
+        4860
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 22,
+      "sid": "leaf",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        11664
+      ],
+      "official": [
+        14580
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 22,
+      "sid": "leaf",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        34992
+      ],
+      "official": [
+        43740
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 22,
+      "sid": "leaf",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        104976
+      ],
+      "official": [
+        131220
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 26,
+      "sid": "sand",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        5
+      ],
+      "official": [
+        6.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 26,
+      "sid": "sand",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        15
+      ],
+      "official": [
+        18.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 26,
+      "sid": "sand",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        45
+      ],
+      "official": [
+        56.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 26,
+      "sid": "sand",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        135
+      ],
+      "official": [
+        168.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 26,
+      "sid": "sand",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        405
+      ],
+      "official": [
+        506.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 26,
+      "sid": "sand",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        1215
+      ],
+      "official": [
+        1518.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 26,
+      "sid": "sand",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        3645
+      ],
+      "official": [
+        4556.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 26,
+      "sid": "sand",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        10935
+      ],
+      "official": [
+        13668.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 26,
+      "sid": "sand",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        32805
+      ],
+      "official": [
+        41006.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 44,
+      "sid": "peas",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        15
+      ],
+      "official": [
+        18.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 44,
+      "sid": "peas",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        45
+      ],
+      "official": [
+        56.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 44,
+      "sid": "peas",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        135
+      ],
+      "official": [
+        168.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 44,
+      "sid": "peas",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        405
+      ],
+      "official": [
+        506.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 44,
+      "sid": "peas",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        1215
+      ],
+      "official": [
+        1518.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 44,
+      "sid": "peas",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        3645
+      ],
+      "official": [
+        4556.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 44,
+      "sid": "peas",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        10935
+      ],
+      "official": [
+        13668.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 44,
+      "sid": "peas",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        32805
+      ],
+      "official": [
+        41006.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 44,
+      "sid": "peas",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        98415
+      ],
+      "official": [
+        123018.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 50,
+      "sid": "orange",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        8
+      ],
+      "official": [
+        10
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 50,
+      "sid": "orange",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        24
+      ],
+      "official": [
+        30
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 50,
+      "sid": "orange",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        72
+      ],
+      "official": [
+        90
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 50,
+      "sid": "orange",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        216
+      ],
+      "official": [
+        270
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 50,
+      "sid": "orange",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        648
+      ],
+      "official": [
+        810
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 50,
+      "sid": "orange",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        1944
+      ],
+      "official": [
+        2430
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 50,
+      "sid": "orange",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        5832
+      ],
+      "official": [
+        7290
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 50,
+      "sid": "orange",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        17496
+      ],
+      "official": [
+        21870
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 50,
+      "sid": "orange",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        52488
+      ],
+      "official": [
+        65610
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 57,
+      "sid": "carrot",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        18
+      ],
+      "official": [
+        20
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 57,
+      "sid": "carrot",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        54
+      ],
+      "official": [
+        60
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 57,
+      "sid": "carrot",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        162
+      ],
+      "official": [
+        180
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 57,
+      "sid": "carrot",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        486
+      ],
+      "official": [
+        540
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 57,
+      "sid": "carrot",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        1458
+      ],
+      "official": [
+        1620
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 57,
+      "sid": "carrot",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        4374
+      ],
+      "official": [
+        4860
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 57,
+      "sid": "carrot",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        13122
+      ],
+      "official": [
+        14580
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 57,
+      "sid": "carrot",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        39366
+      ],
+      "official": [
+        43740
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 57,
+      "sid": "carrot",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        118098
+      ],
+      "official": [
+        131220
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 73,
+      "sid": "shovel",
+      "rarity": 1,
+      "key": "reloadTime",
+      "private": [
+        13375
+      ],
+      "official": [
+        13500
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 73,
+      "sid": "shovel",
+      "rarity": 2,
+      "key": "reloadTime",
+      "private": [
+        11750
+      ],
+      "official": [
+        12000
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 73,
+      "sid": "shovel",
+      "rarity": 3,
+      "key": "reloadTime",
+      "private": [
+        10125
+      ],
+      "official": [
+        10500
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 73,
+      "sid": "shovel",
+      "rarity": 4,
+      "key": "reloadTime",
+      "private": [
+        8500
+      ],
+      "official": [
+        9000
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 73,
+      "sid": "shovel",
+      "rarity": 5,
+      "key": "reloadTime",
+      "private": [
+        6875
+      ],
+      "official": [
+        7500
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 73,
+      "sid": "shovel",
+      "rarity": 6,
+      "key": "reloadTime",
+      "private": [
+        5250
+      ],
+      "official": [
+        6000
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 73,
+      "sid": "shovel",
+      "rarity": 7,
+      "key": "reloadTime",
+      "private": [
+        3625
+      ],
+      "official": [
+        4500
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 73,
+      "sid": "shovel",
+      "rarity": 8,
+      "key": "reloadTime",
+      "private": [
+        2000
+      ],
+      "official": [
+        3000
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 85,
+      "sid": "magic_leaf",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        16
+      ],
+      "official": [
+        20
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 85,
+      "sid": "magic_leaf",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        48
+      ],
+      "official": [
+        60
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 85,
+      "sid": "magic_leaf",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        144
+      ],
+      "official": [
+        180
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 85,
+      "sid": "magic_leaf",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        432
+      ],
+      "official": [
+        540
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 85,
+      "sid": "magic_leaf",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        1296
+      ],
+      "official": [
+        1620
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 85,
+      "sid": "magic_leaf",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        3888
+      ],
+      "official": [
+        4860
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 85,
+      "sid": "magic_leaf",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        11664
+      ],
+      "official": [
+        14580
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 85,
+      "sid": "magic_leaf",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        34992
+      ],
+      "official": [
+        43740
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 85,
+      "sid": "magic_leaf",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        104976
+      ],
+      "official": [
+        131220
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 97,
+      "sid": "golden_leaf",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        16
+      ],
+      "official": [
+        20
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 97,
+      "sid": "golden_leaf",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        48
+      ],
+      "official": [
+        60
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 97,
+      "sid": "golden_leaf",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        144
+      ],
+      "official": [
+        180
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 97,
+      "sid": "golden_leaf",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        432
+      ],
+      "official": [
+        540
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 97,
+      "sid": "golden_leaf",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        1296
+      ],
+      "official": [
+        1620
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 97,
+      "sid": "golden_leaf",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        3888
+      ],
+      "official": [
+        4860
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 97,
+      "sid": "golden_leaf",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        11664
+      ],
+      "official": [
+        14580
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 97,
+      "sid": "golden_leaf",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        34992
+      ],
+      "official": [
+        43740
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 97,
+      "sid": "golden_leaf",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        104976
+      ],
+      "official": [
+        131220
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 109,
+      "sid": "sawblade",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        40
+      ],
+      "official": [
+        38
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 109,
+      "sid": "sawblade",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        120
+      ],
+      "official": [
+        114
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 109,
+      "sid": "sawblade",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        360
+      ],
+      "official": [
+        342
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 109,
+      "sid": "sawblade",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        1080
+      ],
+      "official": [
+        1026
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 109,
+      "sid": "sawblade",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        3240
+      ],
+      "official": [
+        3078
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 109,
+      "sid": "sawblade",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        9720
+      ],
+      "official": [
+        9234
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 109,
+      "sid": "sawblade",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        29160
+      ],
+      "official": [
+        27702
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 109,
+      "sid": "sawblade",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        87480
+      ],
+      "official": [
+        83106
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 109,
+      "sid": "sawblade",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        262440
+      ],
+      "official": [
+        249318
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 112,
+      "sid": "broccoli",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        15
+      ],
+      "official": [
+        18.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 112,
+      "sid": "broccoli",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        45
+      ],
+      "official": [
+        56.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 112,
+      "sid": "broccoli",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        135
+      ],
+      "official": [
+        168.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 112,
+      "sid": "broccoli",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        405
+      ],
+      "official": [
+        506.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 112,
+      "sid": "broccoli",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        1215
+      ],
+      "official": [
+        1518.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 112,
+      "sid": "broccoli",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        3645
+      ],
+      "official": [
+        4556.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 112,
+      "sid": "broccoli",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        10935
+      ],
+      "official": [
+        13668.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 112,
+      "sid": "broccoli",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        32805
+      ],
+      "official": [
+        41006.25
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 112,
+      "sid": "broccoli",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        98415
+      ],
+      "official": [
+        123018.75
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 114,
+      "sid": "dead_leaf",
+      "rarity": 0,
+      "key": "Damage",
+      "private": [
+        16
+      ],
+      "official": [
+        20
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 114,
+      "sid": "dead_leaf",
+      "rarity": 1,
+      "key": "Damage",
+      "private": [
+        48
+      ],
+      "official": [
+        60
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 114,
+      "sid": "dead_leaf",
+      "rarity": 2,
+      "key": "Damage",
+      "private": [
+        144
+      ],
+      "official": [
+        180
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 114,
+      "sid": "dead_leaf",
+      "rarity": 3,
+      "key": "Damage",
+      "private": [
+        432
+      ],
+      "official": [
+        540
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 114,
+      "sid": "dead_leaf",
+      "rarity": 4,
+      "key": "Damage",
+      "private": [
+        1296
+      ],
+      "official": [
+        1620
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 114,
+      "sid": "dead_leaf",
+      "rarity": 5,
+      "key": "Damage",
+      "private": [
+        3888
+      ],
+      "official": [
+        4860
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 114,
+      "sid": "dead_leaf",
+      "rarity": 6,
+      "key": "Damage",
+      "private": [
+        11664
+      ],
+      "official": [
+        14580
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 114,
+      "sid": "dead_leaf",
+      "rarity": 7,
+      "key": "Damage",
+      "private": [
+        34992
+      ],
+      "official": [
+        43740
+      ]
+    },
+    {
+      "category": "petals",
+      "id": 114,
+      "sid": "dead_leaf",
+      "rarity": 8,
+      "key": "Damage",
+      "private": [
+        104976
+      ],
+      "official": [
+        131220
+      ]
+    }
+  ]
+}

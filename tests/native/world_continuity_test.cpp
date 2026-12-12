@@ -281,8 +281,8 @@ void checkpoint_lifecycle() {
     world.step(0.05);
     const auto* body = world.bodies().find(player(world).body);
     check(player(world).life != old_life &&
-              (body->position - core::Vec2{2048, 1024}).length() < 257,
-          "consecutive deaths spawn a new life at the last eligible checkpoint");
+              (body->position - core::Vec2{3072, 1024}).length() < 257,
+          "first two ordinary respawns use the prior authored level, not the marker just crossed");
     world.enqueue_input(core::ConnectionId(1), old_life,
                         {900, sim::input_baseline_bit, 0, 100, 0, 1});
     const auto before = body->position;
@@ -291,7 +291,7 @@ void checkpoint_lifecycle() {
           "old-life input never controls the replacement body");
   }
   check(world.checkpoint_progress(core::AccountId(1))->death_count == 2,
-        "deaths recorded once per committed death");
+        "two successful ordinary respawns consumed the checkpoint allowance");
   const auto life = player(world).life;
   world.enqueue_leave(core::ConnectionId(1), sim::LeaveKind::disconnected);
   world.step(0.05);
@@ -305,6 +305,14 @@ void checkpoint_lifecycle() {
   world.step(0.05);
   check(world.checkpoint_progress(core::AccountId(1))->checkpoint_id == "b",
         "failed durable commit leaves checkpoint unchanged");
+  const auto exhausted_life = player(world).life;
+  world.enqueue_kill(exhausted_life);
+  world.step(0.05);
+  world.enqueue_respawn(core::ConnectionId(9), exhausted_life);
+  world.step(0.05);
+  check((world.bodies().find(player(world).body)->position - world.spawn_point()).length() < 1 &&
+            world.checkpoint_progress(core::AccountId(1))->death_count == 2,
+        "third ordinary respawn falls back to base after the remaining tier is exhausted");
   auto stale = *world.checkpoint_progress(core::AccountId(1));
   stale.checkpoint_id = "map-generation-no-longer-present";
   world.restore_checkpoint(core::AccountId(1), stale);
@@ -365,6 +373,7 @@ void yggdrasil_rescue() {
   world.step(0.05);
   move_to(world, {1000, 1000});
   move_to(world, {1070, 1000}, 2);
+  world.step(0.05);
   const auto old_life = player(world, 2).life;
   world.enqueue_kill(old_life);
   world.step(0.05);
@@ -378,6 +387,8 @@ void yggdrasil_rescue() {
   check(world.profile(player(world, 2).body)->health ==
             world.profile(player(world, 2).body)->max_health,
         "rescued player receives full health");
+  const auto* progress = world.checkpoint_progress(core::AccountId(2));
+  check(progress && progress->death_count == 0, "an ally rescue does not consume a checkpoint use");
   const auto next_life = player(world, 2).life;
   world.enqueue_kill(next_life);
   world.step(0.05);

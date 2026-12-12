@@ -1,0 +1,12 @@
+{
+  "build": "367f7f58cf1d58cdab9c5375804f83d84adb471f",
+  "serverBase": "a1df3774f48c9ed9563fece6478840ad3372330e",
+  "test": "loopback isolated Chromium 151 + matching world_host_dev, synthetic guests and SQLite",
+  "setup": "One unequipped observer; an independent second guest with three common Rose in primary equipment. No squad or squad membership support. Dev empty fixture positions both nearby without other mobs, petals or drops.",
+  "measurement": "Central 400x280 native canvas pixels; exact Rose fill RGB(255,148,201) and edge RGB(207,120,163), excluding HUD, menu and inventory. Original game settings checkbox clicked; sample again after closing menu, with authoritative test clock stopped to remove motion/occlusion.",
+  "alone": { "peerRoseEntities": 0, "fillPixels": 0, "edgePixels": 0 },
+  "before": { "enabled": false, "peerRoseEntities": 3, "fillPixels": [384,384,384], "edgePixels": [192,192,192] },
+  "after": { "nativeFlag": 1, "persistedOptionTag": 11, "persistedValue": 1, "peerRoseEntities": 3, "fillPixels": [384,384,384], "edgePixels": [192,192,192] },
+  "afterFreshBrowserContext": { "nativeFlag": 1, "peerRoseEntities": 3, "fillPixels": 388, "edgePixels": 202 },
+  "conclusion": "The other player's Rose remained fully visible in the supported reproduction, both immediately and after a fresh client restored the preference. This is a private-server limitation, not an inference about the official service."
+}

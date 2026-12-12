@@ -292,7 +292,10 @@ void catalog_spawns_every_entity() {
     const auto entity =
         instance.spawn_petal_from_catalog(life, definition.kind, w::Rarity::common, start, 65, 0);
     const auto* profile = instance.profile(entity);
-    check(profile && profile->petal == definition.kind && profile->name == definition.name,
+    const bool waiting = definition.kind == w::Petal::mimic ||
+        definition.rarities[w::Rarity::common]->spawn_mana_cost.value_or(0) > 0;
+    check(waiting ? !entity.valid() && instance.petal_states().back().kind == definition.kind
+                  : profile && profile->petal == definition.kind && profile->name == definition.name,
           "catalog petal spawns with its identity and name: " + std::string(w::petal_sid(definition.kind)));
     ++petals;
   }
@@ -429,6 +432,24 @@ void ant_hell_summon_radii() {
   }
 }
 
+void randomized_desert_mobs_use_calibrated_sizes() {
+  w::WorldInstance instance(core::WorldInstanceId(65), garden(), 19, content_catalog());
+  for (const auto kind : {w::Mob::cactus, w::Mob::sandstorm}) {
+    const auto min = kind == w::Mob::cactus ? 40.0 : 50.0;
+    const auto max = kind == w::Mob::cactus ? 60.0 : 75.0;
+    std::set<double> radii;
+    for (unsigned i = 0; i < 6; ++i) {
+      const auto id = instance.spawn_mob_from_catalog(kind, w::Rarity::common, {4000, 4000});
+      const auto view = instance.view(id);
+      check(view && view->radius >= min && view->radius <= max &&
+                view->collision_radius == view->radius,
+            "wild desert mobs use the calibrated random collision and visual radius");
+      if (view) radii.insert(view->radius);
+    }
+    check(radii.size() > 1, "the desert spawn path samples different sizes, not the midpoint only");
+  }
+}
+
 void stick_sandstorms_are_compact_and_drift() {
   auto map = w::GardenMap::load_from_text(R"({
     "schema":"world.compiled-map/1","mapId":"fixture","source":{"sha256":"test"},
@@ -446,10 +467,9 @@ void stick_sandstorms_are_compact_and_drift() {
   check(owner != nullptr, "storm fixture has a player");
   if (!owner) return;
   const auto rarity = w::Rarity::eternal;
-  const auto wild = instance.spawn_mob_from_catalog(w::Mob::sandstorm, rarity, {6000, 6000});
   const auto stick = instance.spawn_petal_from_catalog(owner->life, w::Petal::stick,
                                                        rarity, instance.spawn_point(), 65, 0);
-  check(stick.valid() && wild.valid(), "fixture spawns the real Stick and a wild storm");
+  check(stick.valid(), "fixture equips the real Stick");
   core::EntityId storm;
   for (int tick = 0; tick < 110 && !storm.valid(); ++tick) {
     instance.step(0.05);
@@ -462,10 +482,15 @@ void stick_sandstorms_are_compact_and_drift() {
   }
   check(storm.valid(), "Stick spawns a Sandstorm");
   if (!storm.valid()) return;
+  // Only the compactness comparison needs a wild storm. Keeping a hostile
+  // Eternal alive during the five-second warm-up can kill the fixture player.
+  const auto wild = instance.spawn_mob_from_catalog(w::Mob::sandstorm, rarity, {6000, 6000});
+  const auto wild_view = instance.view(wild);
   const auto live = instance.view(storm);
-  check(live && live->radius <= 60 && live->collision_radius == live->radius &&
-            live->radius <= instance.view(wild)->radius / 4,
+  check(live && wild_view && std::abs(live->radius - 60) < 1e-9 &&
+            live->collision_radius == live->radius && live->radius <= wild_view->radius / 4,
         "high-tier Stick storm is compact in both rendering and contact geometry");
+  instance.erase_entity(wild);
   const auto position = [&] {
     const auto* body = instance.bodies().find(storm);
     if (!body) throw std::runtime_error("Sandstorm disappeared before its 20s lifetime");
@@ -585,8 +610,16 @@ void join_move_and_duplicate() {
 
   // Joining the same account from a second socket rebinds control; it must not
   // create a second body or a replacement life.
+  auto adjusted_dial = input(2, 0, 0);
+  adjusted_dial.field3 = 68;
+  instance.enqueue_input(core::ConnectionId(1), life, adjusted_dial);
+  instance.step(.05);
+  const auto chosen_dial = instance.view(body)->orbit_speed;
   instance.enqueue_join(core::AccountId(1), core::ConnectionId(2));
   instance.step(0.05);
+  check(chosen_dial > .75 && chosen_dial < 2.5 &&
+            std::abs(instance.view(body)->orbit_speed - chosen_dial) < 1e-10,
+        "the same life retains the Q/E dial when another transport in the native socket pool joins");
   check(instance.players().records().size() == 1, "duplicate identity keeps one player");
   check(instance.players().find_life(life) != nullptr, "duplicate identity keeps the LifeId");
   check(instance.players().find_connection(core::ConnectionId(2))->body == body,
@@ -938,6 +971,7 @@ int main() {
     mob_radii_follow_rarity();
     ant_hell_recorded_radii();
     ant_hell_summon_radii();
+    randomized_desert_mobs_use_calibrated_sizes();
     stick_sandstorms_are_compact_and_drift();
     unequipping_a_summoning_petal();
     join_move_and_duplicate();

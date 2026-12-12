@@ -133,6 +133,20 @@ SEGMENTS = {
 # Mechanics numeric fields copied into the runtime `mechanics` map. Keys are
 # raw mechanic names, values are runtime names.
 MOB_MECHANIC_COPY = {
+    "pursuitTurnRate": "pursuitTurnRate",
+    "turnCosineSpeed": "turnCosineSpeed",
+    "idleContinuousSine": "idleContinuousSine",
+    "reverseAtWall": "reverseAtWall",
+    "surfaceMinSeconds": "surfaceMinSeconds",
+    "surfaceMaxSeconds": "surfaceMaxSeconds",
+    "segmentBurrowDelaySeconds": "segmentBurrowDelaySeconds",
+    "retreatSpeed": "retreatSpeed",
+    "maxSpawnedSoldiers": "maxSpawnedSoldiers",
+    "triggerRadius": "triggerRadius",
+    "triggeredRadiusScale": "triggeredRadiusScale",
+    "soldierReleaseInterval": "soldierReleaseInterval",
+    "diggerSpawnChance": "diggerSpawnChance",
+    "sightAggroMinRarity": "sightAggroMinRarity",
     "highRarityChaseSpeed": "highRarityChaseSpeed",
     "aggroRadiusRarityScale": "aggroRadiusRarityScale",
     "holeHomeSurfaceDistance": "holeHomeSurfaceDistance",
@@ -163,6 +177,17 @@ MOB_MECHANIC_COPY = {
     "immovable": "immovable",
     "noContactDamage": "noContactDamage",
     "chaseSpeed": "chaseSpeed",
+    "minimumChaseSpeed": "minimumChaseSpeed",
+    "healthSpeedExponent": "healthSpeedExponent",
+    "carryChaseSpeed": "carryChaseSpeed",
+    "carryTurnRate": "carryTurnRate",
+    "garbagePickupRadiusScale": "garbagePickupRadiusScale",
+    "homeLeashDistance": "homeLeashDistance",
+    "homeStopDistance": "homeStopDistance",
+    "flySpawnIntervalSeconds": "flySpawnIntervalSeconds",
+    "maxConcurrentFlies": "maxConcurrentFlies",
+    "maxTotalFlies": "maxTotalFlies",
+    "deathFlyChance": "deathFlyChance",
     "summonChaseSpeed": "summonChaseSpeed",
     "idleSpeed": "idleSpeed",
     "aggroRadius": "aggroRadius",
@@ -256,12 +281,13 @@ MOB_MECHANIC_COPY = {
 PETAL_PARAMS = {
     "missile": {"count": 1, "speed": 520, "lifetime": 1.8, "aimRange": 340, "aimCone": 0.85,
                 "damageMultiplier": 0.2},
-    "magic_missile": {"count": 1, "speed": 520, "lifetime": 1.8, "aimRange": 340, "homing": 1,
-                      "homingRange": 420},
-    "mecha_missile": {"count": 1, "speed": 480, "lifetime": 2.0, "aimRange": 420, "homing": 1,
-                      "homingRange": 520},
+    "magic_missile": {"count": 1, "speed": 520, "lifetime": 1.8, "aimRange": 340,
+                      "aimCone": 0.85, "damageMultiplier": 0.2},
+    "mecha_missile": {"count": 1, "speed": 480, "lifetime": 2.0, "homingRange": 520,
+                      "damageMultiplier": 0.2},
+    "pollen": {"groundLifetime": 5},
     "peas": {"count": 4, "speed": 440, "lifetime": 1.4},
-    "blueberries": {"count": 4, "speed": 440, "lifetime": 1.4, "chain": 2},
+    "blueberries": {"count": 4, "speed": 440, "lifetime": 1.4},
     "grapes": {"count": 4, "speed": 420, "lifetime": 1.6, "bounces": 2},
     "carrot": {"count": 1, "speed": 460, "lifetime": 2.0, "bounces": 3},
     "pearl": {"count": 1, "speed": 420, "lifetime": 1.2, "bounces": 1},
@@ -278,7 +304,7 @@ PETAL_PARAMS = {
     "ant_egg": {"count": 4},
     "beetle_egg": {"count": 1},
     "stick": {"count": 4},
-    "magic_stick": {"count": 4},
+    "magic_stick": {"count": 1, "maxSummons": 15},
     "pharaoh_crown": {"count": 1},
     "square": {"count": 1},
     "sacrifice": {"count": 1},
@@ -487,7 +513,8 @@ def petal_record(record: dict, sid: str) -> dict:
     activation = record.get("activation") or "passive"
     params = dict(PETAL_PARAMS.get(sid, {}))
     record_params = record.get("params") or {}
-    # Copy a few wiki-stated numbers that the engine reads with the same name.
+    # Copy explicit numbers that the engine reads with the same name. Sources
+    # remain in each record's notes/evidence (including recording-derived fits).
     for key in (
         "healPerSecond",
         "damageMultiplier",
@@ -499,6 +526,7 @@ def petal_record(record: dict, sid: str) -> dict:
         "propel",
         "slowFactor",
         "searchRadius",
+        "attackRangeBonus",
     ):
         if key in record_params and isinstance(record_params[key], (int, float)):
             params.setdefault(key, record_params[key])

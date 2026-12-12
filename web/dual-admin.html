@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Florr 双版本管理</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/panel.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="masthead">
+    <div>
+      <p class="eyebrow">FLORR WORLD / ADMIN</p>
+      <h1>双版本管理</h1>
+      <p class="muted">保留旧版原入口，新版预览的操作仅作用于本机候选端。</p>
+    </div>
+    <span class="tag">本机 · 独立入口</span>
+  </header>
+  <div class="columns">
+    <section class="card stable" aria-labelledby="legacy-title">
+      <div class="rail"><span>01 / STABLE</span><span class="tag">原有入口</span></div>
+      <h2 id="legacy-title">旧版</h2>
+      <p class="muted">只提供管理员配置的原面板链接。原有玩家、装备及地图管理仍在旧面板操作。</p>
+      <div class="monitor">
+        <p class="caption">管理入口</p>
+        <p id="legacy-status" class="state" role="status">正在读取配置…</p>
+      </div>
+      <div class="actions">
+        <a id="legacy-link" class="button primary" target="_blank" rel="noopener noreferrer" hidden>打开旧版管理面板</a>
+        <button id="legacy-unavailable" type="button" disabled>旧版管理入口不可用</button>
+      </div>
+      <p class="foot">不探测旧服，不读取旧版玩家或存档。</p>
+    </section>
+    <section class="card preview" aria-labelledby="preview-title">
+      <div class="rail"><span>02 / PREVIEW</span><span class="tag">受限预览</span></div>
+      <h2 id="preview-title">新版</h2>
+      <p class="muted">本机候选端仅接受单个测试游客，不等于香港服的新版已就绪。</p>
+      <div class="monitor">
+        <p class="caption">候选端状态 <code>cf6185d2</code></p>
+        <p id="preview-status" class="state" role="status" aria-atomic="true">正在检查…</p>
+        <p id="checked-at" class="caption" hidden></p>
+      </div>
+      <div class="actions">
+        <button id="refresh-status" type="button">刷新新版状态</button>
+        <a id="preview-link" class="button primary" target="_blank" rel="noopener noreferrer" hidden>打开本机预览</a>
+        <button id="preview-unavailable" type="button" disabled>本机预览不可用</button>
+      </div>
+      <div class="lock">
+        <p class="control-title">新版访客接入</p>
+        <p id="admission-status" role="status" class="state">尚未检查</p>
+        <div class="actions">
+          <button id="open-admissions" type="button" disabled>允许新连接</button>
+          <button id="close-admissions" type="button" disabled>暂停新连接</button>
+        </div>
+        <p class="foot">只影响新版接下来的访客连接，已连接的玩家不受影响。</p>
+      </div>
+      <div class="lock">
+        <div class="actions"><button type="button" disabled>玩家 / 存档管理</button><button type="button" disabled>怪物 / 地图编辑</button><button type="button" disabled>部署 / 重启</button></div>
+        <p class="foot">这些操作没有已验证的候选端接口，暂不开放。</p>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

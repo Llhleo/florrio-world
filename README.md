@@ -14,7 +14,7 @@ npm run build
 npm start
 ```
 
-打开 **<http://localhost:8490/>**（请使用 `localhost`，直接访问 `127.0.0.1` 会停在 Loading）。默认存档为 `data/local/guests.sqlite`，端口可通过 `WORLD_PREVIEW_PORT` 修改。
+打开 **<http://localhost:8490/>** 或同端口的 `127.0.0.1`。默认存档为 `data/local/guests.sqlite`，端口可通过 `WORLD_PREVIEW_PORT` 修改。局域网首选显式绑定和固定浏览器来源，详见 [安装指南](INSTALLATION.md)。
 
 ## 主要入口
 
@@ -39,3 +39,5 @@ npm run test:browser      # 原版浏览器验收
 浏览器验收使用已安装的 Chrome，可通过 `WORLD_BROWSER` 指定路径；报告保存到 `reports/local/`。其余命令见 [package.json](package.json)。
 
 原始游戏资源归其原权利人，仅作为兼容性研究输入；字体许可随快照保存。
+
+独立密码账号页（可选，默认仍为游客）：[配置与存档兼容说明](docs/optional-accounts.md)。

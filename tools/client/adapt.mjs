@@ -14,6 +14,12 @@ const snapshot = new URL('../../reference/2026-12-04/client.js', import.meta.url
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const edits = [
   {
+    id: 'game-locale-on-join',
+    before: '4558802:()=>R(navigator.language)',
+    after: '4558802:()=>R(document.documentElement.lang||navigator.language)',
+    purpose: 'f1421 reports the active native UI locale (set by f1168) for private notices, not the OS language.',
+  },
+  {
     id: 'http-discovery-url',
     before: 'var n=x(h),q=a+112,u=x(q);',
     after: 'var n=window.__worldLocal.http(x(h)),q=a+112,u=x(q);',

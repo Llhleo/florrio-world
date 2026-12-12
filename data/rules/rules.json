@@ -122,10 +122,11 @@
       "note": "Baseline bit observed in every in-world command 65 sample."
     },
     "combat.orbit_speed": {
-      "value": 2,
+      "value": 2.5,
       "unit": "rad/s",
-      "status": "LOCAL-CHOICE",
-      "note": "W2 provisional combat rule, consumed by Host/WorldInstance::set_combat_rules. Official value/order is unknown; see docs/combat.md."
+      "status": "MEASURED",
+      "note": "Sewers: five-socket merged trajectories; 77,250 free-orbit samples, inverse spring radius median error 0.00265 units. See docs/recording/sewers-physics.md.",
+      "evidence": "docs/recording/evidence/sewers-physics.json"
     },
     "combat.neutral_radius": {
       "value": 65,

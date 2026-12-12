@@ -13,6 +13,8 @@ import struct
 ROOT = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--snapshot', type=Path, default=ROOT / 'reference/2026-12-04')
+parser.add_argument('--skip-js-audit', action='store_true',
+                    help='Skip build-specific JS bridges; still extract and index static Wasm data.')
 args = parser.parse_args()
 snapshot = args.snapshot.resolve()
 wasm = (snapshot / 'client.wasm').read_bytes()
@@ -93,18 +95,19 @@ for label, marker in markers.items():
                                  line=text.count('\n', 0, match.start())+1,
                                  wasmFileOffset=seg['fileOffset']+len(before)))
 
-js_bytes = (snapshot / 'client.js').read_bytes()
-js = js_bytes.decode('utf-8')
-bridges = []
-for label, needle in {
-    'wasm-location': 'function Fh(',
-    'http-xhr-construction': 'new XMLHttpRequest',
-    'websocket-construction': '4553018:',
-}.items():
-    offset = js.index(needle)
-    bridges.append(dict(label=label, needle=needle, utf8Offset=len(js[:offset].encode()),
-                        line=js.count('\n', 0, offset)+1,
-                        excerpt=js[max(0, offset-40):offset+900]))
+if not args.skip_js_audit:
+    js_bytes = (snapshot / 'client.js').read_bytes()
+    js = js_bytes.decode('utf-8')
+    bridges = []
+    for label, needle in {
+        'wasm-location': 'function Fh(',
+        'http-xhr-construction': 'new XMLHttpRequest',
+        'websocket-construction': '4553018:',
+    }.items():
+        offset = js.index(needle)
+        bridges.append(dict(label=label, needle=needle, utf8Offset=len(js[:offset].encode()),
+                            line=js.count('\n', 0, offset)+1,
+                            excerpt=js[max(0, offset-40):offset+900]))
 
 
 def save(name, data):
@@ -118,7 +121,8 @@ save('catalog-candidates.json', dict(schemaVersion=1, status='client-static-cand
                                     numericWireIds='unresolved',
                                     limitation='A localized key does not prove live availability, spawn rules, or server values.',
                                     **catalog))
-save('js-bridges.json', dict(jsSha256=hashlib.sha256(js_bytes).hexdigest(), bridges=bridges))
+if not args.skip_js_audit:
+    save('js-bridges.json', dict(jsSha256=hashlib.sha256(js_bytes).hexdigest(), bridges=bridges))
 
 # This build embeds a resource table of four LE u32 values:
 # {name_address, name_length, content_address, content_length}.

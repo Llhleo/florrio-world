@@ -38,6 +38,8 @@ add_library(
   server/world/world_catalog.cpp
   server/world/behavior_types.cpp
   server/world/combat.cpp
+  server/world/combat_types.cpp
+  server/world/petal_hitboxes.cpp
   server/world/mob_ai.cpp
   server/world/petal_abilities.cpp
   server/world/spatial_constraints.cpp
@@ -56,13 +58,17 @@ add_library(
   world_server STATIC
   server/auth/passkey.cpp
   server/app/admin.cpp
+  server/app/performance.cpp
   server/app/session.cpp
   server/app/world_router.cpp
   server/app/startup.cpp
   server/catalog/package.cpp
   server/store/guests.cpp
-  "${CMAKE_CURRENT_BINARY_DIR}/generated/build_info.cpp"
+  server/store/password.cpp
+  server/net/account_routes.cpp
+  "${WORLD_BUILD_INFO_SOURCE}"
 )
+add_dependencies(world_server world_build_identity)
 target_link_libraries(
   world_server
   PUBLIC world_core SQLite::SQLite3 Threads::Threads OpenSSL::Crypto
@@ -86,8 +92,26 @@ add_executable(
 target_compile_definitions(world_host_dev PRIVATE WORLD_DEVELOPMENT=1)
 target_link_libraries(world_host_dev PRIVATE world_server world_boost_headers)
 
+# Explicit opt-in developer executable. No production route or target references it.
+option(WORLD_ENABLE_CF6185D2_LOCAL_GATEWAY "Build the loopback-only candidate preview" OFF)
+if(WORLD_ENABLE_CF6185D2_LOCAL_GATEWAY)
+  add_executable(world_cf6185d2_local_gateway server/net/candidate/local_gateway.cpp)
+  target_include_directories(world_cf6185d2_local_gateway PRIVATE tests/native)
+  target_link_libraries(world_cf6185d2_local_gateway PRIVATE world_server world_boost_headers Threads::Threads)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(world_parallel_test tests/native/world_parallel_test.cpp)
+  target_link_libraries(world_parallel_test PRIVATE world_server)
+  target_compile_definitions(world_parallel_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME world_parallel COMMAND world_parallel_test)
+  set_tests_properties(world_parallel PROPERTIES TIMEOUT 45)
+
+  add_executable(world_admin_performance_test tests/native/admin_performance_test.cpp)
+  target_link_libraries(world_admin_performance_test PRIVATE world_server)
+  add_test(NAME world_admin_performance COMMAND world_admin_performance_test)
+
   add_executable(world_core_test tests/native/core_test.cpp)
   target_link_libraries(world_core_test PRIVATE world_core)
   target_compile_definitions(
@@ -109,12 +133,80 @@ if(BUILD_TESTING)
   )
   add_test(NAME world_catalog COMMAND world_catalog_test)
 
+  add_executable(world_cf6185d2_projection_test tests/native/cf6185d2_projection_test.cpp)
+  target_link_libraries(world_cf6185d2_projection_test PRIVATE world_core)
+  add_test(NAME world_cf6185d2_projection COMMAND world_cf6185d2_projection_test)
+
   add_executable(world_wire_test tests/native/wire_test.cpp)
   target_link_libraries(world_wire_test PRIVATE world_core)
   target_compile_definitions(
     world_wire_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
   )
   add_test(NAME world_wire COMMAND world_wire_test)
+
+  # Candidate greeting conformance only; deliberately not a world_host route.
+  add_executable(world_cf6185d2_hello_test tests/native/cf6185d2_hello_test.cpp)
+  target_include_directories(world_cf6185d2_hello_test PRIVATE server)
+  add_test(NAME world_cf6185d2_hello COMMAND world_cf6185d2_hello_test
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cf6185d2-empty-guest.bin")
+  add_executable(world_cf6185d2_codec_test tests/native/cf6185d2_codec_test.cpp)
+  target_include_directories(world_cf6185d2_codec_test PRIVATE server)
+  add_test(NAME world_cf6185d2_codec COMMAND world_cf6185d2_codec_test
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cf6185d2-codec.tsv")
+  # Only synthetic fixture payloads; never linked into a host.
+  add_executable(world_cf6185d2_bootstrap_fixture tests/native/cf6185d2_bootstrap_fixture.cpp)
+  target_include_directories(world_cf6185d2_bootstrap_fixture PRIVATE server)
+  add_test(NAME world_cf6185d2_bootstrap COMMAND world_cf6185d2_bootstrap_fixture --check)
+
+  add_executable(world_cf6185d2_garden_authority_test tests/native/cf6185d2_garden_authority_test.cpp)
+  target_link_libraries(world_cf6185d2_garden_authority_test PRIVATE world_server)
+  add_test(NAME world_cf6185d2_garden_authority
+           COMMAND world_cf6185d2_garden_authority_test "${CMAKE_CURRENT_SOURCE_DIR}")
+
+  add_executable(world_cf6185d2_lifecycle_test tests/native/cf6185d2_lifecycle_test.cpp)
+  target_link_libraries(world_cf6185d2_lifecycle_test PRIVATE world_server)
+  add_test(NAME world_cf6185d2_lifecycle
+           COMMAND world_cf6185d2_lifecycle_test "${CMAKE_CURRENT_SOURCE_DIR}")
+
+  add_executable(world_cf6185d2_multimap_test tests/native/cf6185d2_multimap_test.cpp)
+  target_link_libraries(world_cf6185d2_multimap_test PRIVATE world_server)
+  add_test(NAME world_cf6185d2_multimap
+           COMMAND world_cf6185d2_multimap_test "${CMAKE_CURRENT_SOURCE_DIR}")
+
+  add_executable(world_cf6185d2_fossil_replay tests/native/cf6185d2_fossil_replay.cpp)
+  target_link_libraries(world_cf6185d2_fossil_replay PRIVATE world_server)
+  add_test(NAME world_cf6185d2_fossil_replay
+           COMMAND world_cf6185d2_fossil_replay "${CMAKE_CURRENT_SOURCE_DIR}" --check)
+
+  add_executable(world_cf6185d2_local_save_test tests/native/cf6185d2_local_save_test.cpp)
+  target_link_libraries(world_cf6185d2_local_save_test PRIVATE world_server)
+  add_test(NAME world_cf6185d2_local_save
+           COMMAND world_cf6185d2_local_save_test "${CMAKE_CURRENT_SOURCE_DIR}")
+
+  add_executable(world_cf6185d2_combat_replay tests/native/cf6185d2_combat_replay.cpp)
+  target_link_libraries(world_cf6185d2_combat_replay PRIVATE world_server)
+  add_test(NAME world_cf6185d2_combat_replay
+           COMMAND world_cf6185d2_combat_replay "${CMAKE_CURRENT_SOURCE_DIR}" --check)
+
+  add_executable(world_cf6185d2_authority_replay tests/native/cf6185d2_authority_replay.cpp)
+  target_link_libraries(world_cf6185d2_authority_replay PRIVATE world_server)
+  add_test(NAME world_cf6185d2_authority_replay
+           COMMAND world_cf6185d2_authority_replay "${CMAKE_CURRENT_SOURCE_DIR}" --check)
+  add_test(NAME world_cf6185d2_stateful_rehearsal
+           COMMAND world_cf6185d2_authority_replay "${CMAKE_CURRENT_SOURCE_DIR}" --session-check)
+  add_test(NAME world_cf6185d2_clocked_rehearsal
+           COMMAND world_cf6185d2_authority_replay "${CMAKE_CURRENT_SOURCE_DIR}" --clock-check)
+
+  add_executable(world_cf6185d2_loopback_test tests/native/cf6185d2_loopback_test.cpp)
+  target_link_libraries(world_cf6185d2_loopback_test PRIVATE world_server world_boost_headers Threads::Threads)
+  add_test(NAME world_cf6185d2_loopback
+           COMMAND world_cf6185d2_loopback_test "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_tests_properties(world_cf6185d2_loopback PROPERTIES TIMEOUT 20)
+
+  add_executable(world_cf6185d2_interest_test tests/native/cf6185d2_interest_test.cpp)
+  target_link_libraries(world_cf6185d2_interest_test PRIVATE world_server)
+  add_test(NAME world_cf6185d2_interest
+           COMMAND world_cf6185d2_interest_test "${CMAKE_CURRENT_SOURCE_DIR}")
 
   add_executable(world_store_test tests/native/store_test.cpp)
   target_link_libraries(world_store_test PRIVATE world_server)
@@ -152,6 +244,13 @@ if(BUILD_TESTING)
   target_compile_definitions(world_combat_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME world_combat COMMAND world_combat_test)
 
+  add_executable(world_cf6185d2_mechanics_test tests/native/cf6185d2_mechanics_test.cpp)
+  target_link_libraries(world_cf6185d2_mechanics_test PRIVATE world_server)
+  target_compile_definitions(
+    world_cf6185d2_mechanics_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(NAME world_cf6185d2_mechanics COMMAND world_cf6185d2_mechanics_test)
+
   add_executable(world_talents_test tests/native/talents_test.cpp)
   target_link_libraries(world_talents_test PRIVATE world_core)
   target_compile_definitions(world_talents_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -164,12 +263,26 @@ if(BUILD_TESTING)
   )
   add_test(NAME world_behavior COMMAND world_behavior_test)
 
+  add_executable(world_magic_mimic_test tests/native/magic_mimic_test.cpp)
+  target_link_libraries(world_magic_mimic_test PRIVATE world_core)
+  target_compile_definitions(
+    world_magic_mimic_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(NAME world_magic_mimic COMMAND world_magic_mimic_test)
+
   add_executable(world_petal_recording_test tests/native/petal_recording_test.cpp)
   target_link_libraries(world_petal_recording_test PRIVATE world_core)
   target_compile_definitions(
     world_petal_recording_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
   )
   add_test(NAME world_petal_recording COMMAND world_petal_recording_test)
+
+  add_executable(world_petal_hitboxes_test tests/native/petal_hitboxes_test.cpp)
+  target_link_libraries(world_petal_hitboxes_test PRIVATE world_core)
+  target_compile_definitions(
+    world_petal_hitboxes_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(NAME world_petal_hitboxes COMMAND world_petal_hitboxes_test)
 
   add_executable(world_recording_combat_test tests/native/recording_combat_test.cpp)
   target_link_libraries(world_recording_combat_test PRIVATE world_core)
@@ -184,6 +297,13 @@ if(BUILD_TESTING)
     world_ocean_jungle_behavior_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
   )
   add_test(NAME world_ocean_jungle_behavior COMMAND world_ocean_jungle_behavior_test)
+
+  add_executable(world_sewers_behavior_test tests/native/sewers_behavior_test.cpp)
+  target_link_libraries(world_sewers_behavior_test PRIVATE world_core)
+  target_compile_definitions(
+    world_sewers_behavior_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  add_test(NAME world_sewers_behavior COMMAND world_sewers_behavior_test)
 
   foreach(world_case IN ITEMS continuity transfer route_session spatial_constraints)
     add_executable(world_${world_case}_test tests/native/world_${world_case}_test.cpp)

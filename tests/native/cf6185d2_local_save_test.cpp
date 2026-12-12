@@ -1,0 +1,331 @@
+#include "app/candidate/cf6185d2_local_save.hpp"
+#include "candidate_garden_session.hpp"
+
+#include <array>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <stdexcept>
+
+namespace {
+using namespace florr;
+using Save=app::candidate::LocalPreviewSave;
+namespace fs=std::filesystem;
+
+void check(bool ok,const char* error) {
+  if (!ok) throw std::runtime_error(error);
+}
+void rejects(const auto& fn) {
+  try { fn(); } catch (const std::exception&) { return; }
+  throw std::runtime_error("Invalid candidate save or identity was accepted");
+}
+void private_permissions(const fs::path& path) {
+  fs::permissions(path,fs::is_directory(path)?fs::perms::owner_all:
+                 fs::perms::owner_read | fs::perms::owner_write,fs::perm_options::replace);
+}
+struct Temporary {
+  fs::path root;
+  Temporary() {
+    std::array<unsigned char,16> random{};
+    check(RAND_bytes(random.data(),static_cast<int>(random.size()))==1,"Could not make test directory");
+    std::string name="world-candidate-save-";
+    constexpr char digits[]="0123456789abcdef";
+    for (auto c:random) {name+=digits[c>>4]; name+=digits[c&15];}
+    root=fs::temp_directory_path()/name;
+    check(fs::create_directory(root),"Could not make unique test directory");
+    private_permissions(root);
+  }
+  ~Temporary() {
+    std::error_code ignored;
+    fs::remove_all(root,ignored); // Removes only this freshly allocated test directory.
+  }
+  fs::path directory(const char* name) const {
+    const auto dir=root/name;
+    check(fs::create_directory(dir),"Could not make test directory");
+    private_permissions(dir);
+    return dir;
+  }
+};
+std::string file_contents(const fs::path& path) {
+  std::ifstream file(path,std::ios::binary);
+  check(bool(file),"Cannot read the scratch database");
+  return std::string(std::istreambuf_iterator<char>(file),{});
+}
+void live_restart(const fs::path& root,const fs::path& state) {
+  const auto saved_file=state/Save::database_filename;
+  std::string token,name,public_id;
+  world::TransferPlayer saved;
+  {
+    Save store(state);
+    const auto entry=store.authorize("");
+    rejects([&]{Save competing_process(state);});
+    token=entry.token;
+    name=entry.display_name;
+    public_id=entry.public_id;
+    check(token.starts_with(Save::token_prefix) && token.size()==68 && name.size()==13 &&
+          token!=public_id && !store.actor(),"Fresh candidate owner");
+    rejects([&]{ (void)store.authorize(""); });
+    rejects([&]{ (void)store.authorize("cf-test-guest"); });
+    rejects([&]{ (void)store.authorize("cf6-"+std::string(64,'1')); });
+
+    candidate_test::GardenAuthority authority(root);
+    authority.prepare_persistent_name(name);
+    const auto first=authority.join(core::ConnectionId(10));
+    check(first.name==name && first.alive,"Authoritative persistent name");
+    auto& world=authority.world();
+    world.enqueue_level(first.owner,42);
+    world.enqueue_talents(first.owner,{7});
+    world::Loadout gear{};
+    gear[0]={world::Petal::rose,world::Rarity::rare};
+    world.enqueue_loadout(first.owner,gear);
+    const auto& cp=world.map().checkpoints().at(0);
+    world.restore_checkpoint(first.owner,{world.map().map_id(),cp.id,cp.level,19,1,true});
+    check(authority.accept(core::ConnectionId(10),{1,4,0,100,255,1}),"Could not move real player");
+    saved=authority.persistent_snapshot().value();
+    check(saved.position!=first.position && saved.level==42 && saved.talents.contains(7) &&
+          saved.loadout[0]==gear[0] && saved.checkpoint && saved.checkpoint->checkpoint_id==cp.id,
+          "Wrong authoritative persisted fields");
+    store.record(world,saved);
+    check(file_contents(saved_file).find(token)==std::string::npos,"Bearer token was persisted in plaintext");
+  }
+  {
+    Save reopened(state);
+    check(reopened.authorize(token).public_id==public_id,"Guest changed after reopening");
+    const auto value=reopened.actor().value();
+    check(value.player.position==saved.position && value.player.level==saved.level &&
+          value.player.loadout==saved.loadout && value.player.talents==saved.talents &&
+          value.player.checkpoint && value.player.checkpoint->death_count==1 &&
+          !value.player.life.valid() && !value.player.connection.valid(),
+          "Reopened actor changed or retained ephemeral session IDs");
+    candidate_test::GardenAuthority authority(root);
+    rejects([&]{authority.prepare_persistent_resume("desert",value.map_hash,value.player);});
+    rejects([&]{authority.prepare_persistent_resume(value.map,std::string(64,'0'),value.player);});
+    auto blocked=value.player;
+    blocked.position={-10000,-10000};
+    rejects([&]{authority.prepare_persistent_resume(value.map,value.map_hash,blocked);});
+    authority.prepare_persistent_resume(value.map,value.map_hash,value.player);
+    const auto loaded=authority.join(core::ConnectionId(20));
+    check(loaded.alive && loaded.name==name && loaded.position==saved.position &&
+          authority.persistent_snapshot()->loadout==saved.loadout &&
+          authority.persistent_snapshot()->level==saved.level &&
+          authority.persistent_snapshot()->checkpoint->death_count==1 &&
+          authority.world().players().find_connection(core::ConnectionId(10))==nullptr,
+          "World did not restore the actor under the new connection");
+  }
+}
+// Exercise the real fixed-clock presenter and simulation, not a HUD-only replay.
+void gameplay_progress(const fs::path& root,const fs::path& state) {
+  using namespace wire::candidate::cf6185d2;
+  using wire::Writer;
+  using world::Petal;
+  using world::Rarity;
+  candidate_test::GardenAuthority garden(root);
+  using Session=candidate_test::LocalProofSession;
+  auto save=std::make_unique<Save>(state);
+  Save::Admission owner;
+  bool fail_commit=true;
+  Session session(garden,true,
+      [&](std::string_view token) {
+        owner=save->authorize(token);
+        garden.prepare_persistent_name(owner.display_name);
+        return Session::GuestProfile{owner.token,owner.public_id,owner.display_name,
+                                     save->progress(*garden.world().catalog())};
+      },
+      [&](const auto& world,const auto& actor){save->record(world,actor);},
+      [&](const auto& progress){
+        if (fail_commit) throw std::runtime_error("Simulated durable write failure");
+        save->record_progress(progress);
+      });
+  const auto basic=world::client_petal(Petal::basic);
+  const auto iris=world::client_petal(Petal::iris);
+  const auto rank=world::client_rarity(Rarity::rare);
+  const core::ConnectionId peer(9);
+  Codec codec;
+  const auto hello=Writer{}.u8(48).cstring(protocol_version).cstring("").cstring(resource_build).bytes;
+  const auto open=session.open(peer,hello);
+  (void)codec.decode_server(open.at(0));
+  FreshProfile initial{owner.public_id,owner.display_name};
+  initial.inventory[basic*10]=5;
+  check(codec.decode_server(open.at(1))==fresh_guest_profile_packet(1,2,initial),
+        "Fresh profile must own five Basic, no phantom Fossil or gallery kills");
+  const auto command=[&](Writer body) {
+    transform_reliable_payload(body.bytes);
+    return session.receive(peer,codec.encode_client(Writer{}.u8(1).varuint(1).append(body.bytes).bytes));
+  };
+  const auto contains=[](const auto& bytes,const Writer& record) {
+    return std::search(bytes.begin(),bytes.end(),record.bytes.begin(),record.bytes.end())!=bytes.end();
+  };
+  const auto hud=[](unsigned slot,unsigned type,unsigned rarity) {
+    return Writer{}.u32(fixture_player).u8(156).varuint(1).varuint(14^1)
+        .varuint((slot+1)^1).varuint(type).u8(rarity).varuint(1).varuint(1);
+  };
+  for (auto body:{Writer{}.varuint(1).varuint(30),
+      Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("fixture").cstring("").cstring("en")})
+    (void)codec.decode_server(command(body).at(0));
+  const auto ready=codec.decode_server(command(Writer{}.varuint(6).varuint(104).u8(1)).at(0));
+  for (unsigned i=0;i<5;++i) check(contains(ready,hud(i,basic,0)),"Missing initial HUD slot");
+  const auto equip=[&](unsigned n,unsigned slot) {
+    return Writer{}.varuint(n).varuint(36).u8(slot).varuint(iris).u8(rank);
+  };
+  const auto replace=[&](unsigned n,unsigned slot) {
+    return Writer{}.varuint(n).varuint(61).u8(slot).varuint(basic).u8(0).append(equip(n+1,slot).bytes);
+  };
+  Codec::Bytes reliable;
+  auto seq=2u;
+  const auto step=[&] {
+    Codec::Bytes result;
+    for (const auto& packet:session.advance()) {
+      auto decoded=codec.decode_server(packet);
+      if (decoded.front()==1) result=std::move(decoded);
+      else if (decoded.front()==5) {
+        reliable=std::move(decoded);
+        ++seq;
+      }
+    }
+    return result;
+  };
+  (void)command(replace(7,0));
+  (void)step();
+  check(garden.persistent_snapshot()->loadout[0].kind==Petal::basic,"Unowned petal accepted");
+  const auto player=garden.player().value();
+  const auto item=garden.world().spawn_drop(Petal::iris,Rarity::rare,player.position,player.life);
+  for (int i=0;i<9;++i) (void)step();
+  check(garden.world().view(item) && reliable.empty(),"Failed save consumed the drop or issued credit");
+  fail_commit=false;
+  for (int i=0;i<15 && garden.world().view(item);++i) (void)step();
+  initial.inventory[iris*10+rank]=1;
+  check(seq==3 && reliable==fresh_guest_profile_packet(1,3,initial),"Pickup did not publish exactly one owned Iris");
+  check(!garden.world().view(item),"A nearby drop was never collected");
+  (void)command(replace(9,0).varuint(11).varuint(99));
+  (void)command(Writer{}.varuint(9).varuint(61).u8(0).varuint(basic).u8(0));
+  (void)command(Writer{}.varuint(9).varuint(61).u8(0).varuint(basic).u8(0).append(equip(10,1).bytes));
+  (void)step();
+  check(garden.persistent_snapshot()->loadout[0].kind==Petal::basic,"Partial batch equipped an item");
+  (void)command(equip(9,6)); // locked
+  (void)command(equip(10,0)); // occupied, missing the original descriptor
+  (void)command(Writer{}.varuint(11).varuint(61).u8(0).varuint(basic).u8(1).append(equip(12,0).bytes));
+  (void)step();
+  check(garden.persistent_snapshot()->loadout[0].kind==Petal::basic,"Stale replacement allowed");
+  (void)command(replace(13,0).append(replace(15,1).bytes));
+  const auto changed=step();
+  const auto worn=garden.persistent_snapshot()->loadout;
+  check(worn[0]==world::LoadoutPetal{Petal::iris,Rarity::rare} && worn[1].kind==Petal::basic &&
+        worn[6].kind==Petal::none && contains(changed,hud(0,iris,rank)),
+        "Locked slot, duplicated item or HUD differing from applied loadout");
+  bool projected=false;
+  for (int i=0;i<180 && !projected;++i) {
+    const auto frame=i?step():changed;
+    unsigned basics=0;
+    for (const auto& entity:garden.world().entities_in_interest(player.position,400)) {
+      if (entity.kind!=world::EntityKind::petal || entity.owner_life!=player.life) continue;
+      if (entity.petal==Petal::basic) ++basics;
+      if (entity.petal!=Petal::iris || entity.rarity!=Rarity::rare) continue;
+      const auto handle=session.projected_handle(entity.id);
+      check(handle.has_value(),"Iris orbiting entity hidden by presenter");
+      projected=contains(frame,Writer{}.u32(*handle).u8(156).varuint(1).varuint(0).u8(15)
+          .varuint(0).u8(0).varuint(5^1).varuint(iris).u8(rank));
+    }
+    check(basics<=4,"Unequipped Basic kept orbiting");
+  }
+  check(projected,"Orbiting Iris entity did not match the equipped HUD");
+  const auto petals=garden.world().entities_in_interest(player.position,400);
+  const auto petal=std::find_if(petals.begin(),petals.end(),[&](const auto& entry) {
+    return entry.owner_life==player.life && entry.petal==Petal::basic;
+  });
+  check(petal!=petals.end(),"Missing Basic for a controlled combat encounter");
+  const auto mob=garden.world().spawn_mob(world::Mob::ladybug,petal->position,20,1);
+  const auto before=seq;
+  for (int i=0;i<25 && seq==before;++i) (void)step();
+  const auto species=world::client_mob(world::Mob::ladybug);
+  initial.mob_defeats[species*gallery_rarities]=1;
+  check(!garden.world().view(mob) && seq==before+1 &&
+        reliable==fresh_guest_profile_packet(1,seq,initial),"Mob kill never reached the native profile");
+  transform_reliable_payload(std::span<std::uint8_t>(reliable).subspan(3));
+  std::array<std::uint8_t,85> masks{};
+  masks.at(species)=1;
+  const auto extension=Writer{}.varuint(3).varuint(87).varuint(85).append(masks).varuint(1).varuint(1);
+  check(contains(reliable,extension),"Gallery did not encode the defeated species and rarity");
+  session.close(peer);
+  save.reset();
+  Save reopened(state);
+  rejects([&]{(void)reopened.progress(*garden.world().catalog());});
+  (void)reopened.authorize(owner.token);
+  const auto restored=reopened.progress(*garden.world().catalog());
+  check(restored.inventory==initial.inventory && restored.mob_defeats==initial.mob_defeats &&
+        reopened.actor()->player.loadout==worn,"Restart lost gear, inventory or Gallery");
+  candidate_test::GardenAuthority resumed(root);
+  const auto& data=reopened.actor().value();
+  resumed.prepare_persistent_resume(data.map,data.map_hash,data.player);
+  const auto returned=resumed.join(core::ConnectionId(20));
+  check(returned.alive && resumed.persistent_snapshot()->loadout==worn,
+        "Restored actor did not equip the saved loadout");
+}
+}  // namespace
+
+int main(int argc,char** argv) {
+  try {
+    if (argc!=2) throw std::invalid_argument("Expected project root");
+    using namespace wire::candidate::cf6185d2;
+    using wire::Writer;
+    const auto reordered=[](bool complete,unsigned final_type=30) {
+      Writer body;
+      body.varuint(1).varuint(83).u8(1).u8(1).cstring("ua").cstring("").cstring("en")
+          .varuint(2).varuint(10).varuint(2).u16(0).u8(1).varuint(0).f64(0);
+      if (complete) body.varuint(3).varuint(final_type);
+      transform_reliable_payload(body.bytes);
+      return Writer{}.u8(1).varuint(1).append(body.bytes).bytes;
+    };
+    check(reordered_guest_opening(reordered(true)) && !reordered_guest_opening(reordered(false)) &&
+          !reordered_guest_opening(reordered(true,29)), "Invalid reordered bootstrap grammar");
+    // A replay that proves the actual session gate, not just the detector.
+    {
+      candidate_test::GardenAuthority world(argv[1]);
+      candidate_test::LocalProofSession session(world,true);
+      const core::ConnectionId peer(10);
+      const auto hello=Writer{}.u8(guest_opcode).cstring(protocol_version).cstring("").cstring(resource_build).bytes;
+      auto codec=Codec{};
+      for (const auto& frame:session.open(peer,hello)) (void)codec.decode_server(frame);
+      const auto send=[&](const auto& logical) {return session.receive(peer,codec.encode_client(logical));};
+      check(send(reordered(false)).empty(),"An incomplete reordered prefix was ACKed");
+      const auto first=send(reordered(true));
+      check(first.size()==1,"No empty snapshot for a complete alternate bootstrap");
+      check(codec.decode_server(first[0])==WorldProjection(1,1,3).packet(),"Wrong alternate bootstrap ACK");
+      check(send(Writer{}.u8(2).varuint(1).varuint(9).bytes).empty(),"Wrong tick advanced alternate admission");
+      const auto lobby=send(Writer{}.u8(2).varuint(1).varuint(1).bytes);
+      check(lobby.size()==1,"Exact alternate receipt did not publish a lobby");
+      const auto unpacked=codec.decode_server(lobby[0]);
+      wire::Reader reader(unpacked);
+      check(reader.u8()==1 && reader.varuint()==1 && reader.varuint()==2 && reader.varuint()==3,
+            "Alternate lobby falsely acknowledged another request");
+    }
+    Temporary temporary;
+    gameplay_progress(argv[1],temporary.directory("profile"));
+    const auto good=temporary.directory("candidate-only");
+    live_restart(argv[1],good);
+    const auto legacy_dir=temporary.directory("foreign-private");
+    const auto legacy=legacy_dir/Save::database_filename;
+    {
+      sqlite3* raw{};
+      check(sqlite3_open(legacy.string().c_str(),&raw)==SQLITE_OK,"Failed unrelated database fixture");
+      std::unique_ptr<sqlite3,decltype(&sqlite3_close)> db(raw,sqlite3_close);
+      check(sqlite3_exec(db.get(),"CREATE TABLE guard(value TEXT); INSERT INTO guard VALUES('keep');",
+                         nullptr,nullptr,nullptr)==SQLITE_OK,"Failed unrelated database fixture");
+    }
+    private_permissions(legacy);
+    const auto immutable=file_contents(legacy);
+    rejects([&]{Save cannot_open(legacy_dir);});
+    check(file_contents(legacy)==immutable,"Candidate mutated an unrelated SQLite database");
+    const auto symlink=temporary.root/"dir-link";
+    fs::create_directory_symlink(good,symlink);
+    rejects([&]{Save cannot_link(symlink);});
+    const auto mixed=temporary.directory("unrelated");
+    std::ofstream(mixed/"other")<<"verify this was not changed";
+    rejects([&]{Save cannot_share(mixed);});
+    check(!fs::exists(mixed/Save::database_filename),"Candidate created data in an unrelated directory");
+    std::cout<<"Candidate durable actor: random owner, restart data, map/collision checks, isolated database\n";
+  } catch(const std::exception& error) {
+    std::cerr<<error.what()<<'\n';
+    return 1;
+  }
+}

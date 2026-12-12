@@ -1,0 +1,357 @@
+#pragma once
+
+#include "app/candidate/cf6185d2_progress.hpp"
+#include "core/bytes.hpp"
+#include "core/hash.hpp"
+#include "world/world_instance.hpp"
+
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
+#include <sqlite3.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace florr::app::candidate {
+
+// Opt-in loopback private state. No production host, legacy schema or token
+// provider references this class. In particular, an unknown token fails closed.
+class LocalPreviewSave {
+ public:
+  struct Actor {
+    std::string map, map_hash;
+    world::TransferPlayer player;
+  };
+  struct Admission {
+    std::string token, display_name, public_id;
+  };
+
+  explicit LocalPreviewSave(const std::filesystem::path& directory) {
+    namespace fs=std::filesystem;
+    const auto state=fs::symlink_status(directory);
+    if (!fs::is_directory(state) || (state.permissions() & (fs::perms::group_all | fs::perms::others_all)) != fs::perms::none)
+      throw std::invalid_argument("Candidate save directory must be a private, non-symlink directory");
+    for (const auto& entry:fs::directory_iterator(directory)) {
+      const auto name=entry.path().filename().string();
+      if (name!=database_filename && name!=std::string(database_filename)+"-journal")
+        throw std::invalid_argument("Candidate save directory contains unrelated files");
+      if (!private_file(entry.path(),entry.symlink_status()))
+        throw std::invalid_argument("Candidate save directory contains an unsafe file");
+    }
+    const auto path=directory / database_filename;
+    const auto file=fs::symlink_status(path);
+    const bool creating=file.type()==fs::file_type::not_found;
+    if (!creating && (!private_file(path,file) || !has_candidate_header(path)))
+      throw std::invalid_argument("Candidate save is not a marked, private preview database");
+    sqlite3* handle{};
+    const int options=SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW |
+                      (creating ? SQLITE_OPEN_CREATE : 0);
+    const auto open=sqlite3_open_v2(path.string().c_str(),&handle,options,nullptr);
+    db_.reset(handle);
+    if (open!=SQLITE_OK) throw std::runtime_error("Could not open candidate save");
+    if (creating) fs::permissions(path,fs::perms::owner_read | fs::perms::owner_write,fs::perm_options::replace);
+    check(sqlite3_busy_timeout(db_.get(),250));
+    check(sqlite3_db_config(db_.get(),SQLITE_DBCONFIG_DEFENSIVE,1,nullptr));
+    // Read-only classification occurs before any schema changes. The fixed
+    // name isn't enough to classify a legacy or unrelated SQLite database.
+    const auto app=pragma("PRAGMA application_id"), version=pragma("PRAGMA user_version");
+    if (creating ? (app!=0 || version!=0) : (app!=application_id || version!=schema_version))
+      throw std::runtime_error("Candidate save identity or schema mismatch");
+    exec("PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE");
+    if (creating) {
+      exec("CREATE TABLE cf_preview_guest("
+           "slot INTEGER PRIMARY KEY CHECK(slot=1),"
+           "digest TEXT NOT NULL CHECK(length(digest)=64),"
+           "actor BLOB CHECK(actor IS NULL OR (typeof(actor)='blob' AND length(actor) BETWEEN 1 AND 2048)));"
+           "PRAGMA application_id=1128679504; PRAGMA user_version=1");
+    }
+    // Additive, candidate-only upgrade. Existing v1 actor rows stay intact.
+    exec("CREATE TABLE IF NOT EXISTS cf_preview_progress("
+         "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
+         "counts BLOB NOT NULL CHECK(typeof(counts)='blob' AND length(counts)=7520))");
+    read_existing();
+    exec("COMMIT");  // Exclusive mode retains SQLite's lock until close.
+  }
+
+  [[nodiscard]] Admission authorize(std::string_view requested_token) {
+    if (requested_token.empty()) {
+      if (!digest_.empty()) throw std::invalid_argument("Candidate guest identity required");
+      const auto token=make_token();
+      const auto digest=core::sha256_hex(token);
+      auto row=statement("INSERT INTO cf_preview_guest(slot,digest) VALUES(1,?1)");
+      check(sqlite3_bind_text(row.get(),1,digest.data(),static_cast<int>(digest.size()),SQLITE_TRANSIENT));
+      done(row);
+      digest_=digest;
+      authorized_=true;
+      return profile(token);
+    }
+    if (digest_.empty() || !requested_token.starts_with(token_prefix) ||
+        !hexadecimal(requested_token.substr(token_prefix.size()),64))
+      throw std::invalid_argument("Invalid candidate guest identity");
+    const auto expected=core::sha256_hex(requested_token);
+    if (CRYPTO_memcmp(expected.data(),digest_.data(),digest_.size())!=0)
+      throw std::invalid_argument("Invalid candidate guest identity");
+    authorized_=true;
+    return profile(requested_token);
+  }
+
+  [[nodiscard]] const std::optional<Actor>& actor() const { return actor_; }
+
+  [[nodiscard]] PreviewProgress progress(const world::WorldCatalog& catalog) const {
+    if (!authorized_) throw std::logic_error("Candidate profile not authorized");
+    auto row=statement("SELECT counts FROM cf_preview_progress WHERE slot=1");
+    const auto status=sqlite3_step(row.get());
+    if (status==SQLITE_DONE) {
+      auto result=PreviewProgress::initial(catalog);
+      if (actor_) result.include_saved_loadout(actor_->player.loadout);
+      return result;
+    }
+    PreviewProgress result;
+    static_assert((result.inventory.size()+result.mob_defeats.size())*4==7520);
+    if (status!=SQLITE_ROW || sqlite3_column_type(row.get(),0)!=SQLITE_BLOB ||
+        sqlite3_column_bytes(row.get(),0)!=7520)
+      throw std::runtime_error("Invalid candidate progress record");
+    const auto* data=static_cast<const std::uint8_t*>(sqlite3_column_blob(row.get(),0));
+    if (!data) throw std::runtime_error("Missing candidate progress data");
+    core::ByteReader input(std::span<const std::uint8_t>(data,7520));
+    for (auto& count:result.inventory) {
+      count=input.u32();
+      if (count>PreviewProgress::max_owned) throw std::runtime_error("Invalid candidate item count");
+    }
+    for (auto& count:result.mob_defeats) count=input.u32();
+    done(row);
+    if (actor_) {
+      auto required=result;
+      required.include_saved_loadout(actor_->player.loadout);
+      if (required!=result) throw std::runtime_error("Candidate loadout exceeds ownership");
+    }
+    return result;
+  }
+
+  void record_progress(const PreviewProgress& value) {
+    if (!authorized_) throw std::logic_error("Candidate profile not authorized");
+    core::ByteWriter out;
+    for (auto count:value.inventory) {
+      if (count>PreviewProgress::max_owned) throw std::invalid_argument("Invalid candidate item count");
+      out.u32(count);
+    }
+    for (auto count:value.mob_defeats) out.u32(count);
+    const auto bytes=out.take();
+    auto row=statement("INSERT INTO cf_preview_progress(slot,counts) "
+                       "SELECT slot,?1 FROM cf_preview_guest WHERE slot=1 "
+                       "ON CONFLICT(slot) DO UPDATE SET counts=excluded.counts");
+    check(sqlite3_bind_blob(row.get(),1,bytes.data(),static_cast<int>(bytes.size()),SQLITE_TRANSIENT));
+    done(row);
+    if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Candidate progress lost its owner");
+  }
+
+  void record(const world::WorldInstance& world, const world::TransferPlayer& player) {
+    if (digest_.empty() || !player.account.valid() || !player.connection.valid() ||
+        !player.life.valid() || player.name!=display_name())
+      throw std::logic_error("Candidate save lacks an authorized live actor");
+    Actor value{world.map().map_id(), world.map().source_sha256(), player};
+    const auto bytes=encode(value);
+    if (bytes==encoded_) return;
+    // Update only an already-created row. Persist before replacing the
+    // in-memory resume state, and never trust a position from the socket.
+    auto row=statement("UPDATE cf_preview_guest SET actor=?1 WHERE slot=1");
+    check(sqlite3_bind_blob(row.get(),1,bytes.data(),static_cast<int>(bytes.size()),SQLITE_TRANSIENT));
+    done(row);
+    if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Candidate save lost its owner");
+    encoded_=bytes;
+    actor_=std::move(value);
+  }
+
+  static constexpr std::string_view database_filename="cf6185d2-preview.sqlite3";
+  static constexpr std::string_view token_prefix="cf6-";
+
+ private:
+  static constexpr int application_id=1128679504; // 'CFHP'
+  static constexpr int schema_version=1;
+  using Database=std::unique_ptr<sqlite3,decltype(&sqlite3_close)>;
+  using Statement=std::unique_ptr<sqlite3_stmt,decltype(&sqlite3_finalize)>;
+  using Bytes=std::vector<std::uint8_t>;
+
+  static bool private_file(const std::filesystem::path& path,std::filesystem::file_status info) {
+    namespace fs=std::filesystem;
+    return fs::is_regular_file(info) && fs::hard_link_count(path)==1 &&
+           (info.permissions() & (fs::perms::group_all | fs::perms::others_all))==fs::perms::none;
+  }
+  static bool has_candidate_header(const std::filesystem::path& path) {
+    // Reject before sqlite3_open/implicit journal recovery could touch an
+    // unrelated SQLite file. SQLite stores these two identifiers big endian.
+    std::array<unsigned char,100> header{};
+    std::ifstream input(path,std::ios::binary);
+    if (!input.read(reinterpret_cast<char*>(header.data()),static_cast<std::streamsize>(header.size())))
+      return false;
+    const auto be32=[&](std::size_t i) {
+      return (std::uint32_t(header[i])<<24) | (std::uint32_t(header[i+1])<<16) |
+             (std::uint32_t(header[i+2])<<8) | std::uint32_t(header[i+3]);
+    };
+    const std::string_view magic(reinterpret_cast<const char*>(header.data()),16);
+    return magic==std::string_view("SQLite format 3",16) &&
+           header[18]==1 && header[19]==1 && be32(60)==schema_version && be32(68)==application_id;
+  }
+  static void check(int status) {
+    if (status!=SQLITE_OK) throw std::runtime_error("Candidate SQLite operation failed");
+  }
+  [[nodiscard]] Statement statement(const char* sql) const {
+    sqlite3_stmt* result{};
+    const auto status=sqlite3_prepare_v2(db_.get(),sql,-1,&result,nullptr);
+    Statement out(result,sqlite3_finalize);
+    check(status);
+    return out;
+  }
+  void exec(const char* sql) { check(sqlite3_exec(db_.get(),sql,nullptr,nullptr,nullptr)); }
+  static void done(const Statement& query) {
+    if (sqlite3_step(query.get())!=SQLITE_DONE) throw std::runtime_error("Candidate SQLite commit failed");
+  }
+  int pragma(const char* text) const {
+    auto row=statement(text);
+    if (sqlite3_step(row.get())!=SQLITE_ROW || sqlite3_column_type(row.get(),0)!=SQLITE_INTEGER)
+      throw std::runtime_error("Cannot classify candidate save");
+    return sqlite3_column_int(row.get(),0);
+  }
+  void read_existing() {
+    auto row=statement("SELECT slot,digest,actor FROM cf_preview_guest");
+    const auto status=sqlite3_step(row.get());
+    if (status==SQLITE_DONE) return;
+    if (status!=SQLITE_ROW || sqlite3_column_int(row.get(),0)!=1 ||
+        sqlite3_column_type(row.get(),1)!=SQLITE_TEXT || sqlite3_column_bytes(row.get(),1)!=64)
+      throw std::runtime_error("Invalid candidate save owner");
+    const auto* data=sqlite3_column_text(row.get(),1);
+    if (!data) throw std::runtime_error("Invalid candidate save owner");
+    digest_.assign(reinterpret_cast<const char*>(data),64);
+    if (!hexadecimal(digest_,64)) throw std::runtime_error("Invalid candidate save owner");
+    if (sqlite3_column_type(row.get(),2)!=SQLITE_NULL) {
+      const auto* body=static_cast<const std::uint8_t*>(sqlite3_column_blob(row.get(),2));
+      const auto size=sqlite3_column_bytes(row.get(),2);
+      if (sqlite3_column_type(row.get(),2)!=SQLITE_BLOB || !body || size<1 || size>2048)
+        throw std::runtime_error("Invalid candidate save actor");
+      encoded_.assign(body,body+size);
+      actor_=decode(encoded_,display_name());
+    }
+    done(row);
+  }
+  [[nodiscard]] std::string display_name() const { return "CfGuest"+digest_.substr(0,6); }
+  Admission profile(std::string_view token) const {
+    return {std::string(token),display_name(),"preview-"+digest_.substr(0,24)};
+  }
+  static bool hexadecimal(std::string_view value,std::size_t length) {
+    return value.size()==length && std::all_of(value.begin(),value.end(),[](const char c){
+      return (c>='0' && c<='9') || (c>='a' && c<='f');
+    });
+  }
+  static std::string make_token() {
+    std::array<unsigned char,32> entropy{};
+    if (RAND_bytes(entropy.data(),static_cast<int>(entropy.size()))!=1)
+      throw std::runtime_error("Candidate credential generation failed");
+    std::string result(token_prefix);
+    constexpr char hex[]="0123456789abcdef";
+    for (auto byte:entropy) {result+=hex[byte>>4]; result+=hex[byte&15];}
+    return result;
+  }
+  static bool resource(std::string_view map) {
+    constexpr std::array<std::string_view,8> known{
+        "training_grounds","garden","desert","ocean","jungle","ant_hell","sewers","factory"};
+    return std::find(known.begin(),known.end(),map)!=known.end();
+  }
+  static void validate(const Actor& data) {
+    const auto& p=data.player;
+    const auto finite_stat=[](double n) {return std::isfinite(n) && n>=0 && n<=1e9;};
+    if (!resource(data.map) || !hexadecimal(data.map_hash,64) || !p.position.finite() ||
+        std::abs(p.position.x)>1e8 || std::abs(p.position.y)>1e8 || p.level<1 || p.level>200 ||
+        !finite_stat(p.health) || !finite_stat(p.max_health) || p.health<=0 || p.health>p.max_health ||
+        !finite_stat(p.mana) || !finite_stat(p.second_chance_remaining) || p.talents.size()>112 ||
+        std::any_of(p.talents.begin(),p.talents.end(),[](auto id){return !core::talent_definition(id);}))
+      throw std::runtime_error("Invalid candidate saved actor");
+    if (const auto& cp=p.checkpoint; cp && (!resource(cp->map_id) || cp->checkpoint_id.empty() ||
+        cp->checkpoint_id.size()>256 || cp->checkpoint_id.find('\0')!=cp->checkpoint_id.npos ||
+        cp->tier<0 || cp->tier>256))
+      throw std::runtime_error("Invalid candidate saved checkpoint");
+  }
+  static Bytes encode(const Actor& value) {
+    validate(value);
+    const auto& p=value.player;
+    core::ByteWriter out;
+    out.u8(schema_version).cstring(value.map).cstring(value.map_hash)
+       .f64(p.position.x).f64(p.position.y).f64(p.health).f64(p.max_health)
+       .f64(p.mana).f64(p.second_chance_remaining).varuint(p.level)
+       .varuint(static_cast<std::uint32_t>(p.talents.size()));
+    for (auto id:p.talents) out.varuint(id);
+    for (const auto& item:p.loadout) {
+      out.varuint(world::client_petal(item.kind));
+      if (item.kind!=world::Petal::none) out.u8(static_cast<std::uint8_t>(world::client_rarity(item.rarity)));
+    }
+    out.u8(p.checkpoint?1:0);
+    if (const auto& c=p.checkpoint) {
+      out.cstring(c->map_id).cstring(c->checkpoint_id).varuint(static_cast<std::uint32_t>(c->tier))
+         .u64(c->last_touched).u64(c->death_count).u8(c->eligible?1:0);
+    }
+    return out.take();
+  }
+  static Actor decode(const Bytes& data,const std::string& name) {
+    core::ByteReader in(data);
+    if (in.u8()!=schema_version) throw std::runtime_error("Unsupported candidate saved actor");
+    Actor value;
+    value.map=in.cstring(32);
+    value.map_hash=in.cstring(64);
+    auto& p=value.player;
+    p.position={in.f64(),in.f64()};
+    p.health=in.f64();
+    p.max_health=in.f64();
+    p.mana=in.f64();
+    p.second_chance_remaining=in.f64();
+    p.level=in.varuint();
+    p.name=name;
+    const auto talents=in.varuint();
+    if (talents>112) throw std::runtime_error("Invalid candidate saved talents");
+    for (unsigned i=0; i<talents; ++i)
+      if (!p.talents.insert(in.varuint()).second) throw std::runtime_error("Duplicated candidate saved talent");
+    for (auto& item:p.loadout) {
+      const auto type=in.varuint();
+      if (!type) continue;
+      const auto kind=world::petal_from_client(type);
+      const auto rarity=world::rarity_from_client(in.u8());
+      if (!kind || !rarity) throw std::runtime_error("Unsupported candidate saved item");
+      item={*kind,*rarity};
+    }
+    if (flag(in)) {
+      world::CheckpointProgress cp;
+      cp.map_id=in.cstring(32);
+      cp.checkpoint_id=in.cstring(256);
+      const auto tier=in.varuint();
+      if (tier>256) throw std::runtime_error("Invalid candidate saved tier");
+      cp.tier=static_cast<int>(tier);
+      cp.last_touched=in.u64();
+      cp.death_count=in.u64();
+      cp.eligible=flag(in);
+      p.checkpoint=std::move(cp);
+    }
+    if (!in.empty()) throw std::runtime_error("Unexpected candidate saved actor data");
+    validate(value);
+    return value;
+  }
+  static bool flag(core::ByteReader& in) {
+    const auto value=in.u8();
+    if (value>1) throw std::runtime_error("Invalid candidate save flag");
+    return value==1;
+  }
+
+  Database db_{nullptr,sqlite3_close};
+  std::string digest_;
+  bool authorized_{};
+  Bytes encoded_;
+  std::optional<Actor> actor_;
+};
+
+}  // namespace florr::app::candidate

@@ -26,6 +26,7 @@ export const client_command = Object.freeze({
   "fingerprint": 100,
   "continue_after_death": 57,
   "chat": 74,
+  "chat_command": 56,
   "reset_talents": 13,
   "passkey_challenge": 3,
   "passkey_create": 89,
@@ -51,6 +52,7 @@ export const server_command = Object.freeze({
 });
 export const entity_field = Object.freeze({
   "flower_flags": 15,
+  "orbit_speed": 19,
   "gaze": 14,
   "talents": 25,
   "equipment": 22,

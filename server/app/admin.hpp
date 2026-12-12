@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <string>
 #include <string_view>
 
@@ -20,6 +21,8 @@ class AdminActions {
   AdminActions(store::Guests& guests, Sessions& sessions, WorldRouter& router,
                const world::WorldCatalog& catalog);
   AdminReply execute(std::string_view payload);
+  // Called only while assembling an authenticated, cached performance snapshot.
+  [[nodiscard]] std::string dashboard_json() const;
 
  private:
   store::Guests& guests_;
@@ -27,5 +30,6 @@ class AdminActions {
   WorldRouter& router_;
   const world::WorldCatalog& catalog_;
   std::string epoch_;
+  std::chrono::steady_clock::time_point next_notice_at_{};
 };
 }  // namespace florr::app

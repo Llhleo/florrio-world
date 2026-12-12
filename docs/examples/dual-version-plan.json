@@ -1,0 +1,19 @@
+{
+  "legacy": {
+    "publicOrigin": "https://play.example.test",
+    "loopbackPort": 8490,
+    "releaseDir": "/opt/florr-stable",
+    "stateDir": "/var/lib/florr-stable",
+    "database": "/var/lib/florr-stable/guests.sqlite",
+    "service": "florr.service"
+  },
+  "preview": {
+    "publicOrigin": "https://preview.example.test",
+    "loopbackPort": 18490,
+    "releaseDir": "/opt/florr-preview",
+    "stateDir": "/var/lib/florr-preview",
+    "database": "/var/lib/florr-preview/guests.sqlite",
+    "service": "florr-preview.service",
+    "exposeAdmin": false
+  }
+}

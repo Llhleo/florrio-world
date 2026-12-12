@@ -193,6 +193,9 @@ struct PlayerStats {
   double evasion{};
   double max_health_bonus{};
   double orbit_speed_multiplier{1};
+  double rotation_talent_bonus{};
+  bool reverse_orbit{};
+  double attack_range_bonus{};
   double collision_resistance{};
   double petal_attraction{};
 };

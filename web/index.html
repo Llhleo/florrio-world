@@ -36,9 +36,9 @@
       <div id="xsolla-container2"><div id="xsolla-close"></div></div>
     </div>
     <div id="status-container">
-      <span id="loading">Loading...</span>
-      <span id="unsupported" style="display:none">Unsupported browser</span>
-      <span id="errorDialog" style="display:none">Client could not load</span>
+      <span id="loading" data-world-text="loading">Loading...</span>
+      <span id="unsupported" data-world-text="unsupported" style="display:none">Unsupported browser</span>
+      <span id="errorDialog" data-world-text="errorDialog" style="display:none">Client could not load</span>
     </div>
     <canvas id="canvas" oncontextmenu="return false;"></canvas>
     <div style="font-family:Game;display:none">&nbsp;花</div>
@@ -70,6 +70,7 @@
       window.baseHref = '/';
       window.versionHash = '367f7f58cf1d58cdab9c5375804f83d84adb471f';
     </script>
+    <script src="/game-locale.js"></script>
     <script src="/client.js"></script>
   </body>
 </html>

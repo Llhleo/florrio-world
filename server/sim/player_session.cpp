@@ -26,12 +26,21 @@ core::EntityId PlayerRegistry::spawn_body(PlayerRecord& record, core::Vec2 spawn
   record.body = store_.insert(record.life, spawn);
   record.phase = PlayerPhase::alive;
   record.lastInputSequence = 0;
+  record.orbit_speed_control = 1;
   ++record.lifeEpoch;
   life_accounts_[record.life] = record.account;
   return record.body;
 }
 
 void PlayerRegistry::bind_controller(PlayerRecord& record, core::ConnectionId connection) {
+  if (record.controller != connection) {
+    record.lastInputSequence = 0;
+    record.aimDistance = 0;
+    record.attack = false;
+    record.defend = false;
+    // A second transport can bind the same live flower while the controls
+    // are idle. Keep its chosen Q/E setting until actual input or a new life.
+  }
   if (record.controller.valid() && !(record.controller == connection)) {
     authority_.release(record.controller);
     connections_.erase(record.controller);
@@ -97,6 +106,7 @@ InputApplyStatus PlayerRegistry::apply_input(core::ConnectionId connection, core
   record->defend = input.defend();
   record->aimAngle = input.angle;
   record->aimDistance = input.distance;
+  record->orbit_speed_control = input.orbit_speed_multiplier();
   return advance_movement(connection, life, dt, max_speed, full_scale, stop_threshold);
 }
 

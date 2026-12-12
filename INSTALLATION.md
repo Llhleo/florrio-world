@@ -250,3 +250,32 @@ npm start
 ```
 
 将 `/absolute/path/to/boost_1_86_0.tar.bz2` 替换为实际文件路径；包含空格时给整个路径加双引号。macOS 首次配置时还需加上前文的 OpenSSL / SQLite 参数。CMake 会按锁文件验证 SHA-256；此方式仅替代 Boost 下载，其他依赖仍需事先安装。
+
+### Optional native simulation settings (private server)
+
+Omit all three options to retain the private defaults: 50 ms simulation and publication, one
+simulation thread. To try an alternative in a staging instance:
+
+```sh
+npm start -- --tick-ms 30 --publish-ms 50 --world-threads 2
+```
+
+The native `world_host` accepts the same flags. Use decimal integers: `--tick-ms` 1–1000,
+`--publish-ms` 1–86400000, `--world-threads` 1–64; no implicit CPU-based thread count.
+Publishing happens at most once a tick; non-multiple periods carry forward the remainder.
+The idle-map optimization skips coalescing if four steps would exceed the 1 s physics bound.
+Workers advance different maps, not players within one map. Durable/session callbacks remain
+ordered on the host thread; transfers and projections run after all workers finish.
+Check CPU, simulation deadline overruns and client feel in staging before changing a live unit.
+No service configuration is changed by building this version.
+
+`/world/health` reports the effective settings, compiled UTC timestamp, revision and one
+SHA-256 of sorted relative source/build-recipe paths plus their file SHA-256s, alongside the
+separate data package digests. It does not report runtime paths, process IDs or host details.
+Changing files on a running host does not change that binary's source identity.
+
+### 可选：局域网预览和单账号补发
+
+预览默认只监听环回，不用改任何现有生产配置。想在局域网试新版，可显式指定本机的固定局域网 IP，例如 `npm start -- --host 192.168.1.20`。用 `--host 0.0.0.0 --public-host 192.168.1.20` 时只接受已指定的浏览器 WebSocket 来源，不从请求头猜测来源。原生后端仍在环回监听；局域网 HTTP 不替代生产 HTTPS，不用于密码注册或 Passkey。
+
+`python3 tools/store/grant.py 42 --db /path/to/guests.sqlite --types 1,5 --count 999 --level 100` 会按管理面板里的公开数字 ID 预览；检查目标与备份后加 `--apply` 才写入。只补齐受支持的花瓣稀有度，不降低库存和等级，不需要玩家令牌。修改等级后让目标账号重连以刷新模拟属性。

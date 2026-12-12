@@ -1,0 +1,452 @@
+#pragma once
+
+#include "candidate_garden_authority.hpp"
+#include "candidate_garden_interest.hpp"
+#include "app/candidate/cf6185d2_projection.hpp"
+#include "app/candidate/cf6185d2_progress.hpp"
+#include "wire/candidate/cf6185d2_hello.hpp"
+#include "wire/candidate/cf6185d2_open_order.hpp"
+#include "wire/candidate/cf6185d2_scene.hpp"
+
+#include <functional>
+#include <utility>
+
+namespace florr::candidate_test {
+
+using namespace wire;
+using namespace wire::candidate::cf6185d2;
+
+inline Codec::Bytes authority_projection(const world::WorldEntityView& actor,
+                                  std::uint32_t tick, std::uint32_t acknowledged,
+                                  bool emit_player_identity) {
+  if (tick < 3 || acknowledged < 5 || actor.kind != world::EntityKind::player)
+    throw std::invalid_argument("Unauthorized fixture actor for projection");
+  WorldProjection projection(1,tick,acknowledged);
+  if (emit_player_identity) projection.entity(fixture_player,fixture_region,actor);
+  else projection.move(fixture_player,actor);
+  return projection.view(fixture_view,fixture_player,actor.position).packet();
+}
+
+inline Codec::Bytes authority_lobby(core::Vec2 center) {
+  return WorldProjection(1,2,2).region(fixture_region,"garden").view(fixture_view,0,center,1,true).packet();
+}
+
+inline std::vector<Codec::Bytes> initial_frames(Codec& codec, const world::WorldEntityView& actor, std::uint32_t ready_sequence=5) {
+  FreshProfile profile{"cf-test-guest","CfFixture"};
+  profile.inventory.at(1190) = 7;
+  profile.progress.at(141) = 37;
+  return {codec.encode_server(guest_identity_packet(1,1,"cf-test-guest")),
+          codec.encode_server(fresh_guest_profile_packet(1,2,profile)),
+          codec.encode_server(empty_snapshot_packet(1,1,1)),
+          codec.encode_server(authority_lobby(actor.position)),
+          codec.encode_server(authority_projection(actor,3,ready_sequence,true))};
+}
+
+// Stateful proof harness only. No public socket, persistent identity, or
+// reset of the old server is involved. Tracks one disposable guest.
+class LocalProofSession {
+ public:
+  using Progress=app::candidate::PreviewProgress;
+  using Journal=app::candidate::PreviewJournal;
+  struct GuestProfile {
+    std::string token, public_id, display_name;
+    std::optional<Progress> progress{};
+  };
+  using AdmitGuest=std::function<GuestProfile(std::string_view)>;
+  using SaveActor=std::function<void(const world::WorldInstance&,const world::TransferPlayer&)>;
+  explicit LocalProofSession(candidate_test::GardenAuthority& garden,bool fixed_clock_updates=false,
+                             AdmitGuest admit={}, SaveActor save={}, Journal::Commit persist={})
+      : garden_(garden), fixed_clock_updates_(fixed_clock_updates),
+        admit_(std::move(admit)), save_(std::move(save)) {
+    journal_->commit=std::move(persist);
+    if (static_cast<bool>(admit_)!=static_cast<bool>(save_) || (journal_->commit && !admit_))
+      throw std::invalid_argument("Incomplete candidate save configuration");
+  }
+  using Frames=std::vector<Codec::Bytes>;
+  Frames open(core::ConnectionId connection,std::span<const std::uint8_t> hello) {
+    if (!connection.valid() || connection_.valid()) throw std::invalid_argument("Occupied fixture connection");
+    const auto guest=parse_guest_hello(hello).player_id;
+    GuestProfile admitted;
+    if (admit_) admitted=admit_(guest);  // Authenticate before any profile or map is sent.
+    else {
+      if (continued_ ? guest!="cf-test-guest" : !guest.empty())
+        throw std::invalid_argument("Wrong disposable identity");
+      admitted={"cf-test-guest","cf-test-guest","CfFixture"};
+    }
+    connection_=connection;
+    phase_=Phase::profile;
+    codec_.reset();
+    tick_=0;
+    ready_sequence_=0;
+    latest_accepted_=0;
+    scene_generation_=1;
+    player_generation_=1;
+    destination_tick_=0;
+    projected_world_=nullptr;
+    camera_tick_=0;
+    camera_shift_={};
+    death_published_=false;
+    dead_controls_pending_=false;
+    reordered_open_=false;
+    interest_=GardenInterest{};
+    projected_loadout_.reset();
+    pending_loadout_.reset();
+    public_id_=std::move(admitted.public_id);
+    nickname_=std::move(admitted.display_name);
+    if (admitted.progress) journal_->progress=*admitted.progress;
+    else if (!continued_) journal_->progress=Progress::initial(*garden_.world().catalog());
+    journal_->dirty=false;
+    profile_sequence_=2;
+    return {codec_.encode_server(guest_identity_packet(1,1,admitted.token)),
+            profile_packet()};
+  }
+  Frames receive(core::ConnectionId connection,std::span<const std::uint8_t> incoming) {
+    if (!connection_.valid() || connection_!=connection || incoming.empty() || incoming.size()>8192) return {};
+    const auto logical=codec_.decode_client(incoming);
+    using Kind=BootstrapObservation::Kind;
+    if (phase_==Phase::active || phase_==Phase::respawn_lobby || phase_==Phase::respawn_pending) {
+      const bool camera_window=phase_==Phase::active && !death_published_ &&
+          camera_tick_ && tick_-camera_tick_<12;
+      const bool equipment=fixed_clock_updates_ && !death_published_ && phase_==Phase::active;
+      const auto batch=decode_candidate_observations(logical,equipment,fixed_clock_updates_,
+          camera_window ? camera_shift_ : TransferCameraShift{});
+      if (!batch.complete) return {};
+      if (phase_==Phase::respawn_pending) return {};
+      if (phase_==Phase::respawn_lobby) {
+        for (const auto& observation:batch.records) {
+          const auto n=observation.tick_or_sequence;
+          if (observation.epoch!=1 || observation.kind!=Kind::ready_request ||
+              n<=latest_accepted_) continue;
+          const auto actor=garden_.player();
+          if (!actor || actor->alive || !garden_.queue_respawn(connection_,actor->life)) return {};
+          ready_sequence_=latest_accepted_=n;
+          phase_=Phase::respawn_pending;
+          return {};
+        }
+        return {};
+      }
+      // A modal still sends pointer input. Drain only fully observed,
+      // contiguous controls, optionally bracketing exactly one native
+      // Continue/exit(2)/leave sequence. Never apply controls to a corpse,
+      // never permit an embedded Ready, and commit only after full validation.
+      if (death_published_ && phase_==Phase::active && fixed_clock_updates_) {
+        if (batch.command_count!=batch.records.size()) return {};
+        enum class Step { before, status, leave, done } step=Step::before;
+        auto cursor=latest_accepted_;
+        for (const auto& observation:batch.records) {
+          if (observation.epoch!=1) return {};
+          const auto n=observation.tick_or_sequence;
+          if (n<=cursor && observation.control) continue;
+          if (n<=cursor || n-cursor!=1) return {};
+          if (step==Step::status) {
+            if (observation.kind!=Kind::exit_status || observation.status!=2) return {};
+            step=Step::leave;
+          } else if (step==Step::leave) {
+            if (observation.kind!=Kind::leave_run) return {};
+            step=Step::done;
+          } else if (step==Step::before && observation.kind==Kind::death_continue) {
+            step=Step::status;
+          } else if (!observation.control) return {};
+          cursor=n;
+        }
+        if (cursor==latest_accepted_ || step==Step::status || step==Step::leave) return {};
+        const auto actor=garden_.player();
+        if (!actor || actor->alive) return {};
+        latest_accepted_=cursor;
+        if (step==Step::before) {
+          dead_controls_pending_=true;
+          return {};
+        }
+        phase_=Phase::respawn_lobby;
+        dead_controls_pending_=false;
+        WorldProjection wait(1,++tick_,latest_accepted_);
+        interest_.clear(wait);
+        wait.erase(player_handle());
+        return {codec_.encode_server(wait.view(fixture_view,0,actor->position,1,true).packet())};
+      }
+      if (batch.contains_stale_camera) {
+        // No side effects on partial, gapped or mixed-command batches.
+        if (!camera_window || batch.command_count!=batch.records.size()) return {};
+        auto cursor=latest_accepted_;
+        for (const auto& item:batch.records) {
+          if (item.epoch!=1 || (!item.control && item.kind!=Kind::stale_camera)) return {};
+          if (item.tick_or_sequence<=cursor) continue;
+          if (item.tick_or_sequence-cursor!=1) return {};
+          cursor=item.tick_or_sequence;
+        }
+      }
+      // A native drag can be coalesced with controls, not with another
+      // lifecycle operation. Validate the whole envelope before any writes.
+      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment.has_value();})) {
+        if (batch.command_count!=batch.records.size()) return {};
+        auto cursor=latest_accepted_;
+        std::optional<std::uint8_t> source_slot;
+        for (const auto& item:batch.records) {
+          if (item.epoch!=1 || (!item.control && !item.equipment)) return {};
+          if (item.tick_or_sequence<=cursor) continue;
+          if (item.tick_or_sequence-cursor!=1) return {};
+          if (source_slot) {
+            if (item.kind!=Kind::equip_request || item.equipment->slot!=*source_slot) return {};
+            source_slot.reset();
+          } else if (item.kind==Kind::replace_source) source_slot=item.equipment->slot;
+          cursor=item.tick_or_sequence;
+        }
+        if (source_slot) return {}; // 61 alone is never an unequip command.
+      }
+      const CandidateEquipObservation* source=nullptr;
+      std::uint32_t ack=0;
+      for (const auto& observation:batch.records) {
+        const auto n=observation.tick_or_sequence;
+        if (observation.epoch==1 && observation.kind==Kind::receipt &&
+            destination_tick_ && n>=destination_tick_ && n<=tick_) {
+          garden_.acknowledge_destination();
+          destination_tick_=0;
+        }
+        if (n<=latest_accepted_) continue;
+        if (observation.kind==Kind::replace_source) {
+          source=&*observation.equipment;
+          continue;
+        }
+        if (observation.equipment) {
+          // Reject invalid ownership/locked slots as a processed no-op;
+          // a replay must not equip the item after a future pickup.
+          equip(*observation.equipment,source);
+          source=nullptr;
+          ack=n;
+          continue;
+        }
+        if (observation.kind==Kind::stale_camera) {
+          ack=n;
+          continue; // discard the pointer; no call into the simulation
+        }
+        if (observation.epoch!=1 || death_published_ || n<=ready_sequence_ || !observation.control ||
+            observation.control->buttons>255) continue;
+        const auto& m=*observation.control;
+        if (garden_.queue(connection_,{n,static_cast<std::uint8_t>(m.buttons),m.angle,m.distance,m.mode,m.zoom})) ack=n;
+      }
+      if (!ack) return {};
+      latest_accepted_=ack;
+      return fixed_clock_updates_ ? Frames{} : advance();
+    }
+    if (phase_==Phase::profile && reordered_guest_opening(logical)) {
+      reordered_open_=true;
+      phase_=Phase::empty;
+      tick_=1;
+      return {codec_.encode_server(WorldProjection(1,1,3).packet())};
+    }
+    const auto observation=observe_bootstrap_frame(logical);
+    if (!observation || observation->epoch!=1) return {};
+    const auto n=observation->tick_or_sequence;
+    if (phase_==Phase::profile && observation->kind==Kind::initial_request && n==1) {
+      phase_=Phase::empty;
+      tick_=1;
+      return {codec_.encode_server(empty_snapshot_packet(1,1,1))};
+    }
+    const bool lobby_request=reordered_open_ ?
+        (observation->kind==Kind::receipt && n==1) :
+        (observation->kind==Kind::following_request && n==2);
+    if (phase_==Phase::empty && lobby_request) {
+      phase_=Phase::lobby;
+      tick_=2;
+      const auto& current=garden_.world();
+      projected_world_=&current;
+      const auto existing=garden_.player();
+      const auto center=existing ? existing->position : current.map().spawn_point();
+      return {codec_.encode_server(WorldProjection(1,2,reordered_open_?3:2)
+          .region(fixture_region,current.map().map_id())
+          .view(fixture_view,0,center,1,true).packet())};
+    }
+    if (phase_==Phase::lobby && observation->kind==Kind::ready_request && n>=5) {
+      const auto actor=garden_.join(connection_);
+      phase_=Phase::active;
+      tick_=3;
+      ready_sequence_=n;
+      latest_accepted_=n;
+      continued_=true;
+      death_published_=!actor.alive;
+      // Receipt may be delayed across a socket replacement during transfer.
+      destination_tick_=tick_;
+      return publish(actor,true);
+    }
+    return {};
+  }
+  // Read-only for the private browser fixture: tie health observations to
+  // the exact generation-bearing target handle, never just a matching value.
+  [[nodiscard]] std::optional<std::uint32_t> projected_handle(core::EntityId id) const {
+    return interest_.handle(id);
+  }
+  void close(core::ConnectionId connection) {
+    if (connection_!=connection || !connection.valid()) return;
+    auto snapshot=current_saved_actor();
+    garden_.leave(connection);
+    connection_={};
+    if (snapshot) save_(garden_.world(),*snapshot);
+  }
+  [[nodiscard]] bool active() const {return connection_.valid() && (phase_==Phase::active ||
+      phase_==Phase::respawn_lobby || phase_==Phase::respawn_pending);}
+
+  // The gateway supplies one call per fixed 50 ms clock edge, never one
+  // per received browser package in clocked mode.
+  Frames advance() {
+    if (!active()) return {};
+    // Never apply an unacknowledged drag on the disconnect/leave tick.
+    if (pending_loadout_) {
+      if (const auto actor=garden_.persistent_snapshot(); actor && actor->connection==connection_)
+        garden_.world().enqueue_loadout(actor->account,*pending_loadout_);
+      pending_loadout_.reset();
+    }
+    garden_.tick();
+    ++tick_;
+    const auto actor=garden_.player();
+    if (!actor) return {};
+    if (phase_==Phase::respawn_lobby) return {};
+    if (phase_==Phase::respawn_pending) {
+      if (!actor->alive) {
+        phase_=Phase::respawn_lobby;
+        return {codec_.encode_server(WorldProjection(1,tick_,latest_accepted_)
+          .view(fixture_view,0,actor->position,1,true).packet())};
+      }
+      ++player_generation_;
+      death_published_=false;
+      phase_=Phase::active;
+      destination_tick_=tick_;
+      return publish(*actor,true);
+    }
+    if (!actor->alive) {
+      if (!fixed_clock_updates_) return {};
+      if (death_published_) {
+        if (!dead_controls_pending_) return {};
+        dead_controls_pending_=false;
+        return {codec_.encode_server(WorldProjection(1,tick_,latest_accepted_).packet())};
+      }
+      death_published_=true;
+      return publish(*actor,false);
+    }
+    return publish(*actor,false);
+  }
+ private:
+  Codec::Bytes profile_packet() {
+    FreshProfile profile{public_id_,nickname_};
+    profile.inventory=journal_->progress.inventory;
+    profile.mob_defeats=journal_->progress.mob_defeats;
+    return codec_.encode_server(fresh_guest_profile_packet(1,profile_sequence_,profile));
+  }
+  Frames publish(const world::WorldEntityView& actor,bool spawn) {
+    Frames packets;
+    if (journal_->dirty) {
+      ++profile_sequence_;
+      packets.push_back(profile_packet());
+      journal_->dirty=false;
+    }
+    packets.push_back(project(actor,spawn));
+    return packets;
+  }
+  void equip(const CandidateEquipObservation& request,const CandidateEquipObservation* source) {
+    const auto actor=garden_.persistent_snapshot();
+    auto& map=garden_.world();
+    if (!actor || actor->connection!=connection_ ||
+        request.slot%world::active_loadout_slots>=map.talent_stats(actor->account).slots) return;
+    const auto kind=world::petal_from_client(request.type);
+    const auto rank=world::rarity_from_client(request.rarity);
+    if (!kind || !rank) return;
+    const auto* definition=map.catalog()->find_petal(*kind);
+    if (!definition || !definition->rarities[*rank]) return;
+    const world::LoadoutPetal item{*kind,*rank};
+    auto next=pending_loadout_.value_or(actor->loadout);
+    const auto& original=next.at(request.slot);
+    // Native drag onto an occupied slot sends 61(old) + 36(new). Check
+    // both descriptors against the same state and never expose a gap.
+    if (source ? (source->type!=world::client_petal(original.kind) ||
+                  source->rarity!=world::client_rarity(original.rarity)) :
+                 original.kind!=world::Petal::none) return;
+    if (original==item) return;
+    next[request.slot]=item;
+    const auto owned=journal_->progress.inventory.at(Progress::index(*kind,*rank));
+    if (std::count(next.begin(),next.end(),item)>owned) return;
+    pending_loadout_=next;
+  }
+  std::uint32_t player_handle() const {
+    return core::WireHandle::from_parts(1,player_generation_).value();
+  }
+  [[nodiscard]] std::optional<world::TransferPlayer> current_saved_actor() const {
+    return save_ ? garden_.persistent_snapshot() : std::nullopt;
+  }
+  Codec::Bytes project(const world::WorldEntityView& actor,bool spawn) {
+    // Bound disk syncs to 4 Hz, plus the first Ready and a committed map
+    // transition. The snapshot always reflects the server, never coordinates
+    // submitted by a browser. Live combat/death durability is not asserted.
+    const auto snapshot=garden_.persistent_snapshot();
+    const bool changed=snapshot && projected_loadout_!=snapshot->loadout;
+    if (save_ && snapshot && (spawn || changed || tick_%5==0 || projected_world_!=&garden_.world()))
+      save_(garden_.world(),*snapshot);
+    if (!fixed_clock_updates_)
+      return codec_.encode_server(authority_projection(actor,tick_,latest_accepted_,spawn));
+    WorldProjection out(1,tick_,latest_accepted_);
+    const auto& current=garden_.world();
+    const auto handle=[&](unsigned slot) {
+      return core::WireHandle::from_parts(slot,scene_generation_).value();
+    };
+    if (projected_world_!=&current) {
+      camera_tick_=tick_;
+      camera_shift_={previous_position_.x-actor.position.x,previous_position_.y-actor.position.y};
+      interest_.clear(out);
+      out.erase(player_handle()).erase(handle(3));
+      ++player_generation_;
+      ++scene_generation_;
+      out.region(handle(3),current.map().map_id());
+      projected_world_=&current;
+      destination_tick_=tick_;
+      spawn=true;
+    }
+    previous_position_=actor.position;
+    const auto player=player_handle();
+    const auto region=handle(3);
+    if (spawn) out.entity(player,region,actor);
+    else if (!actor.alive) out.status(player,actor);
+    else out.move(player,actor).status(player,actor);
+    if (spawn) Journal::bind(garden_.world(),actor.owner,journal_);
+    // Field 14 and the orbiting entities must come from the same applied
+    // simulation tick, never from a pending drag or an inventory fixture.
+    if (snapshot && (spawn || changed)) {
+      const auto& worn=snapshot->loadout;
+      for (std::size_t i=0;i<worn.size();++i) {
+        if (spawn ? worn[i].kind==world::Petal::none :
+            projected_loadout_ && worn[i]==(*projected_loadout_)[i]) continue;
+        out.equipped(player,i,world::client_petal(worn[i].kind),
+                     static_cast<std::uint8_t>(world::client_rarity(worn[i].rarity)));
+      }
+      projected_loadout_=worn;
+    }
+    interest_.append(out,current,actor,region,player);
+    return codec_.encode_server(out.view(fixture_view,player,actor.position).packet());
+  }
+  enum class Phase{profile,empty,lobby,active,respawn_lobby,respawn_pending};
+  candidate_test::GardenAuthority& garden_;
+  const bool fixed_clock_updates_;
+  AdmitGuest admit_;
+  SaveActor save_;
+  GardenInterest interest_;
+  std::shared_ptr<Journal> journal_{std::make_shared<Journal>()};
+  std::optional<world::Loadout> projected_loadout_,pending_loadout_;
+  std::string public_id_,nickname_;
+  std::uint32_t profile_sequence_{};
+  core::ConnectionId connection_;
+  bool continued_{};
+  bool death_published_{};
+  bool dead_controls_pending_{};
+  bool reordered_open_{};
+  Phase phase_{Phase::profile};
+  Codec codec_;
+  std::uint32_t tick_{};
+  std::uint32_t ready_sequence_{};
+  std::uint32_t scene_generation_{1};
+  std::uint32_t player_generation_{1};
+  std::uint32_t destination_tick_{};
+  std::uint32_t camera_tick_{};
+  TransferCameraShift camera_shift_{};
+  core::Vec2 previous_position_{};
+  const world::WorldInstance* projected_world_{};
+  std::uint32_t latest_accepted_{};
+};
+
+}  // namespace florr::candidate_test

@@ -1,0 +1,175 @@
+{
+  "files": [
+    {
+      "path": "maps/a.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/ant_hell.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/ant_hole1.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/ant_hole2.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/ant_hole3.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/ant_hole4.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/ant_hole5.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/b.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/battle_royale.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/br/ant_hell.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/br/factory.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/br/hel.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/br/main.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/br/ocean.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/br/sewers.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/br/victory.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/crystal_room.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/desert.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/factory.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/garden.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/hel.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/jungle.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/ocean.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/pvp1.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/pvp2.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/pvp3.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/sewers.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "maps/training_grounds.tmj",
+      "sameBytes": false,
+      "sameJson": true
+    },
+    {
+      "path": "maps/worm.tmj",
+      "sameBytes": true,
+      "sameJson": true
+    },
+    {
+      "path": "tiles/tileset.tsj",
+      "sameBytes": false,
+      "sameJson": false,
+      "tileDiff": {
+        "imageOnlyIds": [
+          57,
+          74,
+          76,
+          81,
+          83,
+          92,
+          101,
+          114
+        ],
+        "nonImageChangedIds": [],
+        "collisionObjectChangedIds": [],
+        "otherKeys": []
+      }
+    },
+    {
+      "path": "tiles/tileset_diagonal.tsj",
+      "sameBytes": true,
+      "sameJson": true
+    }
+  ],
+  "changedMapDocuments": []
+}

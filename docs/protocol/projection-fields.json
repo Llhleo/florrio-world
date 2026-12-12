@@ -6,7 +6,7 @@
   "watSha256": "df14f91b1937086128667bbadd429515517a94d669e0c34226c1a8708b130b8a",
   "reaEvidence": "ev_9202cbadd9bab99ac8509cdd79842c5b403e615a2a47906b5efcecc3abd613c3",
   "tool": "WABT 1.0.42 wasm2wat",
-  "scope": "Only the 44 sparse fields emitted by current server projection helpers are confirmed here. The reader contains 117 branches; all other fields and full schemas remain outside this dictionary.",
+  "scope": "Only the 45 sparse fields emitted by current server projection helpers are confirmed here. The reader contains 117 branches; all other fields and full schemas remain outside this dictionary.",
   "baselineDictionary": "reference/2026-12-04/evidence/client-update/baseline-docs/projection-fields.json",
   "semanticCorrections": "reference/2026-12-04/evidence/client-update/semantic-field-corrections.json",
   "tagEncoding": {
@@ -287,6 +287,19 @@
           30342
         ],
         "artifact": "reference/2026-12-04/evidence/client-update/new.wat.gz"
+      }
+    },
+    {
+      "id": 19,
+      "name": "orbit_speed",
+      "wireType": "f32",
+      "status": "static-reader-confirmed",
+      "source": {
+        "reader": "f1434",
+        "wabtFunctionLines": [31002, 31067],
+        "artifact": "reference/2026-12-04/client.wasm",
+        "consumer": "f2389 lines 13955..14035. Player component +28; smoothed f32 at 5183044 drives the rotating five-dot dial; phase is f64 at 5183048. This field is build-specific: 52618cae field 13 instead means health_flags on this 367f7f58 build.",
+        "test": "tools/client/rotation-test.mjs"
       }
     },
     {

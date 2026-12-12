@@ -318,6 +318,55 @@ const cases = {
       await observed.context.close();
     }
   },
+  async 'W1-private-chat'() {
+    host = await startWorldHost({ nativeBinary: devBinary, database: path.join(temporary, 'private-chat.sqlite') });
+    const clients = [];
+    const say = async (o, text) => {
+      await o.page.bringToFront();
+      await o.page.mouse.move(640, 450);
+      await o.page.keyboard.press('Enter');
+      await o.page.waitForTimeout(120);
+      await o.page.keyboard.insertText(text);
+      await o.page.waitForTimeout(120);
+      await o.page.keyboard.press('Enter');
+    };
+    const seen = (o, text) => o.page.evaluate(s => window.__worldProbe.labels.some(x => x.includes(s)), text);
+    const expect = async (o, text) => {
+      const deadline = Date.now() + 10000;
+      while (!(await seen(o, text))) {
+        assert.ok(Date.now() < deadline, 'Missing native chat label: ' + text);
+        await o.page.waitForTimeout(100);
+      }
+    };
+    try {
+      for (let i = 0; i < 3; ++i) {
+        const o = await observedPage(browser, host.url);
+        clients.push(o);
+        await guest(o); await ready(o); await waitVisibleWorld(o.page);
+        const line = `Online: ${i + 1} | Your ID: #${i + 1}`;
+        await expect(o, line);
+        for (const earlier of clients.slice(0, -1))
+          assert.ok(!(await seen(earlier, line)), 'Login summary leaked to an existing guest');
+      }
+      const [alice, bob, other] = clients;
+      await say(alice, '/print-players');
+      await expect(alice, 'Nearby:');
+      await alice.page.waitForTimeout(1000);
+      // IDs are public, allocated by the three guests in this fresh database.
+      await say(alice, '/w #2 private-snow');
+      await expect(bob, 'private-snow');
+      await expect(alice, 'Whisper to');
+      assert.ok(!(await seen(other, 'private-snow')), 'Whisper leaked to third guest');
+      await say(bob, '!r private-reply');
+      await expect(alice, 'private-reply');
+      assert.ok(!(await seen(other, 'private-reply')), 'Reply leaked to third guest');
+      await say(other, '!map map-only-proof');
+      for (const o of clients) await expect(o, 'map-only-proof');
+      for (const o of clients) assert.deepEqual(o.errors, []);
+    } finally {
+      for (const o of clients) await o.context.close();
+    }
+  },
   async 'W1-chat'() {
     host = await startWorldHost({
       nativeBinary: devBinary,
@@ -368,7 +417,7 @@ const cases = {
       await waitFor(peer.page, () => window.__worldProbe.labels.some(text => text.includes(': hello')),
         'peer sees the message in the native chat feed');
       await observed.page.bringToFront();
-      await waitFor(observed.page, () => window.__worldProbe.labels.some(text => /ID: Guest \(#\d+\)/.test(text)),
+      await waitFor(observed.page, () => window.__worldProbe.labels.some(text => text.includes('Online: 1 | Your ID: #1')),
         'native chat displays the public ID');
 
       // Chat used to stop the cumulative reliable ACK at chat command. Real

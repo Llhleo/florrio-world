@@ -1,0 +1,145 @@
+#pragma once
+
+#include "app/world_router.hpp"
+#include "app/candidate/cf6185d2_lifecycle.hpp"
+#include "app/candidate/cf6185d2_local_catalog.hpp"
+#include "app/candidate/cf6185d2_mechanics.hpp"
+#include "world/world_instance.hpp"
+
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+
+namespace florr::candidate_test {
+
+// The seam between candidate wire tests and the actual existing WorldInstance.
+// This has no sockets, filesystem writes or account/client token persistence.
+class GardenAuthority {
+ public:
+  explicit GardenAuthority(const std::filesystem::path& root, bool natural_ecology=false,
+                           bool map_transfers=false,
+                           const std::optional<std::filesystem::path>& stage=std::nullopt)
+      : catalog_(std::make_shared<const world::WorldCatalog>(
+            stage ? app::candidate::cf6185d2::load_staged_catalog(root, *stage)
+                  : world::WorldCatalog::load(root / "data/catalog/catalog.json"))),
+        primary_(core::WorldInstanceId(1),
+                 world::GardenMap::load((root / "data/maps/world/garden.compiled.json").string()),
+                 42, catalog_) {
+    // The router initializes only lazily created worlds. Configure Garden
+    // through the same path, so neither transfers nor a resume change rules.
+    const auto initialize = [natural_ecology](world::WorldInstance& instance) {
+      namespace cf = app::candidate::cf6185d2;
+      instance.set_combat_rules(cf::local_mechanic_rules(
+          instance.combat_rules(), cf::LocalContactGeometry::diagram_preview));
+      if (!natural_ecology) instance.enqueue_fixture("empty");
+    };
+    initialize(primary_);
+    if (map_transfers) {
+      router_ = std::make_unique<app::WorldRouter>(primary_,catalog_);
+      router_->set_initializer(initialize);
+      router_->load_maps(root / "data/maps/index.json");
+    }
+    primary_.enqueue_name(account_, "CfGarden");
+  }
+
+  world::WorldEntityView join(core::ConnectionId connection) {
+    if (!connection.valid() || connection_.valid())
+      throw std::invalid_argument("Fixture requires a fresh connection");
+    if (pending_resume_) {
+      auto saved=*pending_resume_;
+      // Session handles are process-local. Let the real registry create a
+      // new life and entity on this authoritative map.
+      saved.account=account_;
+      saved.connection=connection;
+      saved.life=core::LifeId(1);
+      if (!world().accept_transfer(saved,saved.position))
+        throw std::runtime_error("Could not restore candidate player into the saved location");
+      pending_resume_.reset();
+    } else {
+      world().enqueue_join(account_, connection);
+      tick();
+    }
+    const auto* current = world().players().find_connection(connection);
+    if (!current || current->account != account_ || !current->life.valid())
+      throw std::runtime_error("Authoritative Garden did not assign the test player");
+    connection_ = connection;
+    last_sequence_ = 0;
+    return player().value();
+  }
+
+  void leave(core::ConnectionId connection) {
+    if (connection != connection_ || !connection.valid()) return;
+    world().enqueue_leave(connection, sim::LeaveKind::disconnected);
+    tick();
+    connection_ = {};
+  }
+
+  bool queue(core::ConnectionId connection, const sim::PlayerInput& input) {
+    if (!connection.valid() || connection != connection_ || input.sequence <= last_sequence_ ||
+        !input.finite()) return false;
+    const auto* current = world().players().find_connection(connection);
+    if (!current || !world().enqueue_input(connection, current->life, input)) return false;
+    last_sequence_ = input.sequence;
+    return true;
+  }
+  bool queue_respawn(core::ConnectionId connection,core::LifeId expected_life) {
+    return connection==connection_ && app::candidate::cf6185d2::queue_bound_respawn(
+        world(),account_,connection,expected_life);
+  }
+
+  bool accept(core::ConnectionId connection, const sim::PlayerInput& input) {
+    if (!queue(connection,input)) return false;
+    tick();
+    return true;
+  }
+
+  [[nodiscard]] std::optional<world::WorldEntityView> player() const {
+    const auto* current = world().players().find_account(account_);
+    if (!current || !current->body.valid()) return std::nullopt;
+    return world().view(current->body);
+  }
+  void tick() {
+    if (router_) router_->step(.05,true);
+    else primary_.step(.05);
+  }
+  [[nodiscard]] world::WorldInstance& world() {
+    return router_ ? *router_->world_for(account_) : primary_;
+  }
+  [[nodiscard]] const world::WorldInstance& world() const {
+    return router_ ? std::as_const(*router_->world_for(account_)) : primary_;
+  }
+  void prepare_persistent_name(std::string name) {
+    if (connection_.valid()) throw std::logic_error("Preview player is already bound");
+    if (!player()) world().enqueue_name(account_,std::move(name));
+  }
+  void prepare_persistent_resume(const std::string& map_id,std::string_view map_hash,
+                                 const world::TransferPlayer& saved) {
+    if (connection_.valid() || player()) throw std::logic_error("Preview player is already present");
+    if ((router_ && !router_->restore_map(account_,map_id)) || world().map().map_id()!=map_id ||
+        world().map().source_sha256()!=map_hash || !world().can_receive_transfer(account_,saved.position))
+      throw std::invalid_argument("Saved candidate map or location no longer matches");
+    for (const auto& item:saved.loadout) if (item.kind!=world::Petal::none &&
+        !world().catalog()->petal(item.kind).rarities[item.rarity])
+      throw std::invalid_argument("Saved loadout no longer matches the candidate catalog");
+    pending_resume_=saved;
+  }
+  [[nodiscard]] std::optional<world::TransferPlayer> persistent_snapshot() const {
+    return world().transfer_snapshot(account_);
+  }
+
+  void acknowledge_destination() {
+    if (router_) router_->confirm_projection(account_,world());
+  }
+
+ private:
+  std::shared_ptr<const world::WorldCatalog> catalog_;
+  world::WorldInstance primary_;
+  std::unique_ptr<app::WorldRouter> router_;
+  const core::AccountId account_{1};
+  core::ConnectionId connection_;
+  std::uint32_t last_sequence_{};
+  std::optional<world::TransferPlayer> pending_resume_;
+};
+
+}  // namespace florr::candidate_test

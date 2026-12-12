@@ -72,6 +72,14 @@ JSON 加载时用 `petal_from_client` / `mob_from_client` / `rarity_from_client`
 与 `combat.cpp` 执行；尚未还原的部分（法力循环、Relic 分摊、Transform、Moon 锚点、区域规则）
 逐条列在 [behaviors.md](behaviors.md) §6，不能把"能生成实体"当成"行为已同版"。
 
+## 已同步的上游半径和毒弹数据
+
+- [下水道花瓣记录](https://github.com/xcx0902/florrio-world/blob/d7e46cfb5f97a9923daebfcb9c06bb751926dec7/docs/protocol/evidence/sewers-petal-radii.json)：Battery 10、Bulb 5、Bur 9、Dust 7、Nazar 10、Rubber 12、Sponge 12、Totem 13。这些是观察档位的实体半径，不是技能范围。
+- [下水道野怪记录](https://github.com/xcx0902/florrio-world/blob/d7e46cfb5f97a9923daebfcb9c06bb751926dec7/docs/protocol/sewers-mobs.md)：Fly 14、Moth 15、Garbage 40（Common 基准半径）。
+- [沙漠野怪记录](https://github.com/xcx0902/florrio-world/blob/d7e46cfb5f97a9923daebfcb9c06bb751926dec7/docs/protocol/desert-mobs-calibration.md)：Nazar Beetle、Scorpion 40；沙漠蜈蚣头和节 35；火蚁士兵和未触发的火蚁窝 20。野生 Cactus（40–60）和 Sandstorm（50–75）按 Common 区间抽取一次，生成检查、碰撞和展示共享该次抽样。这些取整端点与未观察稀有度缩放仍是本地策略，不表示已测得官方端点。Stick/Magic Stick 的友方沙暴不采用野生半径，保留私服现有体积和 60 上限。
+- Scorpion 的冻结原始导出已经包含尾弹的 `missile_poison=[总量,DPS]`。派生三个独立数值，Common 为总伤害 40、每秒 15、持续 8/3 秒；不是把 40 作为每秒伤害。
+- Eternal Air 的 `AirAura` 是上游 `c9b02d71` 客户端新增的导出标记。对应上游没有实现该技能，不写入旧客户端的冻结数据，也不推断光环的实际效果。
+
 ## 运行时接入
 
 - `server/app/startup.cpp` 在启动时加载目录，并把文件 SHA-256、版本、`118/83/73` 覆盖计数写入 startup/health 记录；哈希不符或计数不符会启动失败。

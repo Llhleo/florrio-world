@@ -251,6 +251,9 @@ void combat_feedback_bytes() {
   require(wire::entity_render_flags_delta(32769, 1) ==
               unhex("0180000044011d0101"),
           "Native disappearance flags changed wire layout");
+  require(wire::entity_attachment_delta(32780, 32781) == unhex("0c80000044012d0d80000001") &&
+              wire::entity_attachment_delta(32780, 0) == unhex("0c80000044012d0000000001"),
+          "Silverfish parent/update and detach must use frozen field 44 without changing other fields");
   require(wire::portal_appearance_delta(32780) == unhex("0c800000440162ffffff01"),
           "Recording portal RGB field changed wire layout");
   require(wire::warp_spin_delta(32769) == unhex("0180000044010e2001"),
@@ -509,6 +512,13 @@ void ocean_jungle_native_fields() {
   require(wire::mob_projectile_appearance_delta(32769, 7, 32772) ==
               unhex("018000004401200000070804800000000000000001"),
           "Fired Wasp missile must retain its source while detaching");
+  // Desert recording build 367f7f58: attached seq7192, released seq23820.
+  // native type3 retains the source when its local attachment clears.
+  require(wire::mob_projectile_appearance_delta(32769, 3, 32772, true) ==
+              unhex("018000004401200000030804800000000480000001") &&
+              wire::mob_projectile_appearance_delta(32769, 3, 32772) ==
+              unhex("018000004401200000030804800000000000000001"),
+          "Scorpion tail must use the frozen renderer both attached and fired");
   require(wire::mob_projectile_appearance_delta(32769, 8, 32772) ==
               unhex("018000004401200000080804800000000000000001"),
           "Shell pearl must select native projectile type8");

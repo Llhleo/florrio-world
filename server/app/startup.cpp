@@ -130,6 +130,8 @@ std::string startup_record(const StartupIdentity& identity) {
       << ",\"resources\":" << identity.world_resource_count
       << ",\"enabled\":" << identity.enabled_map_count << '}'
       << ",\"revision\":" << quote(build.revision)
+      << ",\"sourceSha256\":" << quote(build.source_sha256)
+      << ",\"builtAtUtc\":" << quote(build.built_at_utc)
       << ",\"revisionDirty\":" << (build.revision_dirty ? "true" : "false")
       << ",\"revisionSource\":" << quote(build.revision_source)
       << ",\"buildType\":" << quote(build.build_type) << ",\"compiler\":" << quote(build.compiler)
@@ -186,6 +188,7 @@ std::string startup_record(const StartupIdentity& identity) {
       << ",\"publishMs\":" << milliseconds_field(identity.intervals.publish)
       << ",\"aiMs\":" << milliseconds_field(identity.intervals.ai)
       << ",\"saveBatchMs\":" << milliseconds_field(identity.intervals.save_batch)
+      << ",\"worldThreads\":" << identity.simulation_threads
       << ",\"maxCatchUpSteps\":" << identity.max_catch_up_steps << '}'
       << ",\"paths\":{\"client\":" << quote(identity.client_path.string())
       << ",\"rules\":" << quote(identity.rules_path.string())
@@ -198,12 +201,17 @@ std::string health_record(const StartupIdentity& identity) {
   const auto& build = catalog::build_info();
   std::ostringstream out;
   out << "{\"build\":" << quote(identity.client.build) << ",\"stage\":\"W3.1-W3.6\""
-      << ",\"worldMaps\":{\"index\":" << quote(identity.world_index_path.string())
-      << ",\"sha256\":" << quote(identity.world_index_sha256)
+      // Public package identifier, not the filesystem path supplied to --data.
+      << ",\"worldMaps\":{\"index\":\"data/maps/index.json\",\"sha256\":" << quote(identity.world_index_sha256)
       << ",\"gardenCompiledSha256\":" << quote(identity.runtime_map_sha256)
       << ",\"resources\":" << identity.world_resource_count
       << ",\"enabled\":" << identity.enabled_map_count << '}'
+      << ",\"simulation\":{\"stepMs\":" << milliseconds_field(identity.intervals.simulation_step)
+      << ",\"publishMs\":" << milliseconds_field(identity.intervals.publish)
+      << ",\"worldThreads\":" << identity.simulation_threads << '}'
       << ",\"revision\":" << quote(build.revision)
+      << ",\"sourceSha256\":" << quote(build.source_sha256)
+      << ",\"builtAtUtc\":" << quote(build.built_at_utc)
       << ",\"revisionDirty\":" << (build.revision_dirty ? "true" : "false")
       << ",\"rules\":{\"id\":" << quote(identity.rules.identity().id)
       << ",\"version\":" << quote(identity.rules.identity().version)

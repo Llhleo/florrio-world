@@ -1,8 +1,10 @@
 #include "sim/player_input.hpp"
 #include "world/garden_map.hpp"
+#include "world/drop_rolls.hpp"
 #include "world/world_instance.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -71,6 +73,70 @@ void action(w::WorldInstance& instance, std::uint32_t sequence, std::uint8_t but
   instance.step(0.05);
 }
 
+void official_type_labels_and_neutral_combat() {
+  using w::AttackType;
+  using w::BodyType;
+  const auto iris = w::catalog_combat_types(w::Petal::iris, w::Rarity::super);
+  const auto coin = w::catalog_combat_types(w::Petal::coin, w::Rarity::super);
+  const auto beetle = w::catalog_combat_types(w::Mob::beetle, w::Rarity::super);
+  const auto leafbug = w::catalog_combat_types(w::Mob::leafbug, w::Rarity::super);
+  const auto missing = w::catalog_combat_types(w::Mob::none, w::Rarity::super);
+  check(iris.attack == AttackType::soft && iris.body == BodyType::normal &&
+        coin.attack == AttackType::normal && beetle.attack == AttackType::pierce &&
+        beetle.body == BodyType::armored && leafbug.body == BodyType::armored &&
+        !missing.attack && !missing.body,
+        "frozen client labels distinguish direct damage, body and missing data");
+  check(!w::catalog_combat_types(w::Petal::iris, w::Rarity::unique).attack,
+        "omitted rarity data never inherits a label from another rarity");
+  check(!w::MatchupMultipliers{}.get(AttackType::soft, BodyType::armored),
+        "a missing authoritative multiplier is not marked as a verified 1x");
+
+  const auto fight = [](bool test_multipliers) {
+    auto instance = make_world();
+    instance->enqueue_loadout(core::AccountId(1), {});
+    instance->step(.05);
+    auto rules = instance->combat_rules();
+    if (test_multipliers) {
+      rules.matchups.set(AttackType::soft, BodyType::armored, 2.0);
+      rules.matchups.set(AttackType::poison, BodyType::armored, 3.0);
+    }
+    instance->set_combat_rules(rules);
+    const auto start = instance->bodies().find(player(*instance).body)->position;
+    const auto point = start + core::Vec2{65, 0};
+    const auto iris = instance->spawn_petal_from_catalog(
+        player(*instance).life, w::Petal::iris, w::Rarity::common, point, 65, 0);
+    const auto beetle = instance->spawn_mob(w::Mob::beetle, point, 30, 10000);
+    instance->profile(beetle)->damage = 0;
+    instance->profile(beetle)->armor = 0;
+    instance->step(.05);
+    instance->erase_entity(iris);
+    step(*instance, 60);
+    std::array<double, 2> sum{};
+    for (const auto& event : instance->events()) {
+      if (event.entity != beetle || event.type != "health-change") continue;
+      const bool poison = event.damage_kind == w::DamageKind::poison;
+      check(event.attack_type == (poison ? AttackType::poison : AttackType::soft) &&
+                event.body_type == BodyType::armored,
+            "native settlement records different attack labels for Iris hit and poison ticks");
+      sum[poison] += event.hit_damage;
+    }
+    return sum;
+  };
+  const auto neutral = fight(false);
+  const auto explicit_test = fight(true);
+  check(neutral[0] > 0 && neutral[1] > 0 &&
+        std::abs(explicit_test[0] - neutral[0] * 2) < 1e-7 &&
+        std::abs(explicit_test[1] - neutral[1] * 3) < 1e-7,
+        "synthetic coefficients scale direct hits and poison ticks once each, never twice");
+  bool rejected = false;
+  try {
+    w::MatchupMultipliers{}.set(AttackType::soft, BodyType::armored, -1);
+  } catch (const std::invalid_argument&) {
+    rejected = true;
+  }
+  check(rejected, "negative matchup multipliers are rejected");
+}
+
 void catalog_enum_rarity_lifecycle() {
   auto instance = make_world();
   const auto& missile_rules =
@@ -101,11 +167,11 @@ void catalog_enum_rarity_lifecycle() {
     launched |= entity.kind == w::EntityKind::projectile &&
                 entity.petal == w::Petal::missile && entity.rarity == w::Rarity::rare;
   }
-  check(launched && !instance->bodies().find(missile),
-        "launch copies petal enum and rarity into the projectile");
+  check(launched && instance->view(missile)->kind == w::EntityKind::projectile,
+        "launch preserves the petal entity, enum and rarity in the projectile");
 
   action(*instance, 2, sim::input_baseline_bit);
-  check(!instance->bodies().find(missile) &&
+  check(instance->view(missile)->kind == w::EntityKind::projectile &&
             events(*instance, "petal-recharged") == 0,
         "a higher-rarity missile waits for its inherited recharge duration");
   step(*instance, static_cast<unsigned>(
@@ -119,6 +185,82 @@ void catalog_enum_rarity_lifecycle() {
   check(recharged, "recharge retains the selected rarity in the replacement petal");
 }
 
+void independent_drop_batches_and_retry() {
+  const auto catalog = std::make_shared<w::WorldCatalog>(*content_catalog());
+  auto& rock = const_cast<w::MobDefinition&>(catalog->mob(w::Mob::rock));
+  auto table = rock.drops.at(0);
+  for (auto& row : table.chances) { row.fill(0); row[0] = .25; row[1] = .50; }
+  for (const auto attempts : {512ull, 4294967295ull}) {
+    core::RngStreams rng(101), replay(101);
+    auto rolled = w::roll_drop_batch(rng, table, w::Rarity::common, {}, attempts);
+    check(rolled == w::roll_drop_batch(replay, table, w::Rarity::common, {}, attempts),
+          "Independent drop rolls are deterministic for both sampling paths");
+    double count0 = 0, count1 = 0;
+    for (const auto& [key, count] : rolled) {
+      if (key.second == w::Rarity::common) count0 += count;
+      if (key.second == w::Rarity::unusual) count1 += count;
+    }
+    check(std::abs(count0 / attempts - .25) < .09 && std::abs(count1 / attempts - .50) < .09,
+          "High rates include independent misses and both rarities, not copies of one result");
+    if (attempts > 1024) check(rng.draws(core::RngStream::effects) < 1024,
+        "Even UINT32_MAX rates should not require billions of random draws");
+  }
+  for (auto& row : table.chances) { row.fill(0); row[0] = 1; }
+  table.petal = w::Petal::rose;
+  rock.drops = {table,table};
+  table.petal = w::Petal::light;
+  rock.drops.push_back(table);
+
+  auto instance = make_world();
+  instance->set_catalog(catalog);
+  const auto pos = instance->bodies().find(player(*instance).body)->position;
+  instance->set_base_drop_multiplier_handler([] { return 7u; });
+  instance->spawn_mob(w::Mob::rock, pos + core::Vec2{45, 0}, 35, 30);
+  instance->step(.05);
+  const auto& cards = instance->drops();
+  check(cards.size() == 2, "Successful rolls combined on creation across repeated loot entries");
+  if (cards.size() != 2) return;
+  check(cards[0].count == 14 && cards[1].count == 7 && cards[0].position == cards[1].position &&
+        std::abs((cards[0].destination - cards[1].destination).length() - 150) < 1e-6 &&
+        instance->view(cards[0].entity)->drop_count == 14,
+        "Grouped rewards have native stack counts and a shared center with polygon destinations");
+  step(*instance, 10);
+  check((cards[0].position - cards[0].destination).length() < 1,
+        "Cards ease toward the polygon vertex and publish their actual pickup position");
+
+  // Adjacent cards must not transfer ownership or silently wrap the native count.
+  const auto origin = pos + core::Vec2{400, 0};
+  const auto spawn_card = [&](w::Petal type, w::Rarity tier, core::LifeId who, std::uint32_t count) {
+    return instance->spawn_drop(type, tier, origin, who, count);
+  };
+  const auto full = spawn_card(w::Petal::basic, w::Rarity::common, {}, UINT32_MAX);
+  const auto overflow = spawn_card(w::Petal::basic, w::Rarity::common, {}, 1);
+  const auto owned = spawn_card(w::Petal::basic, w::Rarity::common, player(*instance).life, 4);
+  const auto other_tier = spawn_card(w::Petal::basic, w::Rarity::rare, {}, 1);
+  const auto other_kind = spawn_card(w::Petal::leaf, w::Rarity::common, {}, 1);
+  step(*instance, 11);
+  check(instance->view(full)->drop_count == UINT32_MAX && instance->view(overflow)->drop_count == 1 &&
+        instance->view(owned)->drop_count == 4 && instance->view(other_tier) && instance->view(other_kind),
+        "Merging respects owner life, tier, petal identity and wire quantity bounds");
+
+  auto pending = make_world();
+  const auto at = pending->bodies().find(player(*pending).body)->position;
+  const auto a = pending->spawn_drop(w::Petal::basic, w::Rarity::common, at, {}, 2);
+  const auto b = pending->spawn_drop(w::Petal::basic, w::Rarity::common, at + core::Vec2{100, 0}, {}, 3);
+  std::string key;
+  unsigned calls = 0;
+  pending->set_pickup_handler([&](auto, const auto& drop) {
+    if (key.empty()) key = drop.key;
+    check(key == drop.key && drop.count == 2, "Retry must retain the attempted key and amount");
+    return ++calls > 1;
+  });
+  step(*pending, 11);
+  check(calls == 1 && pending->view(a)->drop_count == 2 && pending->view(b)->drop_count == 3,
+        "A failed claim cannot absorb a stack or be merged into another outstanding key");
+  step(*pending, 6);
+  check(calls == 2 && !pending->view(a) && pending->view(b)->drop_count == 3,
+        "A retried pickup commits its original quantity once");
+}
 void collision_death_recharge_and_pickup() {
   auto instance = make_world();
   const auto life = player(*instance).life;
@@ -197,12 +339,29 @@ void petals_follow_all_movement() {
     std::uint32_t sequence = 1;
     for (const auto displacement : {core::Vec2{460, 0}, core::Vec2{3000, -2000},
                                     core::Vec2{-2500, 1500}}) {
+      std::vector<core::Vec2> before;
+      for (const auto petal : petals) before.push_back(instance->bodies().find(petal)->position);
       instance->bodies().find(flower)->position += displacement;
-      for (int index = 0; index < static_cast<int>(0.5 / dt); ++index) instance->step(dt);
+      const auto destination = instance->bodies().find(flower)->position;
+      instance->step(dt);
+      for (std::size_t index = 0; index < petals.size(); ++index) {
+        const auto position = instance->bodies().find(petals[index])->position;
+        check(position.finite() && (position - before[index]).length() < displacement.length() / 2,
+              "teleporting the owner preserves continuous spring motion instead of snapping petals");
+      }
+      for (int index = 1; index < static_cast<int>(0.5 / dt); ++index) instance->step(dt);
+      for (std::size_t index = 0; index < petals.size(); ++index) {
+        check((instance->bodies().find(petals[index])->position - destination).length() <
+                  (before[index] - destination).length(),
+              "every orbiting petal makes progress toward a teleported owner within half a second");
+      }
+      // Saturated spring acceleration retains inertia. Crossing several thousand
+      // units takes travel time, followed by settling back onto the moving orbit.
+      for (int index = 0; index < static_cast<int>(1.5 / dt); ++index) instance->step(dt);
       const auto position = instance->bodies().find(flower)->position;
       for (const auto petal : petals) {
         check((instance->bodies().find(petal)->position - position).length() < 180,
-              "all orbiting petal abilities catch up within half a second of any teleport");
+              "all orbiting petal abilities settle near the owner after sufficient travel time");
       }
     }
     for (const auto stance : {static_cast<int>(sim::input_baseline_bit),
@@ -446,6 +605,10 @@ void continuous_contacts_knockback_and_death_life() {
 
   auto rebound = make_world();
   // Use a nonlethal contact with both bodies free to move in the spawn clearing.
+  // Orbiting petals have independent contact impulses; exclude them from this
+  // body-rebound fixture so a later petal hit cannot reverse the pushed mob.
+  rebound->enqueue_loadout(core::AccountId(1), {});
+  rebound->step(0.05);
   const auto rebound_body = player(*rebound).body;
   const auto center = rebound->bodies().find(rebound_body)->position;
   const auto pushed = rebound->spawn_mob(w::Mob::ant_soldier, center + core::Vec2{45, 0}, 35, 10000);
@@ -558,6 +721,40 @@ void summon_pursuit_and_mjolnir() {
         }) == 1, "maximum Duplicator still produces exactly one Mjolnir per slot");
 }
 
+void ordinary_respawn_clears_mob_credit() {
+  auto instance = make_world();
+  const auto owner = player(*instance).account;
+  const auto connection = player(*instance).controller;
+  const auto old_life = player(*instance).life;
+  const auto position = instance->spawn_point() + core::Vec2{300, 0};
+  const auto target = instance->spawn_mob(w::Mob::ant_worker, position, 30, 100);
+  instance->profile(target)->armor = 0;
+  instance->profile(target)->status.shock_until = instance->elapsed() + 2;
+  const auto hit = [&](core::LifeId life) {
+    const auto summon = instance->spawn_mob(w::Mob::ant_soldier, position, 30, 100);
+    auto* value = instance->profile(summon);
+    value->owner = owner;
+    value->owner_life = life;
+    value->damage = 15;
+    value->status.shock_until = instance->elapsed() + 2;
+    instance->bodies().find(target)->position = position;
+    instance->step(0.05);
+  };
+  hit(old_life);
+  check(instance->profile(target)->health == 85, "old life earned 15 applied damage credit");
+  instance->enqueue_kill(old_life);
+  instance->step(0.05);
+  instance->enqueue_respawn(connection, old_life);
+  instance->step(0.05);
+  check(player(*instance).life != old_life, "ordinary respawn creates a fresh owner life");
+  instance->profile(target)->health = 11;
+  hit(player(*instance).life);
+  check(std::ranges::any_of(instance->events(), [&](const auto& event) {
+          return event.type == "reward-contribution" && event.entity == target &&
+                 event.owner == owner && event.value == 11;
+        }), "only post-respawn damage counts toward the surviving mob reward");
+}
+
 void summon_body_contacts() {
   auto instance = make_world();
   const auto owner = player(*instance).account;
@@ -653,7 +850,7 @@ void summon_body_contacts() {
     }
     for (const auto ally : friends) {
       check(peaceful->profile(ally)->health == 100,
-            "summons sharing or differing in owner do not damage each other");
+            "summons in this PvE world do not damage each other");
     }
     for (std::size_t index = 0; index < wild.size(); ++index) {
       check(peaceful->profile(wild[index])->health == 100,
@@ -671,6 +868,30 @@ void summon_body_contacts() {
   check((peaceful->bodies().find(wild[0])->position -
          peaceful->bodies().find(wild[1])->position).length() >= 60,
         "wild mobs fully separate over successive ticks");
+}
+
+void sandstorm_phase_retains_contact_damage() {
+  auto instance = make_world();
+  const auto center = instance->spawn_point() + core::Vec2{300, 0};
+  const auto sandstorm = instance->spawn_mob(w::Mob::sandstorm, center, 30, 1000);
+  instance->profile(sandstorm)->owner = player(*instance).account;
+  instance->profile(sandstorm)->owner_life = player(*instance).life;
+  instance->profile(sandstorm)->damage = 15;
+  const auto target = instance->spawn_mob(w::Mob::ant_worker, center, 30, 1000);
+  instance->profile(target)->damage = 7;
+  for (const auto entity : {sandstorm, target}) {
+    instance->profile(entity)->armor = 0;
+    instance->profile(entity)->status.shock_until = instance->elapsed() + 2;
+  }
+  for (unsigned tick = 1; tick <= 4; ++tick) {
+    instance->step(0.05);
+    check(instance->bodies().find(sandstorm)->position == center &&
+              instance->bodies().find(target)->position == center,
+          "Sandstorm keeps phasing through a stationary non-flower contact");
+    check(instance->profile(sandstorm)->health == 1000 - 7 * tick &&
+              instance->profile(target)->health == 1000 - 15 * tick,
+          "phasing Sandstorm and wild mob retain one damage exchange per touching tick");
+  }
 }
 
 void retaliation_targets_current_owner() {
@@ -695,13 +916,17 @@ void retaliation_targets_current_owner() {
       }
       instance->enqueue_join(core::AccountId(2), core::ConnectionId(2));
       instance->enqueue_fixture("empty");
+      instance->enqueue_loadout(core::AccountId(1), {});
+      instance->enqueue_loadout(core::AccountId(2), {});
       instance->step(0.05);
       const auto origin = instance->spawn_point();
       const auto mob_position = origin + core::Vec2{300, 0};
       const auto bystander = instance->players().find_account(core::AccountId(2))->body;
       instance->bodies().find(bystander)->position = mob_position + core::Vec2{0, 150};
+      instance->profile(bystander)->knockback = {};
       if (owner_state == OwnerState::alive || owner_state == OwnerState::respawned) {
         instance->bodies().find(player(*instance).body)->position = origin;
+        instance->profile(player(*instance).body)->knockback = {};
       }
       const auto mob = instance->spawn_mob_from_catalog(
           w::Mob::ant_worker, w::Rarity::common, mob_position);
@@ -738,9 +963,13 @@ void pursuit_determinism_and_event_bounds() {
   auto second = make_world();
   const auto start = first->bodies().find(player(*first).body)->position;
   // Beetles are aggressive at every rarity, so an idle flower is a valid target
-  // without a provocation step.
+  // without a provocation step. Start both facing the target: the calibrated
+  // 1.4 rad/s turn limit otherwise needs over two seconds to reverse a beetle
+  // spawned facing away, independently of whether target acquisition succeeded.
   const auto mob = first->spawn_mob(w::Mob::beetle, start + core::Vec2{300, 0}, 30, 60);
-  second->spawn_mob(w::Mob::beetle, start + core::Vec2{300, 0}, 30, 60);
+  const auto second_mob = second->spawn_mob(w::Mob::beetle, start + core::Vec2{300, 0}, 30, 60);
+  first->bodies().find(mob)->facing = {-1, 0};
+  second->bodies().find(second_mob)->facing = {-1, 0};
   const auto before = first->bodies().find(mob)->position;
   step(*first, 10);
   step(*second, 10);
@@ -768,7 +997,9 @@ void pursuit_determinism_and_event_bounds() {
 
 int main() {
   try {
+    official_type_labels_and_neutral_combat();
     catalog_enum_rarity_lifecycle();
+    independent_drop_batches_and_retry();
     collision_death_recharge_and_pickup();
     petals_follow_all_movement();
     depleted_petal_recharge();
@@ -778,7 +1009,9 @@ int main() {
     sparse_equipment_orbit();
     continuous_contacts_knockback_and_death_life();
     summon_body_contacts();
+    ordinary_respawn_clears_mob_credit();
     summon_pursuit_and_mjolnir();
+    sandstorm_phase_retains_contact_damage();
     retaliation_targets_current_owner();
     pursuit_determinism_and_event_bounds();
   } catch (const std::exception& error) {

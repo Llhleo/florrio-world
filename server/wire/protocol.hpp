@@ -35,6 +35,7 @@ inline constexpr std::uint32_t exit_status = 41U;
 inline constexpr std::uint32_t fingerprint = 100U;
 inline constexpr std::uint32_t continue_after_death = 57U;
 inline constexpr std::uint32_t chat = 74U;
+inline constexpr std::uint32_t chat_command = 56U;  // 367f7f58 f2028: one C string.
 inline constexpr std::uint32_t reset_talents = 13U;
 inline constexpr std::uint32_t passkey_challenge = 3U;
 inline constexpr std::uint32_t passkey_create = 89U;
@@ -62,6 +63,7 @@ inline constexpr std::uint32_t passkey_failed = 84U;
 
 namespace entity_field {
 inline constexpr std::uint32_t flower_flags = 15U;
+inline constexpr std::uint32_t orbit_speed = 19U;
 inline constexpr std::uint32_t gaze = 14U;
 inline constexpr std::uint32_t talents = 25U;
 inline constexpr std::uint32_t equipment = 22U;

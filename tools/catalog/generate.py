@@ -80,17 +80,19 @@ PROJECTILE_PETALS = {
     "broccoli",
 }
 HEAL_PETALS = {"rose", "dahlia"}
-# Boundary-validated full entity records in both Ant-Hell and Garden. These
-# display radii stay constant across the rarities actually observed; see
-# docs/protocol/evidence/garden-recording-audit.json. Unobserved petals retain
-# their existing local fallback until a full record proves their radius.
+# The display radii in the Garden, Ant-Hell and Sewers recordings stay
+# constant across the observed rarities; using them for unobserved tiers is
+# a local extrapolation. See docs/catalog.md for the source and scope.
 PETAL_RADIUS = {
     "ant_egg": 14.0,
     "basic": 10.0,
     "basil": 13.0,
+    "battery": 10.0,
     "beetle_egg": 16.0,
     "bone": 14.0,
     "bubble": 12.0,
+    "bulb": 5.0,
+    "bur": 9.0,
     "cactus": 15.0,
     "clover": 10.0,
     "cog": 13.0,
@@ -100,6 +102,7 @@ PETAL_RADIUS = {
     "cotton": 14.0,
     "dahlia": 7.0,
     "default": 16.0,
+    "dust": 7.0,
     "electric_web": 10.0,
     "fang": 10.0,
     "faster": 7.0,
@@ -118,6 +121,7 @@ PETAL_RADIUS = {
     "magnet": 16.0,
     "mecha_missile": 10.0,
     "missile": 10.0,
+    "nazar": 10.0,
     "orange": 12.0,
     "orb": 9.0,
     "peas": 7.0,
@@ -128,12 +132,15 @@ PETAL_RADIUS = {
     "rock": 14.0,
     "root": 10.0,
     "rose": 10.0,
+    "rubber": 12.0,
     "sand": 5.0,
     "shell": 12.0,
     "shovel": 10.0,
     "soil": 10.0,
+    "sponge": 12.0,
     "stinger": 7.0,
     "talisman": 10.0,
+    "totem": 13.0,
     "triangle": 10.0,
     "uranium": 12.0,
     "wing": 15.0,
@@ -155,7 +162,13 @@ MOB_RADIUS = {"default": 30.0, "rock": 37.5, "bee": 25.0, "ant_baby": 17.5,
               "firefly": 25.0, "firefly_magic": 25.0,
               "termite_baby": 17.5, "termite_worker": 20.0, "termite_soldier": 20.0,
               "termite_overmind": 90.0, "termite_mound": 40.0, "oracle": 70.0,
-              "bush": 60.0}
+              "bush": 60.0,
+              # Compatible Sewers and Desert native recording calibrations.
+              "fly": 14.0, "moth": 15.0, "garbage": 40.0,
+              "cactus": 50.0, "centipede_desert": 35.0,
+              "centipede_desert_body": 35.0, "scorpion": 40.0,
+              "fire_ant_soldier": 20.0, "fire_ant_burrow": 20.0,
+              "sandstorm": 62.5, "beetle_nazar": 40.0}
 STATIONARY_MOBS = {
     "rock", "cactus", "ant_hole", "fire_ant_burrow", "termite_mound", "tomb", "barrel",
     "sponge", "assembler", "dummy",
@@ -219,6 +232,11 @@ def runtime_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
     if poison is not None and poison[1] > 0:
         result.update(poison_total=poison[0], poison_per_second=poison[1],
                       poison_duration_seconds=poison[0] / poison[1])
+    missile_poison = first_pair(attributes, "missile_poison")
+    if missile_poison is not None and missile_poison[1] > 0:
+        result.update(missile_poison_total=missile_poison[0],
+                      missile_poison_per_second=missile_poison[1],
+                      missile_poison_duration_seconds=missile_poison[0] / missile_poison[1])
     rarity_keys = [entry["key"] for entry in RARITIES]
     maximum = attributes.get("max_mob_rarity")
     if isinstance(maximum, list) and len(maximum) == 2 and maximum[0] == "mr":
@@ -359,6 +377,13 @@ def mob_simulation(sid: str) -> dict[str, Any]:
     if sid in ("bubble", "sponge"):
         # Both recordings show instance-dependent radii. Rounded endpoints and
         # uniform sampling are a local fit, not the recovered distribution.
+        result.update(radiusMin=50.0, radiusMax=75.0)
+    if sid == "cactus":
+        # Rounded Common fit to native Desert radii 40.16..59.59.
+        result.update(radiusMin=40.0, radiusMax=60.0)
+    if sid == "sandstorm":
+        # Wild Common fit to native Desert radii 50.01..74.97.
+        # The player's Stick summons intentionally use separate geometry.
         result.update(radiusMin=50.0, radiusMax=75.0)
     if sid == "bush":
         # Jungle Common full records span 41.07..79.61; endpoints/distribution

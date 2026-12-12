@@ -1,6 +1,7 @@
 #include "app/session.hpp"
 #include "app/world_router.hpp"
 #include "core/json.hpp"
+#include "wire/combat_projection.hpp"
 #include "wire/identity.hpp"
 #include "wire/protocol.hpp"
 #include "wire/projection.hpp"
@@ -8,6 +9,7 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -76,7 +78,73 @@ struct Client {
     send(wire::Writer{}.u8(transport::client_world_receipt).varuint(0).varuint(tick).bytes);
   }
   core::JsonValue state() const { return core::parse_json(session.diagnostic()); }
+  bool contains_record(const app::Bytes& value) const {
+    return std::any_of(decoded.begin(), decoded.end(), [&](const auto& frame) {
+      return !frame.empty() && frame.front() == transport::world_snapshot &&
+             std::search(frame.begin(), frame.end(), value.begin(), value.end()) != frame.end();
+    });
+  }
 };
+
+void automatic_portal_projection(florr::store::Guests& guests, const std::filesystem::path& root) {
+  auto catalog = std::make_shared<world::WorldCatalog>(
+      world::WorldCatalog::load(root / "data/catalog/catalog.json"));
+  world::WorldInstance garden(
+      core::WorldInstanceId(1),
+      world::GardenMap::load(root / "data/maps/world/garden.compiled.json"), 1, catalog);
+  app::WorldRouter router(garden, catalog);
+  router.load_maps(root / "data/maps/index.json");
+  app::Sessions sessions(guests, &garden, "w3-portal-charge-test", &router);
+  Client client(sessions);
+  auto acknowledge = [&] {
+    client.receipt(static_cast<std::uint32_t>(client.state().at("tick").as_integer()));
+  };
+  client.hello(guests.identify("").token);
+  client.send(request(1, client_command::ready, {1}));
+  garden.enqueue_fixture("empty");
+  router.step(.05);
+  client.tick();
+  acknowledge();
+  const auto account = client.session.account();
+  const auto before = *garden.players().find_account(account);
+  constexpr std::uint32_t handle = 32769;
+  check(router.position_at_warp(account, 113), "Cannot place flower in Garden sewer entrance");
+  router.step(.05);
+  client.tick();
+  const auto view = *garden.view(before.body);
+  check((view.appearance_flags & 32u) &&
+            client.contains_record(wire::player_face_delta(handle, view.attack, view.defend,
+                view.facing, view.appearance_flags)),
+        "Live source charge did not preserve flags while publishing the original spin bit");
+  acknowledge();
+  for (int i = 0; i < 19; ++i) router.step(.05);
+  check(router.world_for(account) == &garden, "Automatic source charge ended early");
+  const auto offset = core::Vec2{17411, 38604};
+  garden.bodies().find(before.body)->position = offset;
+  router.step(.05);
+  const auto operation = std::find_if(router.operations().begin(), router.operations().end(),
+      [&](const auto& entry) { return entry.second.account == account && entry.second.committed(); });
+  check(operation != router.operations().end() && operation->second.source_spin_completed &&
+            (operation->second.source_position - offset).length() > .001,
+        "Transfer did not keep the final authoritative source position");
+  const auto end = operation->second.source_position;
+  client.tick(); // No wall-clock sleep: this tick must start fading immediately.
+  const auto position = wire::position_delta(
+      {handle, static_cast<float>(end.x), static_cast<float>(end.y), static_cast<float>(view.radius), 0, "", 0});
+  check(router.world_for(account)->map().map_id() == "sewers" &&
+            client.contains_record(position) &&
+            client.contains_record(wire::warp_departure_delta(handle)),
+        "Automatic transfer did not depart at the final authoritative position without replaying spin");
+  acknowledge();
+  check(router.operations().at(operation->first).phase == app::TransferPhase::active,
+        "Automatic departure receipt improperly confirmed the destination");
+  std::this_thread::sleep_for(std::chrono::milliseconds(1070));
+  client.tick();
+  acknowledge();
+  check(router.operations().at(operation->first).phase == app::TransferPhase::completed,
+        "Automatic transfer did not complete when the destination baseline was acknowledged");
+}
+
 int main() {
   const auto database =
       std::filesystem::temp_directory_path() /
@@ -88,6 +156,7 @@ int main() {
     {
       florr::store::Guests guests(database);
       token = guests.identify("").token;
+      automatic_portal_projection(guests, root);
       auto catalog = std::make_shared<world::WorldCatalog>(
           world::WorldCatalog::load(root / "data/catalog/catalog.json"));
       world::WorldInstance garden(

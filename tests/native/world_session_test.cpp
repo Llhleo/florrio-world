@@ -1,4 +1,5 @@
 #include "app/session.hpp"
+#include "app/world_router.hpp"
 #include "core/json.hpp"
 #include "core/hash.hpp"
 #include "wire/identity.hpp"
@@ -80,7 +81,7 @@ struct Client {
     std::uint32_t handle{};
     std::uint32_t petal_owner{};
     std::uint32_t counter{};
-    float x{}, y{}, radius{}, zoom{1};
+    float x{}, y{}, radius{}, zoom{1}, orbit_speed{};
     double world_time{};
     double monotonic_time{};
     std::uint32_t mob_type{}, petal_type{}, projectile_source{}, projectile_attachment{}, drop_count{};
@@ -91,6 +92,7 @@ struct Client {
     std::uint16_t actions{}, angle{}, recharge_progress{}, effect_flags{};
     bool full{}, arriving{}, player{}, petal{}, drop{}, native_web{};
     bool flower_pose{}, name_field{}, name_metadata_field{};
+    std::string displayed_name;
     wire::Equipment equipment{};
     wire::TalentBits talents{};
   };
@@ -237,6 +239,9 @@ struct Client {
         case entity_field::radius:
           entity.radius = reader.f32();
           break;
+        case entity_field::orbit_speed:
+          entity.orbit_speed = reader.f32();
+          break;
         case entity_field::view_zoom:
           entity.zoom = reader.f32();
           break;
@@ -268,7 +273,7 @@ struct Client {
           break;
         case entity_field::name:
           entity.name_field = true;
-          (void)reader.cstring();
+          entity.displayed_name = reader.cstring();
           break;
         case entity_field::name_metadata:
           entity.name_metadata_field = true;
@@ -575,9 +580,15 @@ void ready_input_death_continue(w::WorldInstance& world, Client& client) {
               std::accumulate(client.inventory.begin(), client.inventory.end(), std::uint64_t{}) == 6,
           "Initial profile must contain exactly five Common Basic and one Common Rose");
   client.receipt(client.tick);
+  require(!client.session.in_game_publisher(), "Lobby sessions do not count as in-game players");
   require(world.players().records().empty(), "Identification spawned before the original Ready request");
   require(!client.send(requests({{1, client_command::ready, {1}}})).close, "Ready request failed");
   advance(world, client);
+  require(client.session.in_game_publisher(), "Ready primary must count as a player");
+  client.observe(client.session.drain_chat());
+  require(client.notices.size() == 1 && client.notices.front().starts_with("Online: 1 | Your ID: #"),
+          "First login did not receive its private native presence line");
+  client.notices.clear();
   const auto life = sole_player(world).life;
   const auto entity = sole_player(world).body;
   const auto handle = client.diagnostic().at("entityHandle").as_integer();
@@ -586,11 +597,13 @@ void ready_input_death_continue(w::WorldInstance& world, Client& client) {
               client.diagnostic().at("life").as_integer() == static_cast<std::int64_t>(life.value()),
           "Ready did not join the real world and bind projection to its life");
 
+  require(client.entities.at(handle).orbit_speed == 2.5f, "initial orbit speed");
   client.send(requests({{2, client_command::input, input(0, 100, 5)}}));
   advance(world, client);
   require(world.bodies().find(entity)->position.x > before.x && sole_player(world).attack &&
               client.request_ack == 2,
           "Command 2 did not affect only the authoritative controlled body");
+  require(client.entities.at(handle).orbit_speed == .75f, "accepted minimum dial input");
   const auto after_packet = world.bodies().find(entity)->position;
   advance(world, client);
   const auto held = world.bodies().find(entity)->position;
@@ -614,6 +627,7 @@ void ready_input_death_continue(w::WorldInstance& world, Client& client) {
   // Continue queues empty requests 91 and 16, which can reach different ticks.
   client.send(requests({{4, client_command::continue_after_death, {}}}));
   advance(world, client);
+  require(!client.session.in_game_publisher(), "A departed player is not counted");
   require(client.request_ack == 4 && !client.diagnostic().at("playing").as_bool() &&
               sole_player(world).phase == sim::PlayerPhase::departed && !world.bodies().find(entity),
           "Continue did not immediately leave the dead life and return to Ready");
@@ -635,6 +649,7 @@ void ready_input_death_continue(w::WorldInstance& world, Client& client) {
               reborn != entity && world.profile(reborn)->health == world.profile(reborn)->max_health &&
               client.diagnostic().at("entityHandle").as_integer() == handle + 32768,
           "Ready did not create a new full-health life after Continue");
+  require(client.session.drain_chat().frames.empty(), "Death/Continue respawn repeated login summary");
   const auto reborn_position = world.bodies().find(reborn)->position;
   client.send(requests({{3, client_command::input, input(0, 100, 5)}}));
   advance(world, client);
@@ -646,6 +661,69 @@ void ready_input_death_continue(w::WorldInstance& world, Client& client) {
   advance(world, client);
   require(world.bodies().find(reborn)->position == reborn_position,
           "A delayed old LifeId input acquired the new body");
+}
+
+// Exercise the production Session/request/codec path. Synthetic player IDs
+// may be public; a private database key, even when supplied as a target, is not.
+void scoped_guest_social(const std::filesystem::path& path) {
+  florr::store::Guests guests(path);
+  const auto root = std::filesystem::path(WORLD_SOURCE_ROOT);
+  w::WorldInstance garden_world(core::WorldInstanceId(1),
+      w::GardenMap::load(root / "data/maps/world/garden.compiled.json"), 1, content_catalog());
+  app::WorldRouter router(garden_world, content_catalog());
+  router.load_maps(root / "data/maps/index.json");
+  app::Sessions sessions(guests, &garden_world, "scoped-chat", &router);
+  Client alice(sessions), bob(sessions), muted(sessions), distant(sessions), observer(sessions);
+  std::size_t online{};
+  const auto prepare = [&](Client& client, const char* name, bool desert = false, bool quiet = false) {
+    const auto token = guests.identify("").token;
+    require(guests.set_name(token, name).committed, "Synthetic social nickname not set");
+    if (desert) guests.save_world_progress(token, {"desert", "", ""});
+    if (quiet) require(guests.save_settings(token, "quiet", {}, {}, {{14,false},{15,false}}).committed,
+                       "Synthetic recipient preferences not set");
+    client.identify(token);
+    client.receipt(client.tick);
+    client.send(requests({{1, client_command::ready, {1}}}));
+    router.step(0.05);
+    client.publish();
+    client.observe(client.session.drain_chat());
+    const auto line = "Online: " + std::to_string(++online) + " | Your ID: #" +
+                      std::to_string(guests.public_player_id(token));
+    require(client.notices == std::vector<std::string>{line}, "Map boundaries/mutes altered login count");
+    client.notices.clear();
+  };
+  prepare(alice, "Alice"); prepare(bob, "Bob"); prepare(muted, "Quiet", false, true);
+  prepare(distant, "Desert", true); prepare(observer, "Observer");
+  require(alice.session.active_world() == bob.session.active_world() &&
+              distant.session.active_world() != bob.session.active_world(),
+          "Wrong-world isolation fixture did not enter separate maps");
+  const auto post = [](Client& c, std::string_view msg, unsigned channel, std::string target) {
+    c.send(requests({{2, client_command::chat, wire::Writer{}.cstring(msg).varuint(channel).cstring(target).bytes}}));
+  };
+  const auto drain = [](Client& c) {
+    c.observe(c.session.drain_chat());
+    auto result = std::move(c.notices); c.notices.clear(); return result;
+  };
+  const auto contains = [](const auto& lines, const auto& text) {
+    return std::ranges::any_of(lines, [&](const auto& line){return line.find(text) != std::string::npos;});
+  };
+  post(alice, "<hello>", 3, "bOB");
+  require(contains(drain(bob), "Whisper from Alice") && contains(drain(alice), "[hello]") &&
+          drain(muted).empty() && drain(distant).empty() && drain(observer).empty(),
+          "Private chat must reach only named recipient and sender, with literal markup");
+  post(distant, "not-across-maps", 3, "#" + std::to_string(guests.public_player_id(bob.identity)));
+  require(contains(drain(distant), "unavailable") && drain(bob).empty(),
+          "Remote-map guest received private message or target existence was disclosed");
+  post(bob, "!map map-test", 0, "");
+  require(contains(drain(alice), "map-test") && contains(drain(observer), "map-test") &&
+          contains(drain(bob), "map-test") && drain(muted).empty() && drain(distant).empty(),
+          "Map chat must honor map scope and recipient preferences");
+  post(observer, "never-a-token", 3, alice.identity);
+  require(contains(drain(observer), "unavailable") && drain(alice).empty(),
+          "Private key was accepted as a public chat address");
+  post(muted, "quiet-message", 3, "Alice");
+  require(contains(drain(muted), "unavailable") && drain(alice).empty(),
+          "Disabled whispers allowed outgoing chat");
 }
 
 void player_face_visibility(const std::filesystem::path& path) {
@@ -716,7 +794,9 @@ void projection_arrivals(const std::filesystem::path& path) {
   for (const auto& [handle, entity] : client.entities) {
     if (!entity.petal) continue;
     const auto distance = std::hypot(entity.x - player.x, entity.y - player.y);
-    require(entity.full && distance > 0 && distance < 65,
+    // The single native spring interval can overshoot the 65-unit target
+    // slightly at 50 ms. Check first-snapshot motion and a bounded release.
+    require(entity.full && distance > 0 && distance < 75,
             "New petal did not leave the flower center on its spring path");
     petals.push_back(handle);
   }
@@ -746,9 +826,9 @@ void projection_arrivals(const std::filesystem::path& path) {
   const auto visible_mob = std::ranges::find_if(client.entities, [](const auto& entry) {
     return entry.second.mob_type == w::client_mob(w::Mob::rock);
   });
-  require(visible_mob != client.entities.end() && visible_mob->second.render_layer == 12 &&
+  require(visible_mob != client.entities.end() && visible_mob->second.render_layer == 9 &&
               visible_mob->second.health == 255 && visible_mob->second.health_flags == 2,
-          "Living mobs must render above loot with native health bars");
+          "Recorded Rock layer 9 must retain the native health bar");
   const auto mob_handle = visible_mob->first;
   world.profile(mob)->health = 0;
   advance(world, client);
@@ -758,6 +838,30 @@ void projection_arrivals(const std::filesystem::path& path) {
           "A dying mob must clear its bar in the same update that starts its native fade");
   for (int tick = 0; tick < 9; ++tick) advance(world, client);
   require(!client.entities.contains(mob_handle), "The faded mob must release its wire handle");
+
+  const auto fish = world.spawn_mob_from_catalog(w::Mob::silverfish, w::Rarity::common,
+                                                  position + core::Vec2{300, 0});
+  world.profile(fish)->status.shock_until = world.elapsed() + 10;
+  advance(world, client);
+  const auto find_mob = [&](w::Mob kind) {
+    return std::ranges::find_if(client.entities, [&](const auto& entry) {
+      return entry.second.mob_type == w::client_mob(kind);
+    });
+  };
+  const auto carrier = find_mob(w::Mob::silverfish);
+  const auto bag = find_mob(w::Mob::garbage);
+  require(carrier != client.entities.end() && bag != client.entities.end() &&
+              bag->second.projectile_attachment == carrier->first && bag->second.render_layer == 9 &&
+              std::abs(bag->second.x - 70) < 1e-4 && std::abs(bag->second.y) < 1e-4,
+          "Held Garbage must identify its carrier and send local, not world, coordinates");
+  const auto bag_handle = bag->first;
+  world.erase_entity(fish);
+  advance(world, client);
+  const auto& released = client.entities.at(bag_handle);
+  require(released.projectile_attachment == 0 &&
+              std::hypot(released.x - position.x, released.y - position.y) > 100 &&
+              std::hypot(released.x - position.x, released.y - position.y) < 500,
+          "Garbage must survive its carrier and return to world coordinates in the same snapshot");
 }
 
 void petal_damage_feedback(const std::filesystem::path& path) {
@@ -796,20 +900,15 @@ void petal_damage_feedback(const std::filesystem::path& path) {
   }
   require(petal_handle && mob_handle, "Combat targets were not projected before their collision");
 
-  for (const double expected : {7.0, 2.0}) {
-    client.hit_flashes.clear();
-    client.damage_numbers.clear();
-    // The slotless contact fixture is pushed out on each hit. Force a new
-    // overlap so this test continues to isolate native damage feedback.
-    world.bodies().find(petal)->position = point;
-    advance(world, client);
-    require(client.damage_numbers.size() == 1 && client.damage_numbers.contains(mob_handle) &&
-                std::abs(client.damage_numbers.at(mob_handle) - expected) < 1e-6,
-            "Only the mob must receive a damage number, using scaled damage after armor");
-    require(std::ranges::find(client.hit_flashes, petal_handle) != client.hit_flashes.end() &&
-                std::ranges::find(client.hit_flashes, mob_handle) != client.hit_flashes.end(),
-            "Petal and mob damage must retain their native hit flash");
-  }
+  advance(world, client);
+  // These two durability-scaled hits now happen in one collision exchange;
+  // the protocol must keep their order instead of merging the two numbers.
+  require(client.damage_numbers.size() == 1 && client.damage_hits.contains(mob_handle) &&
+              client.damage_hits.at(mob_handle) == std::vector<double>{7.0, 2.0},
+          "Only the mob must receive the two scaled contact hits in order");
+  require(std::ranges::find(client.hit_flashes, petal_handle) != client.hit_flashes.end() &&
+              std::ranges::find(client.hit_flashes, mob_handle) != client.hit_flashes.end(),
+          "Petal and mob damage must retain their native hit flash");
   require(!world.profile(petal) && (client.entities.at(petal_handle).style_flags & 1),
           "A broken petal must fade without receiving a damage number on its last hit");
   client.hit_flashes.clear();
@@ -835,8 +934,8 @@ void petal_damage_feedback(const std::filesystem::path& path) {
   lightning->orbit = true;
   lightning->damage = 20;
   advance(world, client);
-  require(client.damage_kinds.at(mob_handle) == std::vector<std::uint8_t>{2},
-          "Mjolnir contact must use native blue kind 2");
+  require(client.damage_kinds.at(mob_handle) == std::vector<std::uint8_t>{2, 2, 2},
+          "Every hit in the Mjolnir contact must use native blue kind 2");
 }
 
 void recorded_damage_feedback(const std::filesystem::path& directory) {
@@ -870,10 +969,12 @@ void recorded_damage_feedback(const std::filesystem::path& directory) {
     std::vector<core::EntityId> sources;
     for (const double damage : {sample.damage, sample.second_damage}) {
       if (damage <= 0) continue;
-      const auto petal = world.spawn_entity(w::EntityKind::petal, "Basic", point, 3, 100,
+      // Glass's cooldown gives one hit per source, isolating the wire
+      // fixtures from the separately tested durability contact exchange.
+      const auto petal = world.spawn_entity(w::EntityKind::petal, "Glass", point, 3, 100,
                                            player.account, player.life);
       auto* source = world.profile(petal);
-      source->petal = w::Petal::basic;
+      source->petal = w::Petal::glass;
       source->orbit = true;
       sources.push_back(petal);
     }
@@ -1036,6 +1137,7 @@ void recorded_native_projection(const std::filesystem::path& path) {
       [](const auto& entry) { return entry.second.native_web &&
           entry.second.native_web_flags == 0 && entry.second.render_layer == 2; });
   require(web != client.entities.end() && !web->second.petal &&
+              web->second.arriving &&
               web->second.native_web_flags == 0 && web->second.style_flags == 8 &&
               client.entities.at(web->second.projectile_source).mob_type == 21,
           "Spider Web did not install native component 28 and its source");
@@ -1045,6 +1147,7 @@ void recorded_native_projection(const std::filesystem::path& path) {
       [](const auto& entry) { return entry.second.native_web &&
           entry.second.native_web_flags == 3 && entry.second.render_layer == 2; });
   require(electric_web != client.entities.end() && !electric_web->second.petal &&
+              electric_web->second.arriving &&
               electric_web->second.style_flags == 8 &&
               electric_web->second.projectile_source == player_handle &&
               std::abs(electric_web->second.radius - 70) < 0.0001,
@@ -1091,7 +1194,7 @@ void recorded_native_projection(const std::filesystem::path& path) {
   }
 }
 
-void web_flight_projection(const std::filesystem::path& path) {
+void web_flight_projection(const std::filesystem::path& path, w::Petal kind) {
   florr::store::Guests guests(path);
   w::WorldInstance world(core::WorldInstanceId(31), garden(), 37, content_catalog());
   world.enqueue_fixture("empty");
@@ -1106,34 +1209,46 @@ void web_flight_projection(const std::filesystem::path& path) {
   world.enqueue_loadout(player.account, {});
   advance(world, client);
   const auto center = world.bodies().find(player.body)->position;
-  const auto petal = world.spawn_petal_from_catalog(player.life, w::Petal::web,
+  const auto petal = world.spawn_petal_from_catalog(player.life, kind,
       w::Rarity::ultra, center + core::Vec2{58, 0}, 58, 0);
   for (unsigned tick = 0; tick < 12; ++tick) advance(world, client);
   const auto orbiting = std::find_if(client.entities.begin(), client.entities.end(),
-      [](const auto& entry) { return entry.second.petal_type == 20; });
+      [kind](const auto& entry) { return entry.second.petal_type == w::client_petal(kind); });
   require(orbiting != client.entities.end(), "Web petal did not reach the native consumer");
   const auto handle = orbiting->first;
+  auto previous = core::Vec2{orbiting->second.x, orbiting->second.y};
   const auto flower_handle =
       static_cast<std::uint32_t>(client.diagnostic().at("entityHandle").as_integer());
   client.send(requests({{2, client_command::input, input(0, 0, 5)}}));
   advance(world, client);
   require(world.profile(petal) && world.profile(petal)->web_flight &&
               client.entities.contains(handle) && client.entities.at(handle).petal &&
-              client.entities.at(handle).petal_type == 20 &&
+              client.entities.at(handle).petal_type == w::client_petal(kind) &&
               client.entities.at(handle).petal_owner == flower_handle &&
               !client.entities.at(handle).projectile_type &&
               !client.entities.at(handle).native_web,
           "Web flight changed its original petal handle, descriptor or owner");
-  for (unsigned tick = 0; tick < 22; ++tick) advance(world, client);
+  for (unsigned tick = 0; tick < 4; ++tick) {
+    const auto& flying = client.entities.at(handle);
+    const auto position = core::Vec2{flying.x, flying.y};
+    require((position - previous).length() > 1 &&
+                std::none_of(client.entities.begin(), client.entities.end(),
+                    [](const auto& entry) { return entry.second.native_web; }),
+            "Web skipped its visible flight and immediately deployed a ground net");
+    previous = position;
+    advance(world, client);
+  }
+  for (unsigned tick = 0; tick < 18; ++tick) advance(world, client);
   const auto ground = std::find_if(client.entities.begin(), client.entities.end(),
-      [](const auto& entry) { return entry.second.native_web &&
-          entry.second.native_web_flags == 1; });
+      [kind](const auto& entry) { return entry.second.native_web &&
+          entry.second.native_web_flags == (kind == w::Petal::electric_web ? 3 : 1); });
   require(!world.profile(petal) && ground != client.entities.end() &&
               ground->first != handle && !ground->second.petal &&
+              ground->second.arriving &&
               ground->second.projectile_source == flower_handle &&
               ground->second.render_layer == 2 && ground->second.style_flags == 8 &&
               std::abs(ground->second.radius - 200) < 1e-5,
-          "Landed Ultra Web lost its separate native ground component, radius or flower source");
+          "Landed Ultra Web lost its native unfolding animation, ground component or flower source");
 }
 
 void ant_hole_overlap_layers(const std::filesystem::path& path) {
@@ -1206,6 +1321,23 @@ void mecha_flower_projection_has_no_player_nameplate(const std::filesystem::path
   require(owner.flower_pose && owner.player && owner.name_field && owner.name_metadata_field &&
               owner.render_layer == 16,
           "Real players must retain their native nameplate and equipment");
+  const auto actor_label = "Local guest · #" + std::to_string(guests.public_player_id(actor.identity));
+  require(owner.displayed_name == actor_label && owner.displayed_name.find(actor.identity) == std::string::npos,
+          "Player nameplate exposes the same public ID as the admin panel, never the login token");
+
+  Client observer(sessions);
+  observer.identify();
+  observer.receipt(observer.tick);
+  observer.send(requests({{1, client_command::ready, {1}}}));
+  advance(world, observer);
+  const auto observer_handle = static_cast<std::uint32_t>(observer.diagnostic().at("entityHandle").as_integer());
+  require(observer.entities.at(observer_handle).displayed_name ==
+              "Local guest · #" + std::to_string(guests.public_player_id(observer.identity)),
+          "The second flower displays its own public ID");
+  require(std::ranges::any_of(observer.entities, [&](const auto& entry) {
+            return entry.first != observer_handle && entry.second.player &&
+                   entry.second.displayed_name == actor_label;
+          }), "The same flower displays its ID for nearby players, not the viewer's ID");
 }
 
 void dandelion_attachment_projection(const std::filesystem::path& path) {
@@ -1472,6 +1604,120 @@ void replacement_pickup_resume(const std::filesystem::path& path, std::string& i
               world.players().live_count() == 1 && guests.inventory(identity)[1].count == 1 &&
               guests.inventory(identity)[0].count == 5,
           "Physical recovery changed life ownership or duplicated an already committed pickup");
+}
+
+void drop_merge_projection(const std::filesystem::path& path) {
+  florr::store::Guests guests(path);
+  w::WorldInstance world(core::WorldInstanceId(25), garden(), 37, content_catalog());
+  world.enqueue_fixture("empty");
+  world.step(.05);
+  app::Sessions sessions(guests, &world);
+  world.set_pickup_handler([&](auto account, const auto& drop) {
+    return sessions.commit_pickup(account, drop);
+  });
+  Client client(sessions);
+  client.identify();
+  client.send(requests({{1, client_command::ready, {1}}}));
+  advance(world, client);
+  const auto player = sole_player(world);
+  const auto origin = world.bodies().find(player.body)->position + core::Vec2{300, 0};
+  const auto source = world.spawn_drop(w::Petal::basic, w::Rarity::unusual, origin, player.life);
+  const auto target = world.spawn_drop(w::Petal::basic, w::Rarity::unusual,
+                                       origin + core::Vec2{80, 0}, player.life, 2);
+  advance(world, client);
+  const auto handle_at = [&](core::Vec2 position) {
+    const auto found = std::ranges::find_if(client.entities, [&](const auto& entry) {
+      return entry.second.drop && entry.second.x == static_cast<float>(position.x) &&
+          entry.second.y == static_cast<float>(position.y);
+    });
+    require(found != client.entities.end(), "Cannot find the native ground card");
+    return found->first;
+  };
+  const auto source_handle = handle_at(origin);
+  const auto target_handle = handle_at(origin + core::Vec2{80, 0});
+  world.step(.6);
+  client.publish();
+  require(!world.view(source) && world.view(target)->drop_count == 3 &&
+              client.entities.at(target_handle).drop_count == 3 &&
+              client.entities.at(source_handle).collected == 1 &&
+              client.entities.at(source_handle).x == client.entities.at(target_handle).x &&
+              client.entities.at(source_handle).y == client.entities.at(target_handle).y &&
+              guests.pickup_count() == 0,
+          "Merging must publish a count delta and native card flight without an inventory claim");
+  world.bodies().find(player.body)->position = world.view(target)->position;
+  advance(world, client);
+  require(guests.pickup_count() == 1 && world.drops().empty() &&
+              client.entities.at(target_handle).collected == 1 &&
+              client.entities.at(target_handle).drop_count == 3 &&
+              client.entities.at(source_handle).collected == 1,
+          "Collecting a merge target during its source's flight must credit the stack exactly once");
+  require(client.inventory[11] == 3, "The durable inventory must contain all merged copies");
+
+  const auto next_origin = world.bodies().find(player.body)->position + core::Vec2{300, 0};
+  world.spawn_drop(w::Petal::basic, w::Rarity::unusual, next_origin, player.life, 2);
+  const auto next_target = world.spawn_drop(w::Petal::basic, w::Rarity::unusual,
+      next_origin + core::Vec2{80, 0}, player.life, 4);
+  advance(world, client);
+  const auto next_handle = handle_at(next_origin + core::Vec2{80, 0});
+  world.step(.6);
+  world.bodies().find(player.body)->position = world.view(next_target)->position;
+  world.step(.05);
+  client.publish();
+  require(client.entities.at(next_handle).collected == 1 &&
+              client.entities.at(next_handle).drop_count == 6 &&
+              client.inventory[11] == 9 && guests.pickup_count() == 2,
+          "Merge and pickup between projections must retain the final native and durable quantity");
+}
+
+void egg_summon_slot_projection(const std::filesystem::path& path, w::Petal kind) {
+  florr::store::Guests guests(path);
+  w::WorldInstance world(core::WorldInstanceId(47), garden(), 43, content_catalog());
+  world.enqueue_fixture("empty");
+  world.step(.05);
+  app::Sessions sessions(guests, &world);
+  Client client(sessions);
+  client.identify();
+  const auto type = w::client_petal(kind);
+  require(guests.pickup(client.identity, "egg", type, 0, 1).committed, "Cannot seed Egg equipment");
+  const auto equipment = wire::Writer{}.u8(0).varuint(type).u8(0).bytes;
+  client.send(requests({{1, client_command::equip_from_inventory, equipment},
+                        {2, client_command::ready, {1}}}));
+  advance(world, client);
+  const auto life = sole_player(world).life;
+  for (const auto& egg : world.petal_states()) {
+    if (egg.loadout_slot == 0) world.profile(egg.entity)->health = 0;
+  }
+  advance(world, client);
+  std::vector<core::EntityId> summons;
+  for (const auto& entity : world.visible_entities()) {
+    auto* value = world.profile(entity.id);
+    if (value->kind == w::EntityKind::mob && value->owner_life == life) {
+      summons.push_back(entity.id);
+      value->health = value->max_health * .5;
+    }
+  }
+  require(summons.size() == (kind == w::Petal::ant_egg ? 4u : 1u), "Egg projection lacks hatchlings");
+  advance(world, client);
+  const auto slot = std::find_if(client.entities.begin(), client.entities.end(),
+      [](const auto& entry) {
+        return entry.second.petal_slot == 0 && entry.second.petal_health == 128;
+      });
+  require(slot != client.entities.end() && slot->second.recharge_progress == 65535,
+          "The original slot protocol must show hatchling health with a full ready mask");
+  const auto handle = slot->first;
+  for (const auto id : summons) world.profile(id)->health = 0;
+  advance(world, client);
+  require(client.entities.at(handle).recharge_progress == 0 && world.drops().empty(),
+          "Hatchling death must start native slot recharge without creating drops");
+  advance(world, client);
+  require(client.entities.at(handle).recharge_progress > 0 &&
+              client.entities.at(handle).recharge_progress < 65535,
+          "Native Egg recharge must advance only after hatchling death");
+  client.send(requests({{3, client_command::unequip_to_inventory, equipment}}));
+  advance(world, client);
+  require(client.entities.at(handle).petal_health == 255 &&
+              client.entities.at(handle).recharge_progress == 65535,
+          "Unequipping must clear the retained native Egg health and recharge state");
 }
 
 void equipment_lifecycle(const std::filesystem::path& path) {
@@ -1976,6 +2222,72 @@ void equipment_visibility(const std::filesystem::path& path) {
           "Reset must clear retained world talent bits for every viewer");
 }
 
+void peer_petal_visibility(const std::filesystem::path& path) {
+  florr::store::Guests guests(path);
+  w::WorldInstance world(core::WorldInstanceId(30), garden(), 53, content_catalog());
+  world.enqueue_fixture("empty");
+  world.step(0.05);
+  app::Sessions sessions(guests, &world);
+  Client owner(sessions), viewer(sessions);
+  owner.identify();
+  viewer.identify();
+  const auto enter = [&](Client& client) {
+    client.receipt(client.tick);
+    client.send(requests({{1, client_command::ready, {1}}}));
+    advance(world, client);
+  };
+  enter(owner);
+  enter(viewer);
+  owner.publish();
+  const auto viewer_handle = viewer.diagnostic().at("entityHandle").as_integer();
+  const auto owner_handle = owner.diagnostic().at("entityHandle").as_integer();
+  const auto petal_count = [](const Client& client, auto flower) {
+    return std::count_if(client.entities.begin(), client.entities.end(), [&](const auto& entry) {
+      return entry.second.petal && entry.second.petal_owner == flower;
+    });
+  };
+  const auto peer_count = [&](const Client& client, auto own_handle) {
+    return std::count_if(client.entities.begin(), client.entities.end(), [&](const auto& entry) {
+      return entry.second.petal && entry.second.petal_owner &&
+          entry.second.petal_owner != own_handle;
+    });
+  };
+  const auto check_hidden = [&](const Client& client, auto own_handle) {
+    require(peer_count(client, own_handle) == 0 && petal_count(client, own_handle) == 5,
+            "Hide Other Petals must remove only the other player's petals");
+    require(std::count_if(client.entities.begin(), client.entities.end(),
+                         [](const auto& e) { return e.second.player; }) == 2,
+            "Hiding petals must preserve both player flowers");
+  };
+  const auto toggle = [&](unsigned seq, bool enabled) {
+    const Bytes payload = wire::Writer{}.varuint(4).varuint(11 ^ tags::xor_mask)
+                              .varuint(1).u8(enabled ? 1 : 0).varuint(tags::end).bytes;
+    require(!viewer.send(requests({{seq, client_command::settings, payload}})).close,
+            "Native peer petal toggle request failed");
+    require(viewer.settings.options.at(11) == enabled &&
+                guests.settings(viewer.identity).options.at(11) == enabled,
+            "Petal visibility preference did not persist");
+    advance(world, viewer);
+  };
+  require(peer_count(viewer, viewer_handle) == 5, "Default must show the other player's petals");
+  for (unsigned seq = 2; seq < 8; seq += 2) {
+    toggle(seq, true);
+    check_hidden(viewer, viewer_handle);
+    owner.publish();
+    require(petal_count(owner, owner_handle) == 5 && peer_count(owner, owner_handle) == 5,
+            "One player's setting affected a different player's view or the world");
+    toggle(seq + 1, false);
+    require(peer_count(viewer, viewer_handle) == 5 && petal_count(viewer, viewer_handle) == 5,
+            "Turning Show back on must restore petal handles without rejoining");
+  }
+  toggle(8, true);
+  Client fresh(sessions);
+  fresh.identify(viewer.identity);
+  require(fresh.settings.options.at(11), "New document did not restore Hide Other Petals");
+  enter(fresh);
+  check_hidden(fresh, fresh.diagnostic().at("entityHandle").as_integer());
+}
+
 void mob_gallery_and_progression(const std::filesystem::path& path) {
   std::string identity;
   {
@@ -2076,28 +2388,34 @@ void restart_profile(const std::filesystem::path& path, const std::string& ident
 int main() {
   try {
     TemporaryDirectory temporary;
+    scoped_guest_social(temporary.path / "scoped-social.sqlite");
     player_face_visibility(temporary.path / "faces.sqlite");
     abandon_and_reenter(temporary.path / "abandon.sqlite");
     const auto database = temporary.path / "world.sqlite";
     std::string identity;
     replacement_pickup_resume(database, identity);
+    drop_merge_projection(temporary.path / "drop-merge.sqlite");
     projection_arrivals(temporary.path / "projection-arrivals.sqlite");
     petal_damage_feedback(temporary.path / "petal-damage-feedback.sqlite");
     recorded_damage_feedback(temporary.path);
     petal_healing_feedback(temporary.path / "petal-healing-feedback.sqlite");
     recorded_native_projection(temporary.path / "recorded-native.sqlite");
-    web_flight_projection(temporary.path / "web-flight.sqlite");
+    web_flight_projection(temporary.path / "web-flight.sqlite", w::Petal::web);
+    web_flight_projection(temporary.path / "electric-web-flight.sqlite", w::Petal::electric_web);
     ant_hole_overlap_layers(temporary.path / "ant-hole-layers.sqlite");
     mecha_flower_projection_has_no_player_nameplate(temporary.path / "mecha-flower.sqlite");
     dandelion_attachment_projection(temporary.path / "dandelion-attachment.sqlite");
     shovel_effect_projection(temporary.path / "shovel.sqlite");
     restart_profile(database, identity);
     equipment_lifecycle(temporary.path / "equipment.sqlite");
+    egg_summon_slot_projection(temporary.path / "beetle-egg.sqlite", w::Petal::beetle_egg);
+    egg_summon_slot_projection(temporary.path / "ant-egg.sqlite", w::Petal::ant_egg);
     saved_loadout_switches(temporary.path / "saved-loadouts.sqlite");
     antennae_visibility(temporary.path / "antennae.sqlite");
     antennae_slow_consumer(temporary.path / "antennae-slow-consumer.sqlite");
     antennae_repeated_switches(temporary.path / "antennae-switches.sqlite");
     root_counter_projection(temporary.path / "root-counter.sqlite");
+    peer_petal_visibility(temporary.path / "peer-petal-visibility.sqlite");
     equipment_visibility(temporary.path / "equipment-visibility.sqlite");
     mob_gallery_and_progression(temporary.path / "gallery.sqlite");
     std::cout

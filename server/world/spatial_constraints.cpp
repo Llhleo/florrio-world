@@ -10,7 +10,8 @@
 namespace florr::world {
 namespace {
 bool solid(const EntityProfile& value) {
-  return value.kind == EntityKind::player || value.kind == EntityKind::mob;
+  return value.kind == EntityKind::player ||
+         (value.kind == EntityKind::mob && value.mob != Mob::fire_ant_burrow);
 }
 bool blocks_body_overlap(const EntityProfile& value) {
   return solid(value) && value.mob != Mob::ant_hole;
@@ -118,15 +119,25 @@ core::EntityId WorldInstance::spawn_mob_near(Mob kind, Rarity rarity, core::Vec2
 }
 
 void WorldInstance::resolve_body_collisions(double dt) {
+  // Positions give average travel, while impacts exchange retained velocity.
+  // Invert the same .992/ms, 125ms kernel used by update_knockback. Sewers
+  // contact tails support this conversion for the steering component too.
+  const double exponent = std::log(.992) * dt * 1000;
+  const double retained_per_travel = std::exp(exponent) / (.125 * -std::expm1(exponent));
   // Repair external attachment/teleport writes independently of contact response.
   std::vector<core::EntityId> misplaced;
-  for (const auto& [id, value] : profiles_) {
-    if (!solid(value)) {
-      continue;
-    }
+  for (auto& [id, value] : profiles_) {
+    if (!solid(value) || (value.mob == Mob::garbage && value.projectile_attached)) continue;
     const auto* body = store_.find(id);
-    if (body && body->alive && !map_->reachable(body->position, value.radius)) {
+    if (!body || !body->alive) continue;
+    if (value.reachable_radius == value.radius && value.reachable_position == body->position) {
+      continue;  // The terrain did not change under this stationary body.
+    }
+    if (!map_->reachable(body->position, value.radius)) {
       misplaced.push_back(id);
+    } else {
+      value.reachable_position = body->position;
+      value.reachable_radius = value.radius;
     }
   }
   // Only a repair needs an index of all solids, including bodies excluded
@@ -142,18 +153,32 @@ void WorldInstance::resolve_body_collisions(double dt) {
       }
     }
   }
+  std::optional<core::QuadTree> terrain_only;
   for (const auto id : misplaced) {
     auto* body = store_.find(id);
     auto* value = profile(id);
     if (!body || !value) continue;
-    if (const auto point = free_near(body->position, value->radius, id, &entity_index_,
-                                     mob_underground(id))) {
+    const bool underground = mob_underground(id);
+    auto point = free_near(body->position, value->radius, id, &entity_index_, underground);
+    const bool crowded_landing = !point;
+    if (!point && value->reachable_radius >= 0 &&
+        map_->reachable(value->reachable_position, value->radius) &&
+        !map_->mob_blocked(value->reachable_position, value->radius)) {
+      point = value->reachable_position;
+    }
+    if (!point) {
+      // No vacant disc: keep terrain/shortcut clearance, then let ordinary
+      // body contacts separate the overlap. Placement failure isn't a death.
+      if (!terrain_only) terrain_only.emplace(map_->bounds());
+      point = free_near(body->position, value->radius, id, &*terrain_only, underground);
+    }
+    if (point) {
       value->knockback_displacement += *point - body->position;
       body->position = *point;
+      value->reachable_position = *point;
+      value->reachable_radius = value->radius;
+      value->separating_crowded_landing = crowded_landing && value->radius < player_radius;
       entity_index_.update(id.slot, core::aabb_around(*point, value->radius));
-    } else if (value->kind == EntityKind::mob) {
-      erase_entity(id);
-      entity_index_.remove(id.slot);
     }
   }
 
@@ -164,6 +189,7 @@ void WorldInstance::resolve_body_collisions(double dt) {
     bool dynamic;
     bool underground;
     bool allied_mob;
+    bool separating_crowded_landing;
   };
   std::vector<ContactBody> bodies;
   std::vector<std::size_t> body_by_slot(
@@ -193,7 +219,7 @@ void WorldInstance::resolve_body_collisions(double dt) {
         (underground && value.mob != Mob::worm) ||
         (value.kind == EntityKind::player && map_->shortcut(body->position))) continue;
     // Fixed bodies participate in contact response without receiving impulses.
-    const bool fixed =
+    const bool fixed = (value.mob == Mob::garbage && value.projectile_attached) ||
         body_solid && (value.map_object != MapObjectKind::none || value.mob == Mob::ant_hole ||
                        value.mob == Mob::rock ||
                        value.mob == Mob::cactus || value.mob == Mob::sponge ||
@@ -201,16 +227,19 @@ void WorldInstance::resolve_body_collisions(double dt) {
                         behavior(value.mob).mechanic("immovable", 0) != 0) ||
                        (value.mob == Mob::worm && !underground));
     const auto velocity = body_solid
-        ? (body->position - value.previous_position - value.knockback_displacement) / dt +
+        ? (body->position - value.previous_position - value.knockback_displacement) *
+              retained_per_travel +
               value.knockback
         : value.kind == EntityKind::petal && !value.web_flight
             ? value.orbit_velocity * 1000 : value.velocity;
     body_by_slot[id.slot] = bodies.size() + 1;
-    bodies.push_back({body, &value, velocity, !fixed, underground, is_allied_mob_body(value)});
+    bodies.push_back({body, &value, velocity, !fixed, underground, is_allied_mob_body(value),
+                      value.separating_crowded_landing});
+    value.separating_crowded_landing = false;  // Renew only while contacts actually push it.
     entity_index_.insert(id.slot, core::aabb_around(body->position, value.radius));
   }
 
-  // Freeze candidate lists before any correction, as in legacy's contact pass.
+  // Freeze candidate lists before any correction in this contact pass.
   // Sort the retained slots so each pair is resolved once in ascending order.
   std::vector<std::size_t> pool, offsets{0};
   offsets.reserve(bodies.size() + 1);
@@ -234,12 +263,24 @@ void WorldInstance::resolve_body_collisions(double dt) {
     const auto brain = mob_brains_.find(egg.body->id);
     return brain != mob_brains_.end() && brain->second.summoner == queen.body->id;
   };
+  const auto maternal_fly = [&](const ContactBody& fly, const ContactBody& garbage) {
+    if (fly.profile->mob != Mob::fly || garbage.profile->mob != Mob::garbage) {
+      return false;
+    }
+    const auto brain = mob_brains_.find(fly.body->id);
+    return brain != mob_brains_.end() && brain->second.summoner == garbage.body->id;
+  };
   const auto push = [&](ContactBody& entry, core::Vec2 displacement) {
     if (!entry.dynamic) return;
     auto& body = *entry.body;
-    const auto& value = *entry.profile;
+    auto& value = *entry.profile;
     if (value.kind == EntityKind::mob) {
-      body.position = map_->resolve_mob_move(body.position, displacement, value.radius);
+      // Keep crowded-recovery landings clear while the crowd separates. The
+      // normal near-wall reachability check now uses each small mob's radius.
+      const double clearance = entry.separating_crowded_landing
+          ? std::max(player_radius, value.radius) : value.radius;
+      body.position = map_->resolve_mob_move(body.position, displacement, clearance);
+      if (entry.separating_crowded_landing) value.separating_crowded_landing = true;
     } else if (value.kind == EntityKind::player) {
       body.position = map_->resolve_move(body.position, displacement, value.radius);
     } else {
@@ -255,24 +296,29 @@ void WorldInstance::resolve_body_collisions(double dt) {
       value.orbit_velocity += delta / 1000;
     else value.velocity += delta;
   };
-  const auto received_knockback = [&](const ContactBody& flower, const ContactBody& other) {
+  const auto response_scale = [](const ContactBody& flower, const ContactBody& other) {
     // Reduced Leech-body response is stated by the wiki; 0.25 remains local.
     if (flower.profile->health_owner.valid() && other.profile->kind == EntityKind::player)
       return 0.25;
-    if (flower.profile->kind != EntityKind::player ||
-        other.profile->kind == EntityKind::player ||
-        flower.profile->status.undead(elapsed_) || petals_disabled(flower.body->life)) return 1.0;
-    double multiplier = 1;
+    return 1.0;
+  };
+  const auto flower_kick = [&](const ContactBody& flower, const ContactBody& other) {
+    if (flower.profile->kind != EntityKind::player) return 0.0;
+    // Sewers fits the base kick to 200 units/s and the exported Rubber +1.5
+    // to an additive 1500 units/s, independently of the reflection term.
+    double kick = 200;
+    if (other.profile->kind == EntityKind::player ||
+        flower.profile->status.undead(elapsed_) || petals_disabled(flower.body->life)) return kick;
     for (const auto& slot : petal_slots_) {
       // Rubber's collision bonus remains active during its reload.
       if (slot.owner_life != flower.body->life || slot.kind != Petal::rubber ||
           !petal_enabled(slot)) continue;
       if (const auto* rules = definition_for_rarity(slot.kind, slot.rarity)) {
         if (const auto attr = rules->attributes.find("flower_knockback");
-            attr != rules->attributes.end()) multiplier += attr->second;
+            attr != rules->attributes.end()) kick += 1000 * attr->second;
       }
     }
-    return multiplier;
+    return kick;
   };
   for (std::size_t first = 0; first < bodies.size(); ++first) {
     auto& left = bodies[first];
@@ -286,6 +332,10 @@ void WorldInstance::resolve_body_collisions(double dt) {
       // through other friendly bodies, while two flowers still collide.
       if ((left.allied_mob && (right.allied_mob || b.kind == EntityKind::player)) ||
           (right.allied_mob && a.kind == EntityKind::player)) continue;
+      // Native en_US/changelog.txt, February 6th 2025: Sandstorms phase
+      // through non-flower entities while retaining their contact damage.
+      if ((a.mob == Mob::sandstorm && b.kind != EntityKind::player) ||
+          (b.mob == Mob::sandstorm && a.kind != EntityKind::player)) continue;
       // Garden-3 pins flower contacts to holeRadius + flowerRadius. Wild
       // mobs, including the hole's centre-spawned ants, share its allegiance
       // and can cross it; a summoned enemy mob still meets the solid rim.
@@ -314,6 +364,10 @@ void WorldInstance::resolve_body_collisions(double dt) {
           (b.mob == Mob::sandstorm && a.kind == EntityKind::petal)) continue;
       if (maternal_egg(left, right) || maternal_egg(right, left)) continue;
 
+      // Recorded Flies cross their own living Garbage, while siblings and
+      // unrelated Garbage still meet at the sum of their collision radii.
+      if (maternal_fly(left, right) || maternal_fly(right, left)) continue;
+
       // Legacy admits contacts with binary32 arithmetic, then responds in f64.
       const float admission_x = static_cast<float>(right.body->position.x) -
                                 static_cast<float>(left.body->position.x);
@@ -330,19 +384,22 @@ void WorldInstance::resolve_body_collisions(double dt) {
       const double reach = a.radius + b.radius;
       const double overlap = squared < reach * reach ? reach - distance : 0;
       const bool mass_path = left.dynamic && right.dynamic;
-      // Legacy gives every body mass 1, so effective mass is collision radius².
+      // Radius-squared weighting is consistent with the recorded separation
+      // and velocity-change samples (docs/recording/sewers-knockback.md).
       const double effective_a = a.radius * a.radius;
       const double effective_b = b.radius * b.radius;
       const double total = effective_a + effective_b;
       const double weight_a = effective_b / total;
       const double weight_b = effective_a / total;
-      const double dot = (left.velocity - right.velocity).dot(delta * -1);
-      const double response_a = squared > 0
-          ? (mass_path ? dot * effective_b * -2 / (squared * total) : dot * -2 / squared) : 0;
-      const double response_b = squared > 0
-          ? (mass_path ? dot * effective_a * -2 / (squared * total) : dot * -2 / squared) : 0;
-      const double received_a = received_knockback(left, right);
-      const double received_b = received_knockback(right, left);
+      // A residual overlap is not an incoming impact. Reflecting a separating
+      // pair pulls it back together and repeatedly amplifies Rubber's response
+      // as other contacts in a crowd keep the bodies overlapping.
+      const double normal_velocity = (left.velocity - right.velocity).dot(normal);
+      const double incoming = distance > 0 ? std::max(0.0, normal_velocity) : 0;
+      const double response_a = 2 * incoming * (mass_path ? weight_a : 1);
+      const double response_b = 2 * incoming * (mass_path ? weight_b : 1);
+      const double received_a = response_scale(left, right);
+      const double received_b = response_scale(right, left);
       // Both impulses use the pair's velocities before either has been updated.
       // Current-client training targets project petals out without reflecting
       // their spring velocity (petal-attraction-motion recording). These map
@@ -351,8 +408,8 @@ void WorldInstance::resolve_body_collisions(double dt) {
           (a.map_object == MapObjectKind::target_dummy && b.kind == EntityKind::petal) ||
           (b.map_object == MapObjectKind::target_dummy && a.kind == EntityKind::petal);
       if (!training_petal) {
-        impulse(left, delta * (-response_a * received_a));
-        impulse(right, delta * (response_b * received_b));
+        impulse(left, normal * (-response_a * received_a));
+        impulse(right, normal * (response_b * received_b));
       }
       const auto before_a = left.body->position;
       const auto before_b = right.body->position;
@@ -367,10 +424,11 @@ void WorldInstance::resolve_body_collisions(double dt) {
           push(right, core::normalized_or(residual, normal, 0) * (reach - residual_distance));
         }
       }
-      // Legacy adds 0.2 units/ms along each flower's pre-correction normal.
-      if (distance > 0) {
-        if (a.kind == EntityKind::player) impulse(left, delta * (-200 * received_a / distance));
-        if (b.kind == EntityKind::player) impulse(right, delta * (200 * received_b / distance));
+      // Resting/incoming flower contacts receive the base outward kick. A
+      // separating residual overlap only needs the geometric correction.
+      if (distance > 0 && normal_velocity >= 0) {
+        impulse(left, normal * -flower_kick(left, right));
+        impulse(right, normal * flower_kick(right, left));
       }
       if ((a.kind == EntityKind::player && b.kind == EntityKind::mob) ||
           (b.kind == EntityKind::player && a.kind == EntityKind::mob)) {
@@ -393,9 +451,10 @@ std::uint32_t WorldInstance::flower_appearance(core::LifeId life) const {
   // Frozen f874 -> f633 uses component 1 +12, independently of the loadout
   // descriptors. f633's factories identify these masks (e.g. 4 -> type 17,
   // 16 -> type 43, 16384 -> type 100). See combat-projection.md.
+  if (petals_disabled(life)) return 0;
   std::uint32_t flags = 0;
   for (const auto& slot : petal_slots_) {
-    if (slot.owner_life != life || !petal_enabled(slot) || petals_disabled(life)) {
+    if (slot.owner_life != life || !petal_enabled(slot)) {
       continue;
     }
     switch (slot.kind) {
