@@ -78,6 +78,8 @@ struct FreshProfile {
   std::uint16_t visited_main_maps{};
   std::int64_t experience{};
   std::optional<CandidateTalentBits> talents{};
+  std::uint16_t owner_bonus_tp{};
+  std::array<std::uint8_t,gallery_species> gallery_unlock_masks{};
 };
 
 // Minimal v12 guest profile. Extended/linked accounts, progression mapping
@@ -96,18 +98,25 @@ inline Codec::Bytes fresh_guest_profile_packet(std::uint32_t epoch, std::uint32_
   // f2636: extension 1 replaces all 112 account bits; an explicit
   // all-zero mask clears selected talents. Remaining tags are deltas.
   unsigned previous{};
-  if (profile.talents) {
-    body.varuint(1u^1u).varuint(14).append(*profile.talents);
+  if (profile.talents || profile.owner_bonus_tp) {
+    if (profile.owner_bonus_tp>993)
+      throw std::invalid_argument("Invalid cf6185d2 preview talent allowance");
+    body.varuint(1u^1u).varuint(profile.owner_bonus_tp ? 16 : 14)
+        .append(profile.talents.value_or(CandidateTalentBits{}));
+    if (profile.owner_bonus_tp) body.u16(profile.owner_bonus_tp);
     previous=1;
   }
-  // Native v12 extension 2: one rarity mask per mob type, then only
-  // nonzero counters in (client type, rarity) order. Keep the fresh
-  // no-kills packet byte-identical to the bootstrap conformance vector.
-  std::array<std::uint8_t, gallery_species> masks{};
+  // Native v12 extension 2: one rarity mask per mob type, then one
+  // counter per visible cell, in (type, rarity) order. A Dev discovery
+  // need not claim a defeat; its counter can genuinely still be zero.
+  auto masks=profile.gallery_unlock_masks;
   Writer counts;
   for (std::size_t i=0;i<profile.mob_defeats.size();++i) {
-    if (const auto count=profile.mob_defeats[i]) {
-      masks[i/gallery_rarities] |= static_cast<std::uint8_t>(1u << (i%gallery_rarities));
+    auto& mask=masks[i/gallery_rarities];
+    const auto bit=static_cast<std::uint8_t>(1u << (i%gallery_rarities));
+    const auto count=profile.mob_defeats[i];
+    if (count || (mask & bit)) {
+      mask|=bit;
       counts.varuint(count);
     }
   }

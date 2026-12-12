@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 import { discoveryResponse } from '../client/discovery.mjs';
 import { adaptNativePreview, candidateIdentity, mapCandidateGuestUrl, verifyCandidateAssets } from './native-preview.mjs';
 import { buildCandidateCatalog } from './runtime-catalog.mjs';
+import { adaptCandidateTalentBudget } from './native-talent-budget.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const shell = `<!doctype html><html lang="en"><meta charset="utf-8">
@@ -63,7 +64,7 @@ async function readBounded(directory, name, limit) {
   return bytes;
 }
 
-async function stageAssets(source, directory, betaOrigin, privateHttpsStartup) {
+async function stageAssets(source, directory, betaOrigin, privateHttpsStartup, durableOwner) {
   const [js, wasm, catalog, deltas] = await Promise.all([
     readBounded(source, 'client.js', 2 * 1024 * 1024),
     readBounded(source, 'client.wasm', 16 * 1024 * 1024),
@@ -82,7 +83,7 @@ async function stageAssets(source, directory, betaOrigin, privateHttpsStartup) {
     ['candidate-catalog.json', buildCandidateCatalog(catalog, deltas)],
     ['preview.html', betaOrigin ? shell.replace('• localhost','• private beta')
       .replace('Loading localhost preview…','Loading private beta…') : shell],
-    ['bootstrap.js', bootstrap(betaOrigin)], ['client.js', adaptNativePreview(js, { privateHttpsStartup }).source], ['client.wasm', wasm],
+    ['bootstrap.js', bootstrap(betaOrigin)], ['client.js', adaptNativePreview(js, { privateHttpsStartup }).source], ['client.wasm', durableOwner ? adaptCandidateTalentBudget(wasm) : wasm],
     ...routes.map(([name, url]) => [name, JSON.stringify(discoveryResponse(url).body)]),
   ].map(([name, bytes]) => writeFile(path.join(directory, name), bytes, { mode: 0o600, flag: 'wx' })));
 }
@@ -110,7 +111,7 @@ export async function startCandidateLocalGateway({ assets, binary, port = 0, adm
     await rm(stage, { recursive: true, force: true });
   })();
   try {
-    await stageAssets(assets, stage, betaOrigin, privateHttpsStartup);
+    await stageAssets(assets, stage, betaOrigin, privateHttpsStartup, Boolean(saveDirectory));
     const args = [root, stage, String(port)];
     if (saveDirectory) args.push(path.resolve(saveDirectory));
     worker = spawn(path.resolve(binary), args, {

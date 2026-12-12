@@ -3,6 +3,8 @@
 #include "core/talents.hpp"
 #include "wire/candidate/cf6185d2_snapshot.hpp"
 
+#include <numeric>
+
 namespace florr::app::candidate::cf6185d2 {
 
 inline wire::candidate::cf6185d2::CandidateTalentBits talent_bits(const core::TalentSet& selected) {
@@ -11,10 +13,22 @@ inline wire::candidate::cf6185d2::CandidateTalentBits talent_bits(const core::Ta
   return bits;
 }
 
-// f921: the preview grants no achievement points. Never derive a budget
-// from a submitted level, owned gear or the temporary name prompt.
+// f921 base budget, independent of gear and achievement progress. Never
+// derive it from a submitted level or the temporary name prompt.
 inline std::uint32_t earned_tp(std::uint32_t level) {
   return level>=1 && level<=200 ? level-1+level/5+8*(level/10) : 0;
+}
+
+inline std::uint32_t full_tree_tp() {
+  const auto& definitions=core::talent_definitions();
+  return std::accumulate(definitions.begin(),definitions.end(),0u,
+    [](auto total,const auto& node){return total+node.cost;});
+}
+
+inline std::uint32_t owner_bonus_tp(std::uint32_t level,bool unlocked) {
+  if (!unlocked || level!=200) return 0;
+  const auto earned=earned_tp(level);
+  return std::max(full_tree_tp(),earned)-earned;
 }
 
 // Operates on the session's scratch set; callers commit the complete chain
@@ -23,7 +37,7 @@ inline std::uint32_t earned_tp(std::uint32_t level) {
 // must both be idempotent.
 inline bool edit_talent(core::TalentSet& selected,
                         wire::candidate::cf6185d2::CandidateTalentObservation request,
-                        std::uint32_t level) {
+                        std::uint32_t level,bool owner_unlocked=false) {
   using Action=wire::candidate::cf6185d2::CandidateTalentObservation::Action;
   if (request.action==Action::reset) {
     selected.clear();
@@ -39,7 +53,7 @@ inline bool edit_talent(core::TalentSet& selected,
     if (selected.contains(request.id)) return true;
     auto spent=node->cost;
     for (auto id:selected) spent+=core::talent_definition(id)->cost;
-    if (spent>earned_tp(level)) return false;
+    if (spent>earned_tp(level)+owner_bonus_tp(level,owner_unlocked)) return false;
     selected.insert(request.id);
   } else {
     selected.erase(request.id);

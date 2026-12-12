@@ -84,6 +84,9 @@ class LocalPreviewSave {
     exec("CREATE TABLE IF NOT EXISTS cf_preview_name("
          "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
          "nickname TEXT NOT NULL CHECK(typeof(nickname)='text' AND length(nickname) BETWEEN 3 AND 13))");
+    exec("CREATE TABLE IF NOT EXISTS cf_preview_owner_unlock("
+         "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
+         "digest TEXT NOT NULL CHECK(typeof(digest)='text' AND length(digest)=64))");
     read_existing();
     exec("COMMIT");  // Exclusive mode retains SQLite's lock until close.
   }
@@ -111,6 +114,17 @@ class LocalPreviewSave {
   }
 
   [[nodiscard]] bool needs_nickname() const { return nickname_.empty(); }
+
+  [[nodiscard]] bool full_owner_unlock() const {
+    if (!authorized_) throw std::logic_error("Candidate profile not authorized");
+    auto row=statement("SELECT 1 FROM cf_preview_owner_unlock u "
+                       "JOIN cf_preview_guest g USING(slot) WHERE u.slot=1 AND u.digest=g.digest");
+    const auto status=sqlite3_step(row.get());
+    if (status==SQLITE_DONE) return false;
+    if (status!=SQLITE_ROW) throw std::runtime_error("Invalid candidate owner unlock");
+    done(row);
+    return true;
+  }
 
   bool choose_nickname(const std::string& value) {
     if (!authorized_ || !needs_nickname() || !valid_nickname(value)) return false;

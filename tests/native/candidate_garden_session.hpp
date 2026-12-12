@@ -4,6 +4,7 @@
 #include "candidate_garden_interest.hpp"
 #include "app/candidate/cf6185d2_projection.hpp"
 #include "app/candidate/cf6185d2_progress.hpp"
+#include "app/candidate/cf6185d2_gallery.hpp"
 #include "app/candidate/cf6185d2_talents.hpp"
 #include "wire/candidate/cf6185d2_hello.hpp"
 #include "wire/candidate/cf6185d2_open_order.hpp"
@@ -55,7 +56,7 @@ class LocalProofSession {
   struct GuestProfile {
     std::string token, public_id, display_name;
     std::optional<Progress> progress{};
-    bool needs_nickname{};
+    bool needs_nickname{},full_owner_unlock{};
   };
   using ChooseName=std::function<bool(const std::string&)>;
   using AdmitGuest=std::function<GuestProfile(std::string_view)>;
@@ -81,6 +82,7 @@ class LocalProofSession {
       admitted={"cf-test-guest","cf-test-guest","CfFixture"};
     }
     needs_nickname_=admitted.needs_nickname;
+    full_owner_unlock_=admitted.full_owner_unlock;
     if (needs_nickname_ && (!choose_name_ || !admit_ || !fixed_clock_updates_ || !garden_.home_map_mask()))
       throw std::logic_error("Incomplete candidate title setup");
     connection_=connection;
@@ -211,7 +213,8 @@ class LocalProofSession {
           } else if (item.kind==Kind::replace_source) source_slot=item.equipment->slot;
           if (item.talent && valid) {
             if (!edits) edits=pending_talents_.value_or(garden_.profile_talents());
-            valid=app::candidate::cf6185d2::edit_talent(*edits,*item.talent,garden_.profile_level());
+            valid=app::candidate::cf6185d2::edit_talent(
+                *edits,*item.talent,garden_.profile_level(),full_owner_unlock_);
           }
           cursor=item.tick_or_sequence;
         }
@@ -480,6 +483,9 @@ class LocalProofSession {
       profile.talents=app::candidate::cf6185d2::talent_bits(selected);
     profile.inventory=journal_->progress.inventory;
     profile.mob_defeats=journal_->progress.mob_defeats;
+    profile.owner_bonus_tp=static_cast<std::uint16_t>(
+        app::candidate::cf6185d2::owner_bonus_tp(garden_.profile_level(),full_owner_unlock_));
+    if (full_owner_unlock_) profile.gallery_unlock_masks=app::candidate::cf6185d2::owner_gallery_masks;
     if (fixed_clock_updates_) profile.visited_main_maps=garden_.home_map_mask();
     return codec_.encode_server(fresh_guest_profile_packet(1,profile_sequence_,profile));
   }
@@ -587,7 +593,7 @@ class LocalProofSession {
   AdmitGuest admit_;
   SaveActor save_;
   ChooseName choose_name_;
-  bool needs_nickname_{};
+  bool needs_nickname_{},full_owner_unlock_{};
   GardenInterest interest_;
   std::shared_ptr<Journal> journal_{std::make_shared<Journal>()};
   core::TalentSet projected_talents_;

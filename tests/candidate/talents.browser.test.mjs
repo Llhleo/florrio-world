@@ -12,8 +12,8 @@ const enabled=Boolean(inputs.assets && inputs.binary);
 
 // Disposable single owner, private loopback process and synthetic touch input.
 // The real cf6185d2 client receives every state change through the gateway.
-test('native long-press talents apply to account and flower, survive restart, refund and reset', {
-  skip:!enabled,timeout:120000,
+test('native talent actions and named-owner talents/Gallery apply, persist and reset', {
+  skip:!enabled,timeout:150000,
 },async t=>{
   const saveDirectory=await mkdtemp(path.join(tmpdir(),'cf-talent-test-'));
   const db=path.join(saveDirectory,'cf6185d2-preview.sqlite3');
@@ -191,5 +191,43 @@ print(json.dumps([struct.unpack_from('<d',actor,i+24)[0],list(actor[i+51:i+51+ac
   await verify(399,[]);
   await stop();
   assert.deepEqual(saved(),[11634,[]]);
+  // Apply the same atomic operation as production, but only to this
+  // stopped, disposable single-owner save. No browser/protocol shortcut.
+  const grant=JSON.parse(execFileSync('python3',[
+    'tools/candidate/grant_owner_talents_gallery.py','--nickname','Talent_11','--apply',db,
+  ],{encoding:'utf8'}));
+  const all=costs.flatMap((cost,id)=>cost ? [id] : []);
+  assert.equal(grant.talents,96);
+  assert.equal(grant.budget,993);
+  assert.deepEqual(saved(),[11634,all]); // actor mutator did not touch unrelated stats
+  await resume();
+  await verify(0,all);
+  const gallery=await page.evaluate(()=>{
+    const h=window.Module.HEAPU8;
+    const v=new DataView(h.buffer);
+    const actual=Array.from(h.slice(5138888,5138973));
+    const expected=Array.from({length:85},(_,id)=>{
+      const p=5280080+1384*id,lowest=h[p+154];
+      return id && h[p+155] && !h[p+169] && lowest<8 ? (255<<lowest)&255 : 0;
+    });
+    return {actual,expected,claimedKills:Array.from({length:680},(_,i)=>
+      Number(v.getBigUint64(5138976+8*i,true))).reduce((sum,count)=>sum+count,0),
+      achievementProgress:Array.from(h.slice(5145840,5145982))};
+  });
+  assert.deepEqual(gallery.actual,gallery.expected);
+  assert.equal(gallery.actual.filter(Boolean).length,72);
+  assert.equal(gallery.actual.reduce((n,mask)=>n+mask.toString(2).replace(/0/g,'').length,0),569);
+  assert.equal(gallery.claimedKills,0);
+  assert.ok(gallery.achievementProgress.every(n=>n===0));
+  await stop();
+  assert.deepEqual(saved(),[123319,all]);
+  await resume();
+  await verify(0,all);
+  await tap('Reset');
+  await verify(993,[]);
+  await hold(640,540);
+  await verify(992,[52]);
+  await stop();
+  assert.deepEqual(saved(),[11634,[52]]);
   assert.deepEqual(errors,[]);
 });
