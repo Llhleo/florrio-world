@@ -138,7 +138,7 @@ index 177cc71..9548d17 100644
    target_compile_definitions(
 diff --git a/docs/candidates/legacy-combat-preview.md b/docs/candidates/legacy-combat-preview.md
 new file mode 100644
-index 0000000..a7ea62c
+index 0000000..b037abc
 --- /dev/null
 +++ b/docs/candidates/legacy-combat-preview.md
 @@ -0,0 +1,24 @@
@@ -151,8 +151,8 @@ index 0000000..a7ea62c
 +switch and a private, distinct combat-preview.sqlite. These geometry and
 +combat rules are not known to reproduce the official scale, rounding, or
 +mitigation order. No Fossil, native matchup popups or 1200-entry profile are
-+claimed by this bridge. The separate “Type matchups” table reads the actual
-+authority's active values.
++claimed by this bridge. No separate table is rendered. The read-only diagnostic route reports the
++authority's active values without adding a game overlay.
 +
 +The generic checked-in client does not render on an IP. The runner may use
 +the exact private frontend already served on the existing Hong Kong IP
@@ -1487,7 +1487,7 @@ index 0000000..b32190d
 +}
 diff --git a/tools/client/legacy-combat-preview.mjs b/tools/client/legacy-combat-preview.mjs
 new file mode 100644
-index 0000000..f9082e3
+index 0000000..389ad0f
 --- /dev/null
 +++ b/tools/client/legacy-combat-preview.mjs
 @@ -0,0 +1,47 @@
@@ -1508,7 +1508,7 @@ index 0000000..f9082e3
 +    throw new Error('Deployed client can only be reused on the established Hong Kong IP');
 +  const manifest=await verifyReference();
 +  const paths=manifest.files.map(f=>f.serveAt).filter(Boolean);
-+  paths.push('/local.js','/game-locale.js','/graphics','/combat-preview.js','/world/preview/combat','/world/client-config');
++  paths.push('/local.js','/game-locale.js','/graphics','/world/preview/combat','/world/client-config');
 +  const gateway=await startWorldHost({
 +    nativeBinary,database:path.join(directory,'combat-preview.sqlite'),
 +    combatPreview:true,guestEntry:true,quickStartMaps:true,throttleIdle:true,passwordAccounts:false,deployedFrontendFile,
@@ -1539,7 +1539,7 @@ index 0000000..f9082e3
 +  }catch(error){console.error(error.message);process.exitCode=1;}
 +}
 diff --git a/tools/client/serve.mjs b/tools/client/serve.mjs
-index 6a9f947..04d1bbd 100644
+index 6a9f947..fbed2ba 100644
 --- a/tools/client/serve.mjs
 +++ b/tools/client/serve.mjs
 @@ -27,6 +27,8 @@ export async function startWorldHost({
@@ -1563,15 +1563,7 @@ index 6a9f947..04d1bbd 100644
    for (const [name, value, max] of [
      ['tick-ms', tickMs, 1_000], ['publish-ms', publishMs, 86_400_000], ['world-threads', worldThreads, 64],
    ]) {
-@@ -58,6 +63,7 @@ export async function startWorldHost({
-     contentType: 'text/javascript; charset=utf-8',
-   });
-   resources.set('/graphics', { path: 'web/graphics.html', contentType: 'text/html; charset=utf-8' });
-+  if (combatPreview) resources.set('/combat-preview.js', {path:'web/combat-preview.js', contentType:'text/javascript; charset=utf-8'});
-   if (passwordAccounts && !staticOnly) {
-     for (const route of ['/register', '/register/', '/register.html'])
-       resources.set(route, { path: 'web/register.html', contentType: 'text/html; charset=utf-8' });
-@@ -65,6 +71,17 @@ export async function startWorldHost({
+@@ -65,6 +70,17 @@ export async function startWorldHost({
      resources.set('/register.js', { path: 'web/register.js', contentType: 'text/javascript' });
    }
    const adapted = staticOnly ? null : adaptClient({ guestEntry });
@@ -1589,7 +1581,7 @@ index 6a9f947..04d1bbd 100644
    const originalWasm = await readFile(path.join(root, resources.get('/client.wasm').path));
    const browserWasm = staticOnly ? originalWasm : adaptWorldWasm(originalWasm, { guestEntry });
    // Encode once at startup. A version-specific ETag makes repeat opens
-@@ -214,7 +231,7 @@ export async function startWorldHost({
+@@ -214,7 +230,7 @@ export async function startWorldHost({
      try {
        let body =
          route === '/client.js' && adapted
@@ -1598,88 +1590,13 @@ index 6a9f947..04d1bbd 100644
            : await readFile(path.join(root, resource.path));
        if (route === '/' && adapted)
          body = Buffer.from(
-@@ -222,7 +239,9 @@ export async function startWorldHost({
+@@ -222,7 +238,8 @@ export async function startWorldHost({
              .toString()
              .replace(
                '<script src="/client.js">',
 -              '<script src="/local.js"></script>\n  <script src="/client.js">',
 +              '<script src="/local.js"></script>\n  ' +
-+              (combatPreview ? '<script defer src="/combat-preview.js"></script>\n  ' : '') +
 +              '<script src="/client.js">',
              ),
          );
        response.writeHead(200, {
-diff --git a/web/combat-preview.js b/web/combat-preview.js
-new file mode 100644
-index 0000000..cfb431c
---- /dev/null
-+++ b/web/combat-preview.js
-@@ -0,0 +1,68 @@
-+// The old client's native cards are unchanged. This separate preview guide
-+// receives the exact table selected by the authoritative WorldInstance.
-+(async () => {
-+  'use strict';
-+  const match = await fetch('/world/preview/combat').catch(() => null);
-+  if (!match?.ok) return;
-+  const data = await match.json().catch(() => null);
-+  const keys = ['normal', 'poison', 'lightning', 'blunt', 'pierce', 'soft'];
-+  const bodies = ['normal', 'armored', 'tough', 'soft'];
-+  if (data?.profile !== 'cf6185d2' || !keys.every(k => data.multipliers?.[k]?.length === bodies.length)) return;
-+  const zh = /^zh\b/i.test(navigator.language);
-+  const title = zh ? '属性相克' : 'Type matchups';
-+  const display = zh ? {
-+    normal:'普通', poison:'剧毒', lightning:'雷电', blunt:'钝击', pierce:'穿刺',
-+    soft:'柔软', armored:'护甲', tough:'坚韧',
-+  } : {
-+    normal:'Normal', poison:'Poison', lightning:'Lightning', blunt:'Blunt', pierce:'Pierce',
-+    soft:'Soft', armored:'Armored', tough:'Tough',
-+  };
-+  const create = (tag, text) => {
-+    const node = document.createElement(tag);
-+    if (text !== undefined) node.textContent = text;
-+    return node;
-+  };
-+  const launch = create('button', title);
-+  launch.type = 'button';
-+  launch.style.cssText = 'position:fixed;right:12px;top:max(12px,env(safe-area-inset-top));z-index:50;border:1px solid #727b73;border-radius:9px;background:#253b2d;color:#fff;padding:8px 11px;font:600 14px system-ui';
-+  const dialog = create('dialog');
-+  dialog.style.cssText = 'box-sizing:border-box;max-width:calc(100vw - 20px);max-height:90dvh;overflow:auto;border:1px solid #727b73;border-radius:12px;background:#1e2b23;color:#fff;padding:14px;font:14px system-ui';
-+  dialog.setAttribute('aria-label',title);
-+  const heading = create('h2', title);
-+  heading.style.cssText = 'margin:0 0 12px;font-size:20px';
-+  const table = create('table');
-+  table.style.cssText = 'border-collapse:collapse;text-align:center;white-space:nowrap';
-+  const header = table.createTHead().insertRow();
-+  const setHeader = (row,text,scope) => {
-+    const cell=create('th',text);
-+    cell.scope=scope;
-+    cell.style.cssText='padding:5px 4px;border-bottom:1px solid #4e6758';
-+    row.append(cell);
-+  };
-+  setHeader(header,zh?'攻击 / 体质':'Attack / Body','col');
-+  for (const body of bodies) setHeader(header,display[body],'col');
-+  const tbody=table.createTBody();
-+  for (const attack of keys) {
-+    const row=tbody.insertRow();
-+    setHeader(row,display[attack],'row');
-+    for (const value of data.multipliers[attack]) {
-+      const cell=row.insertCell();
-+      cell.textContent=value+'%';
-+      cell.style.cssText='padding:4px;'+(value>100?'color:#a9f3a1':value<100?'color:#ffc897':'');
-+    }
-+  }
-+  const close=create('button',zh?'返回游戏':'Back to game');
-+  close.type='button';
-+  close.style.cssText='margin-top:8px;padding:6px 12px;font:inherit';
-+  const summary=create('p', zh?'这是测试服使用的倍率，不代表已验证官服的完整结算。':
-+    'These are preview server multipliers, not a verified reproduction of live official damage calculations.');
-+  summary.style.cssText='max-width:320px;line-height:1.4';
-+  for(const node of [launch,dialog]) {
-+    for(const name of ['mousedown','mouseup','touchstart','touchend','pointerdown','pointerup'])
-+      node.addEventListener(name,event=>event.stopPropagation());
-+  }
-+  launch.addEventListener('click',()=>dialog.showModal());
-+  close.addEventListener('click',()=>dialog.close());
-+  dialog.append(heading,table,summary,close);
-+  document.body.append(launch,dialog);
-+})();
