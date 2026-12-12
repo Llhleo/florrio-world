@@ -99,6 +99,12 @@ class GardenAuthority {
       pending_resume_.reset();
     } else {
       world().enqueue_join(account_,connection,selected_spawn_ ? world::JoinSpawn::respawn : world::JoinSpawn::regular);
+      // Ready in a new document cannot replay the previous death modal.
+      // The join rebinds first; the same step validates the exact dead life
+      // and applies ordinary checkpoint, gear and protection rules once.
+      const auto* previous=world().players().find_account(account_);
+      if (previous && !previous->controller.valid() && previous->phase==sim::PlayerPhase::dead)
+        world().enqueue_respawn(connection,previous->life);
       selected_spawn_=false;
       tick();
     }

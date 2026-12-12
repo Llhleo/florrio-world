@@ -91,6 +91,38 @@ void check_home_picker(const std::filesystem::path& root) {
           authority.world().map().map_id()=="garden" && authority.persistent_snapshot()->loadout==gear &&
           authority.world().profile(authority.player()->id)->status.spawn_protected_until>=authority.world().elapsed()+4.9,
           "cross-map respawn failed or lost protection");
+  // The client may leave the document before Continue, or after Continue
+  // but before Ready. A new document cannot display the old death transition.
+  auto& garden=authority.world();
+  const auto& points=garden.map().checkpoints();
+  const auto& cp=*std::max_element(points.begin(),points.end(),[](const auto& a,const auto& b) {
+    return a.level<b.level;
+  });
+  garden.restore_checkpoint(first.owner,{"garden",cp.id,cp.level,19,0,true});
+  for (unsigned attempt=0;attempt<2;++attempt) {
+    const auto old=authority.player().value();
+    garden.enqueue_kill(old.life);
+    require(session.advance().size()==1 && !authority.player()->alive,"did not settle Garden death");
+    if (attempt) require(send(Writer{}.varuint(6).varuint(76).varuint(7).varuint(56).u8(2)
+                        .varuint(8).varuint(62)).size()==1,"missing Continue before disconnect");
+    session.close(connection);
+    connection=core::ConnectionId(connection.value()+1);
+    open("cf-test-guest");
+    require(!authority.player()->alive && authority.player()->life==old.life &&
+            garden.checkpoint_progress(first.owner)->death_count==attempt,
+            "reopening without Ready revived the player or consumed a checkpoint");
+    require(send(ready(5)).size()==1 && authority.player()->alive && authority.player()->life!=old.life &&
+            !garden.bodies().find(old.id),"rejoining a dead account projected its corpse instead of a new life");
+    const auto fresh=authority.persistent_snapshot().value();
+    const auto& protection=garden.profile(authority.player()->id)->status;
+    require(fresh.name==first.name && fresh.account==first.owner && fresh.level==42 && fresh.talents.contains(7) &&
+            fresh.loadout==gear && fresh.health>0 && fresh.checkpoint && fresh.checkpoint->checkpoint_id==cp.id &&
+            fresh.checkpoint->death_count==attempt+1 && protection.invulnerable_until>=garden.elapsed()+4.9 &&
+            protection.spawn_protected_until>=garden.elapsed()+4.9 && !garden.petal_states().empty(),
+            "dead reconnect lost identity, gear, protection or checkpoint accounting");
+    require(send(ready(5)).empty() && authority.player()->life==fresh.life,
+            "retransmitted Ready produced another life");
+  }
   std::cout<<"Native home picker: preview, coalesced choices, fresh life, reconnect, death and retained gear\n";
 }
 
