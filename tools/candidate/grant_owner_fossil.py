@@ -28,8 +28,11 @@ def operate(path: Path, nickname: str, apply: bool):
         if db.execute("PRAGMA application_id").fetchone() != (1128679504,) or \
                 db.execute("PRAGMA user_version").fetchone() != (1,):
             raise ValueError("Unexpected database identity")
+        # The respawn schema has a trigger on actor writes. Only this
+        # single progress row is updated, never the guest or death rows.
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)] or \
-                db.execute("SELECT 1 FROM sqlite_schema WHERE type='trigger'").fetchone():
+                db.execute("SELECT 1 FROM sqlite_schema WHERE type='trigger' "
+                           "AND lower(tbl_name)='cf_preview_progress'").fetchone():
             raise ValueError("Unexpected database integrity or trigger")
         owners = db.execute(
             "SELECT g.slot,n.nickname,typeof(g.actor),length(g.actor) "

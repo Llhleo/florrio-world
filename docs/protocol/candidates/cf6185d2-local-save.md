@@ -28,12 +28,21 @@ and does not change the release gate.
   not an unannounced reset to Garden. A separately opened, unrelated
   database is refused before SQLite can migrate or write it.
 
-This is not a new live save service. The proof covers a living actor after
-recently committed movement, not power loss before commit, dead-state,
-party state, active combat/effects, full inventory/economy, Fossil or
-migration of production accounts. The browser same-origin credential is
+- A settled death commits a separate candidate-only row before the death
+  frame is emitted. The next Ready after a process restart does not reuse a
+  stale, critically injured live snapshot. It restores the same account and
+  progression and takes the real checkpoint respawn path, with full derived
+  HP and the usual five-second protection. Simply opening the lobby does
+  not consume that respawn; another living save atomically clears the
+  marker. Living restarts preserve current health, including 1-byte low HP
+  values. A rollback still reads the unchanged v1 living record.
+
+This is not a new live save service. The proof does not cover power loss
+before commit, party state, all active combat/effects, full inventory/economy,
+or migration of production accounts. The browser same-origin credential is
 required; another port or host does not carry it across. Losing that token
-does not silently reset the existing guest's directory.
+does not silently reset the existing guest's directory. Deaths before the
+additive journal was installed cannot be inferred from an old low-HP save.
 
 Native bootstrap observation: the client sometimes queues discovery and
 metadata before seeing the profile, then sends the complete sequence

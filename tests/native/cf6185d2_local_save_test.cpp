@@ -52,6 +52,111 @@ std::string file_contents(const fs::path& path) {
   check(bool(file),"Cannot read the scratch database");
   return std::string(std::istreambuf_iterator<char>(file),{});
 }
+// Same authorized owner across three complete gateway lifetimes. The first
+// saves a living critical-health state and then settles death; the second
+// must not revive that stale location/HP; a later living rejoin must not heal.
+void restart_after_death(const fs::path& root,const fs::path& state) {
+  namespace cf=wire::candidate::cf6185d2;
+  using wire::Writer;
+  using Session=candidate_test::LocalProofSession;
+  std::string token,public_id;
+  constexpr double critical_hp=3.17;
+  constexpr core::AccountId owner(1);
+  const core::TalentSet talents{12,13,14,15,16,68,69,70,71,84,99};
+  world::Loadout loadout{};
+  loadout[0]={world::Petal::cactus,world::Rarity::ultra};
+  for (unsigned run=0;run<3;++run) {
+    Save save(state);
+    candidate_test::GardenAuthority garden(root,false,true);
+    Session session(garden,true,[&](const auto& guest) {
+      const auto entry=save.authorize(guest);
+      if (!run) {
+        token=entry.token;
+        public_id=entry.public_id;
+        check(save.choose_nickname("Death_200"),"Death fixture nickname");
+        garden.prepare_persistent_name("Death_200");
+        garden.world().enqueue_level(owner,200);
+        garden.world().enqueue_talents(owner,talents);
+        garden.world().enqueue_loadout(owner,loadout);
+        garden.tick();
+        auto progress=save.progress(*garden.world().catalog());
+        progress.include_saved_loadout(loadout);
+        save.record_progress(progress);
+      } else {
+        check(entry.public_id==public_id && entry.display_name=="Death_200","Changed owner after restart");
+        const auto& actor=save.actor().value();
+        check(actor.dead()==(run==1),"Only a confirmed death may persist a pending respawn");
+        garden.prepare_persistent_resume(actor.map,actor.map_hash,actor.player);
+      }
+      return Session::GuestProfile{entry.token,public_id,"Death_200",save.progress(*garden.world().catalog())};
+    },[&](const auto& world,const auto& actor){save.record(world,actor);},{},
+      [&](const auto& name){return save.choose_nickname(name);},
+      [&](const auto& world,const auto& actor){save.record_death(world,actor);});
+    const core::ConnectionId socket(run+10);
+    cf::Codec client;
+    const auto consume=[&](auto frames) {
+      for (auto& packet:frames) packet=client.decode_server(packet);
+      return frames.size();
+    };
+    const auto send=[&](Writer data) {
+      cf::transform_reliable_payload(data.bytes);
+      return consume(session.receive(socket,client.encode_client(Writer{}.u8(1).varuint(1).append(data.bytes).bytes)));
+    };
+    check(consume(session.open(socket,Writer{}.u8(48).cstring(cf::protocol_version)
+          .cstring(run?token:"").cstring(cf::resource_build).bytes))==2,"No restarted profile");
+    check(send(Writer{}.varuint(1).varuint(30))==1 &&
+          send(Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("test").cstring("").cstring("en"))==1 &&
+          !garden.player() && (!run || save.actor()->dead()==(run==1)),
+          "A socket opening changed the actor or consumed a death before Ready");
+    check(send(Writer{}.varuint(5).varuint(104).u8(1))==1,"No restarted Ready");
+    const auto fresh=garden.player().value();
+    auto& world=garden.world();
+    auto* body=world.profile(fresh.id);
+    check(!save.actor()->dead() && fresh.alive && fresh.name=="Death_200" && fresh.max_health>65535 &&
+          garden.persistent_snapshot()->level==200 && garden.persistent_snapshot()->talents==talents &&
+          garden.persistent_snapshot()->loadout==loadout,"Restart lost actor metadata");
+    if (run==1) {
+      check(fresh.health==fresh.max_health && body->status.spawn_protected_until>=world.elapsed()+4.9,
+            "confirmed death was lost on restart: stale critical HP returned without respawn");
+      const auto cp=garden.persistent_snapshot()->checkpoint;
+      check(cp && cp->death_count==1,"Restarted death didn't consume one checkpoint respawn");
+      check(garden.persistent_snapshot()->second_chance_remaining>29,
+            "Restart incorrectly reset Second Chance's previously consumed cooldown");
+    } else if (run==2) {
+      check(fresh.health==critical_hp && body->status.spawn_protected_until==0,
+            "An actual living reconnect was healed or given respawn protection");
+    }
+    if (run<=1) {
+      body->health=critical_hp;
+      if (!run) {
+        const auto& points=world.map().checkpoints();
+        check(!points.empty(),"Missing Garden checkpoint");
+        const auto& cp=*std::max_element(points.begin(),points.end(),[](const auto& a,const auto& b) {
+          return a.level<b.level;
+        });
+        world.restore_checkpoint(owner,{"garden",cp.id,cp.level,134,0,true});
+      }
+      save.record(world,*garden.persistent_snapshot()); // Real stale positive-HP state on disk.
+    }
+    if (!run) {
+      // A normal hostile contact invokes Second Chance. A later settled
+      // death must still persist its cooldown, not reset it with the HP.
+      const auto shot=world.spawn_entity(world::EntityKind::projectile,"incoming fixture",fresh.position,1,100);
+      auto* hazard=world.profile(shot);
+      hazard->petal=world::Petal::missile;
+      hazard->hostile=true;
+      hazard->damage=fresh.max_health*2;
+      hazard->lifetime=2;
+      check(consume(session.advance())==1 && garden.player()->alive && garden.player()->health==1 &&
+            garden.persistent_snapshot()->second_chance_remaining>29,"Missing real Second Chance cooldown");
+      world.enqueue_kill(fresh.life);
+      check(consume(session.advance())==1 && !garden.player()->alive && save.actor()->dead(),
+            "True death did not settle and persist before projection");
+    }
+    session.close(socket);
+  }
+}
+
 void live_restart(const fs::path& root,const fs::path& state) {
   const auto saved_file=state/Save::database_filename;
   std::string token,name,public_id;
@@ -525,6 +630,7 @@ int main(int argc,char** argv) {
             "Alternate lobby falsely acknowledged another request");
     }
     Temporary temporary;
+    restart_after_death(argv[1],temporary.directory("death-restart"));
     gameplay_progress(argv[1],temporary.directory("profile"));
     talent_progress(argv[1],temporary.directory("talents"));
     const auto good=temporary.directory("candidate-only");

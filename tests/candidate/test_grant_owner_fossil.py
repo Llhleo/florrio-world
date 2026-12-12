@@ -65,6 +65,25 @@ class FossilTests(unittest.TestCase):
         with sqlite3.connect(self.db) as c:
             self.assertEqual(c.execute("SELECT count(*) FROM cf_preview_progress").fetchone(), (0,))
 
+    def test_actor_respawn_trigger_is_safe_but_inventory_triggers_are_not(self):
+        with sqlite3.connect(self.db) as c:
+            c.executescript("""
+                CREATE TABLE cf_preview_death(slot PRIMARY KEY, actor);
+                INSERT INTO cf_preview_death VALUES(1,x'face');
+                CREATE TRIGGER cf_preview_life_committed AFTER UPDATE OF actor ON cf_preview_guest
+                BEGIN DELETE FROM cf_preview_death WHERE slot=NEW.slot; END;
+            """)
+        operate(self.db, "Fossil_11", True)
+        expected = self.read()
+        self.assertEqual(expected[1190], 20)
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute("SELECT actor FROM cf_preview_death").fetchone(), (b"\xfa\xce",))
+            c.execute("CREATE TRIGGER forbidden AFTER UPDATE ON cf_preview_progress "
+                      "BEGIN UPDATE cf_preview_guest SET actor=x'0000'; END")
+        with self.assertRaises(ValueError):
+            operate(self.db, "Fossil_11", True)
+        self.assertEqual(self.read(), expected)
+
     def test_invalid_size_or_overflow_does_not_write(self):
         for bad in (b"\0"*8, struct.pack("<1880I", *([1<<21]+self.counts[1:]))):
             with sqlite3.connect(self.db) as c:
