@@ -24,3 +24,22 @@ test('the real candidate UI respawns through the fixed-clock Garden authority', 
   assert.equal(proof.renderedHandle,65537);
   assert.ok(proof.bodyPixels>100);
 });
+
+test('reloading a dead Garden guest before Continue shows full HP and equipment on Ready', {
+  skip:!directory||!executablePath||!authorityBinary,timeout:45000,
+},async t=>{
+  const p=await runNativeAuthorityRespawnFixture({directory,executablePath,authorityBinary,sourceRoot,reloadWhileDead:true});
+  t.diagnostic(JSON.stringify({dead:p.dead,fresh:p.fresh,hud:p.hud,bodyPixels:p.bodyPixels}));
+  assert.deepEqual(p.errors,[]);
+  assert.equal(p.continuedNetworkRequests,0);
+  assert.deepEqual(p.greetingKinds,['anonymous','known-synthetic']);
+  assert.equal(p.dead.alive,false);
+  assert.equal(p.dead.health,0);
+  assert.equal(p.fresh.alive,true);
+  assert.notEqual(p.fresh.life,p.dead.life);
+  assert.ok(p.fresh.health>0 && p.fresh.protected);
+  assert.equal(p.rendered.stage,'player');
+  assert.equal(p.rendered.regionKind,1);
+  assert.ok(p.bodyPixels>100);
+  assert.deepEqual(p.hud,{hp:255,first:1});
+});

@@ -12,6 +12,8 @@ import { startCandidateLocalGateway } from '../../tools/candidate/local-gateway.
 
 const inputs = { assets: process.env.WORLD_CANDIDATE_ASSETS, binary: process.env.WORLD_CANDIDATE_GATEWAY_BINARY };
 const enabled = Boolean(inputs.assets && inputs.binary);
+// Opt in to a real pause (no accelerated timers or synthetic WebSocket input).
+const idleProbe=process.env.WORLD_CANDIDATE_IDLE_PROBE==='1';
 
 function attempt(url, fields, { method = 'GET', path = '/', upgrade = false } = {}) {
   return new Promise((resolve, reject) => {
@@ -95,7 +97,7 @@ test('candidate admissions control is authenticated, local, and leaves an existi
   assert.equal(await attempt(gateway.url,{Origin:gateway.url},{path:wsPath,upgrade:true}),101);
 });
 
-async function playAndResume(t, durable, beta=false, betaHost="localhost", privateHttpsStartup=false, exercisePicker=false) {
+async function playAndResume(t, durable, beta=false, betaHost="localhost", privateHttpsStartup=false, exercisePicker=false, preNameBinary) {
   let edge,betaOrigin,code;
   if (beta) {
     const files=await mkdtemp(path.join(tmpdir(),'florr-beta-test-cert-'));
@@ -113,7 +115,7 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     edge={opts:{origin:betaOrigin,code,port,tls}};
   }
   const saveDirectory = durable ? await mkdtemp(path.join(tmpdir(), 'florr-candidate-save-test-')) : undefined;
-  let gateway = await startCandidateLocalGateway({ ...inputs, saveDirectory, betaOrigin, privateHttpsStartup });
+  let gateway = await startCandidateLocalGateway({ ...inputs, binary:preNameBinary ?? inputs.binary, saveDirectory, betaOrigin, privateHttpsStartup });
   if(beta) {
     edge.instance=await createPrivateBetaEdge({...edge.opts,gateway:gateway.url});
     t.after(()=>edge.instance.close());
@@ -272,8 +274,7 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     }
     throw new Error('Candidate button did not settle: ' + label);
   };
-  const actorLabel = durable ? 'Map_777' : 'CfGarden';
-  const enterReady = async () => {
+  const enterReady = async (actorLabel=durable ? 'Map_777' : 'CfGarden') => {
     // The client can paint the button before its hit box settles. Stop
     // pointer movement immediately after clicking, then only retry while
     // still in the lobby, never after the active actor has appeared.
@@ -307,12 +308,45 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     }
     throw error;
   }
+  const identity = async () => page.evaluate(async durable => {
+    const token=localStorage.getItem('cp6_player_id');
+    if (!durable) return token === 'cf-test-guest';
+    if (!/^cf6-[0-9a-f]{64}$/.test(token)) return null;
+    // Never return the bearer credential to process logs or test reports.
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
+    return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
+  },durable);
+  const switchBuild = async binary => {
+    const url=gateway.url, port=Number(new URL(url).port);
+    await page.goto('about:blank');
+    await gateway.close();
+    gateway=await startCandidateLocalGateway({...inputs,binary,saveDirectory,port});
+    assert.equal(gateway.url,url);
+    await page.goto(url);
+    const entry=await until(()=>['Play as guest','OK','Ready'].find(key=>window.candidateLabels[key]),
+      null,'Build switch did not reopen the title');
+    if (entry==='Play as guest') await button(entry);
+  };
+  let originalOwner;
+  if (preNameBinary) {
+    await enterReady('SavedPlayer');
+    await until(()=>window.candidateStarter(),null,'Existing actor missing before migration');
+    originalOwner=await identity();
+    assert.match(originalOwner,/^[0-9a-f]{64}$/);
+    await switchBuild(inputs.binary);
+  }
   if (durable) {
     // Submit the actual native nickname dialog and its co-batched Ready.
     // Invalid text must not leave the prompt. The valid choice must leave
     // a named player at the map picker, not start an unintended life.
     const field=page.locator('input.textInput[maxlength="13"]');
     await until(()=>window.candidateLabels['This pretty little flower is called...'],null,'Missing native name dialog');
+    if (exercisePicker && idleProbe) {
+      const socket=[...gameSockets].at(-1);
+      await page.waitForTimeout(85000);
+      assert.ok(socket && !socket.isClosed() && [...gameSockets].at(-1)===socket,
+        'Authenticated title disconnected while waiting for the nickname');
+    }
     await field.fill('a__b');
     await button('OK');
     await page.waitForTimeout(250);
@@ -324,6 +358,16 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     await until(()=>window.candidateLabels.Map_777 && window.candidateLabels.Ready &&
       !window.candidatePosition() && new DataView(window.Module.HEAPU8.buffer).getUint32(5145836,true)===1,
       null,'Name not committed to the lobby at the original level');
+  }
+  if (preNameBinary) {
+    // A pre-name binary ignores the additive display row. Upgrade once more
+    // before Ready: the name must reappear without asking the user again.
+    for (const [binary,label] of [[preNameBinary,'SavedPlayer'],[inputs.binary,'Map_777']]) {
+      await switchBuild(binary);
+      await until(key=>window.candidateLabels[key] && window.candidateLabels.Ready &&
+        !window.candidateLabels.OK,label,'Nickname rollback lost the existing guest');
+      assert.equal(await identity(),originalOwner);
+    }
   }
   if (exercisePicker) {
     // Use actual native labels, not a DOM select or simulated map input.
@@ -359,14 +403,6 @@ async function playAndResume(t, durable, beta=false, betaHost="localhost", priva
     return equal && performance.now()-window.candidateStableAt>=300 ? pos : false;
   },undefined,'The authoritative player did not stop');
   assert.ok(Math.hypot(stopped.x-initial.x,stopped.y-initial.y)>120);
-  const identity = async () => page.evaluate(async durable => {
-    const token=localStorage.getItem('cp6_player_id');
-    if (!durable) return token === 'cf-test-guest';
-    if (!/^cf6-[0-9a-f]{64}$/.test(token)) return null;
-    // Never return the bearer credential to process logs or test reports.
-    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
-    return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
-  },durable);
   const admitted=await identity();
   if (!durable) {
     assert.equal(admitted,true);
@@ -462,5 +498,13 @@ test('modern native client enters, moves and reconnects on independently verifie
 
 
 test('native home selection cycles all four main maps, enters Desert, moves and restores it after restart', {
-  skip:!enabled || !process.env.WORLD_BROWSER || process.platform==='win32', timeout:60000,
+  skip:!enabled || !process.env.WORLD_BROWSER || process.platform==='win32', timeout:idleProbe ? 150000 : 60000,
 }, t=>playAndResume(t,true,false,'localhost',false,true));
+
+// Point WORLD_CANDIDATE_PRE_NICKNAME_BINARY to the map-only gateway executable.
+// Run with the ordinary WORLD_CANDIDATE_ASSETS, WORLD_CANDIDATE_GATEWAY_BINARY
+// and WORLD_BROWSER inputs: node --test --test-name-pattern=rollback tests/candidate/local-gateway.test.mjs
+test('one-time nickname upgrade, rollback and restart reuse the same existing v1 guest', {
+  skip:!enabled || !process.env.WORLD_BROWSER || !process.env.WORLD_CANDIDATE_PRE_NICKNAME_BINARY ||
+    process.platform==='win32', timeout:90000,
+}, t=>playAndResume(t,true,false,'localhost',false,false,process.env.WORLD_CANDIDATE_PRE_NICKNAME_BINARY));

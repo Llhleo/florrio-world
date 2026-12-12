@@ -137,6 +137,24 @@ void check_transfer_camera_input(const std::filesystem::path& root) {
   for (unsigned i=0;i<20;++i) advance(8);
   check(transact(camera(9)).empty(),"stale camera input allowed outside the transfer window");
   advance(8);
+  // Periodic native renderer reports carry no simulation input. A truncated,
+  // malformed or mixed unknown tail must not advance the reliable cursor.
+  const auto report=[](unsigned n,unsigned flags=2){
+    return wire::Writer{}.varuint(n).varuint(15).u8(flags).u32(wirecf::fixture_region);
+  };
+  for (const auto& bad:{report(9,4),wire::Writer{}.varuint(9).varuint(15).u8(2).u16(0),
+                        wire::Writer{}.varuint(9).varuint(97).f32(0),report(9).varuint(10).varuint(99)}) {
+    check(transact(bad).empty(),"malformed renderer report flushed a frame");
+    advance(8);
+  }
+  const auto still=authority.player()->position;
+  check(transact(report(9).varuint(10).varuint(97).f32(1)).empty(),"renderer report stepped the world");
+  advance(10);
+  check(authority.player()->position==still && !authority.player()->attack,
+        "a renderer report was applied as a player command");
+  check(transact(report(11).append(camera(12,0.56f,330).bytes)).empty(),"coalesced controls applied early");
+  advance(12);
+  check(authority.player()->position!=still,"renderer report blocked the following real control");
 }
 void check_death_projection(const std::filesystem::path& root,bool suffix) {
   namespace wirecf=wire::candidate::cf6185d2;

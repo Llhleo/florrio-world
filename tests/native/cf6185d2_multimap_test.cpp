@@ -54,11 +54,14 @@ void check_home_picker(const std::filesystem::path& root) {
   require(reply.varuint()==1 && reply.u16()==0 && reply.u32()==cf::fixture_region &&
           reply.u8()==0 && reply.u32()==65539,"preview did not replace exactly the region");
   require(send(pick(4,2)).empty(),"replayed selector replaced the preview");
-  require(send(ready(5)).size()==1 && authority.world().map().map_id()=="desert" &&
+  const auto cancel=[](unsigned seq){return Writer{}.varuint(seq).varuint(104).u8(0);};
+  require(send(ready(5).append(cancel(6).bytes)).size()==1 && !authority.player(),
+          "cancelled Ready started a life or failed to acknowledge");
+  require(send(cancel(6).append(ready(7).bytes)).size()==1 && authority.world().map().map_id()=="desert" &&
           authority.player()->alive,"selection did not take effect on Ready");
   auto& desert=authority.world();
   const auto first=authority.player().value();
-  require(send(pick(6,2)).empty() && authority.world().map().map_id()=="desert",
+  require(send(pick(8,2)).empty() && authority.world().map().map_id()=="desert",
           "a live game bypassed portals");
   world::Loadout gear{};
   gear[0]={world::Petal::rose,world::Rarity::rare};
@@ -86,7 +89,8 @@ void check_home_picker(const std::filesystem::path& root) {
   require(!authority.player()->alive && send(pick(6,0)).empty(),"death modal bypassed");
   require(send(Writer{}.varuint(6).varuint(76).varuint(7).varuint(56).u8(2)
                .varuint(8).varuint(62)).size()==1,"no Continue lobby");
-  require(send(pick(9,0)).size()==1 && send(ready(10)).empty(),"death lobby switch not deferred");
+  require(send(pick(9,0)).size()==1 && send(cancel(10)).size()==1 && !authority.player()->alive &&
+          send(cancel(10).append(ready(11).bytes)).empty(),"death lobby cancellation blocked a subsequent Ready");
   require(session.advance().size()==1 && authority.player()->alive &&
           authority.world().map().map_id()=="garden" && authority.persistent_snapshot()->loadout==gear &&
           authority.world().profile(authority.player()->id)->status.spawn_protected_until>=authority.world().elapsed()+4.9,

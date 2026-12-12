@@ -643,7 +643,7 @@ export async function runNativeReconnectFixture(options) {
   return runNativeAuthorityFixture(options,false);
 }
 
-async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter}, lifecycle) {
+async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, reloadWhileDead=false}, lifecycle) {
   if (onEncounter && (!lifecycle || map || typeof onEncounter!=='function')) throw new Error('Invalid local encounter proof');
   const mapKinds={desert:2,ocean:3,jungle:4,sewers:17,ant_hell:7,factory:19};
   if (map && (!lifecycle || !Object.hasOwn(mapKinds,map))) throw new Error('Unsupported portal trial');
@@ -655,7 +655,8 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
   const browser = await chromium.launch({executablePath,args:[
     '--no-proxy-server','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND',
   ]});
-  const authority = authorityPipe(authorityBinary,sourceRoot,lifecycle,map);
+  // The multimap pipe exercises the actual picker and allows a second socket.
+  const authority = authorityPipe(authorityBinary,sourceRoot,lifecycle,map || reloadWhileDead);
   const errors = [], paths = [], rejectedExternal = [], greetingKinds = [];
   const requestEvents = new Set(), intercepted = new Set();
   const anonymous = expectedAnonymousGreeting();
@@ -859,6 +860,27 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         if (key==='deathContinue' && (!labels.deathTitle || now-labels.deathTitle.at>300)) return null;
         return button;
       },label);
+      if (reloadWhileDead) {
+        await waitForNativePhase(()=>readButton('deathContinue'),'initial death screen',errors);
+        initial.frozen=true;
+        await pending;
+        const closed=await authority.exchange(`CLOSE ${initial.id}`);
+        if (closed.actor || closed.frames.length) throw new Error('Dead socket did not close');
+        turn=1;
+        await page.reload();
+        const {scene:rendered,body:bodyPixels}=await enter(connections[1]);
+        // Check the client's own HP and equipped descriptor, not only the
+        // server state: the previous failure rendered X eyes and empty slots.
+        const hud=await page.evaluate(()=>{
+          const heap=Module.HEAPU8, d=new DataView(heap.buffer);
+          const ptr=p=>p>0 && p+4<=heap.length ? d.getUint32(p,true) : 0;
+          const view=ptr(ptr(4575808)),actor=view && ptr(view+96);
+          const health=actor && ptr(actor+84), flower=actor && ptr(actor+76);
+          return {hp:health && heap[health+12],first:flower && heap[flower+24]};
+        });
+        return {dead,fresh:connections[1].first,rendered,bodyPixels,hud,greetingKinds,errors,
+          continuedNetworkRequests:[...requestEvents].filter(req=>!intercepted.has(req)).length};
+      }
       const clickUntil = async (label, acknowledged) => {
         let previous=null, stable=0, clicks=0, lastClick=0;
         return waitForNativePhase(async()=>{

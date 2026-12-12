@@ -176,7 +176,9 @@ void live_restart(const fs::path& root,const fs::path& state) {
           send(ready(5).append(nick(6,"Valid").bytes)).empty() &&
           store.needs_nickname() && before==file_contents(saved_file) && !garden.player(),
           "A rejected name, partial batch or premature Ready changed the owner");
-    auto accepted=send(nick(5,"Map_777").append(ready(6).bytes));
+    const auto reports=Writer{}.varuint(3).varuint(97).f32(1)
+        .varuint(4).varuint(15).u8(2).u32(fixture_region);
+    auto accepted=send(Writer{reports}.append(nick(5,"Map_777").bytes).append(ready(6).bytes));
     FreshProfile profile{public_id,"Map_777"};
     profile.inventory=granted.inventory;
     profile.mob_defeats=granted.mob_defeats;
