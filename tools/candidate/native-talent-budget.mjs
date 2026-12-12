@@ -58,6 +58,15 @@ export function adaptCandidateTalentBudget(wasm) {
           body=insertBefore(body,final,bytes('20 02 23 01 6a 21 02'));
           ++patches;
         }
+        if (fn===2282) {
+          // Native preset switching computes earned TP again, independently
+          // of f921's talent tree display. Add the same guarded owner
+          // allowance to that check; otherwise a valid >399 TP preset is
+          // silently replaced by an empty mask before the server sees it.
+          const check=bytes('20 03 20 06 4f 04 40 41 01 21 05 41 01 21 06 03 40');
+          body=insertBefore(body,check,bytes('20 03 23 01 6a 21 03'));
+          ++patches;
+        }
         if (fn===2636) {
           // Each new account projection resets any allowance from the last
           // profile. Insert after the local declarations, before the prologue.
@@ -97,6 +106,6 @@ export function adaptCandidateTalentBudget(wasm) {
     cursor=end;
   }
   const out=Buffer.concat(sections);
-  if (patches!==3 || !WebAssembly.validate(out)) throw Error('Invalid candidate WASM UI adaptation');
+  if (patches!==4 || !WebAssembly.validate(out)) throw Error('Invalid candidate WASM UI adaptation');
   return out;
 }

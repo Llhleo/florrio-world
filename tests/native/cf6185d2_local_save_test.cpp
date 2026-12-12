@@ -79,6 +79,29 @@ void restart_native_settings(const fs::path& state) {
     check(!cf::decode_candidate_observations(wire::Writer{}.u8(1).varuint(1).append(command).bytes).complete,
           "Invalid native settings did not reject the whole command safely");
   }
+  {
+    // Original right-edge talent buttons produce whole-tree command 68 and
+    // a native settings update for the zero-based active preset.
+    auto command=wire::Writer{}.varuint(1).varuint(68).append(cf::CandidateTalentBits{})
+        .varuint(2).varuint(cf::settings_delta_command).u8(4).u8(26).u8(1).u8(3).u8(1).bytes;
+    cf::transform_reliable_payload(command);
+    const auto observed=cf::decode_candidate_observations(
+        wire::Writer{}.u8(1).varuint(1).append(command).bytes,true,true);
+    check(observed.complete && observed.records.size()==2 &&
+          observed.records.front().talent->action==cf::CandidateTalentObservation::Action::replace &&
+          observed.records.back().talent_presets.active==3,
+          "Native talent preset application stalled reliable commands");
+    const cf::CandidateTalentBits selected{0x80,0x30};
+    const auto native=wire::Writer{}.u8(23).u8(27).u8(17).u8(0).u8(14).append(selected).u8(1)
+        .u8(0).u8(1).u8(3).u8(1).bytes;
+    Reader input(native);
+    cf::TalentPresetSettings settings;
+    check(cf::read_settings_preferences(input,&settings).present==0 && input.empty() &&
+          settings.active==3 && settings.saved[0]==selected && !settings.saved[1],
+          "Native Settings preset nested length/selection was not retained");
+    check(cf::settings_preferences_delta({},settings).bytes==native,
+          "Server preset restoration does not use the original client field lengths");
+  }
   std::string token;
   {
     Save save(state);
@@ -559,6 +582,155 @@ void gameplay_progress(const fs::path& root,const fs::path& state) {
   check(returned.alive && resumed.persistent_snapshot()->loadout==worn,
         "Restored actor did not equip the saved loadout");
 }
+// The allowance belongs to the authenticated saved owner, independently of
+// the character's choices. Drive all 96 edits through the reliable session.
+void full_talent_refund(const fs::path& root,const fs::path& state,bool entitled) {
+  namespace cf=wire::candidate::cf6185d2;
+  using wire::Writer;
+  using Session=candidate_test::LocalProofSession;
+  using florr::core::TalentSet;
+  std::string credential;
+  {
+    Save store(state);
+    const auto guest=store.authorize("");
+    credential=guest.token;
+    check(store.choose_nickname("Owner_200"),"Failed to name disposable talent owner");
+    candidate_test::GardenAuthority garden(root,false,true);
+    garden.prepare_persistent_name("Owner_200");
+    garden.world().enqueue_level(core::AccountId(1),200);
+    garden.join(core::ConnectionId(10));
+    store.record(garden.world(),*garden.persistent_snapshot());
+  }
+  if (entitled) {
+    sqlite3* raw{};
+    check(sqlite3_open((state/Save::database_filename).string().c_str(),&raw)==SQLITE_OK,
+          "Could not open disposable owner marker database");
+    std::unique_ptr<sqlite3,decltype(&sqlite3_close)> db(raw,sqlite3_close);
+    check(sqlite3_exec(db.get(),"INSERT INTO cf_preview_owner_unlock "
+                               "SELECT slot,digest FROM cf_preview_guest WHERE slot=1",
+                       nullptr,nullptr,nullptr)==SQLITE_OK,
+          "Could not bind disposable account entitlement");
+  }
+  std::vector<unsigned> order;
+  TalentSet all;
+  for (unsigned depth=0;depth<96;++depth) {
+    for (const auto& node:core::talent_definitions()) {
+      if (!all.contains(node.id) && std::ranges::all_of(node.deps,[&](auto id){return all.contains(id);})) {
+        all.insert(node.id);
+        order.push_back(node.id);
+      }
+    }
+  }
+  check(all.size()==96 && app::candidate::cf6185d2::full_tree_tp()==993,"Owner budget fixture drift");
+  for (unsigned run=0;run<(entitled?3u:1u);++run) {
+    Save store(state);
+    candidate_test::GardenAuthority garden(root,false,true);
+    Session session(garden,true,[&](auto token) {
+      const auto guest=store.authorize(token);
+      check(store.full_owner_unlock()==entitled,"Wrong authorization after restart");
+      const auto& actor=store.actor().value();
+      garden.prepare_persistent_resume(actor.map,actor.map_hash,actor.player);
+      return Session::GuestProfile{guest.token,guest.public_id,guest.display_name,
+        store.progress(*garden.world().catalog()),false,store.full_owner_unlock()};
+    },[&](const auto& world,const auto& actor){store.record(world,actor);},{},
+      [&](const auto& name){return store.choose_nickname(name);},{},true);
+    const core::ConnectionId socket(20+run);
+    cf::Codec client;
+    const auto open=[&] {
+      for (const auto& bytes:session.open(socket,Writer{}.u8(48).cstring(cf::protocol_version)
+                .cstring(credential).cstring(cf::resource_build).bytes)) (void)client.decode_server(bytes);
+    };
+    const auto send=[&](Writer commands) {
+      cf::transform_reliable_payload(commands.bytes);
+      const auto packet=client.encode_client(Writer{}.u8(1).varuint(1).append(commands.bytes).bytes);
+      for (const auto& bytes:session.receive(socket,packet)) (void)client.decode_server(bytes);
+    };
+    auto sequence=5u;
+    const auto advance=[&](const TalentSet& expected,bool change) {
+      auto packets=session.advance();
+      check(packets.size()==(change?2u:1u),"Native talent update count was not transactional");
+      for (auto& packet:packets) packet=client.decode_server(packet);
+      wire::Reader snapshot(packets.back());
+      check(snapshot.u8()==1 && snapshot.varuint()==1 && snapshot.varuint()>0 &&
+            snapshot.varuint()==sequence,"Native talent edit was not fully acknowledged");
+      check(garden.persistent_snapshot()->talents==expected && store.actor()->player.talents==expected &&
+            store.full_owner_unlock()==entitled,"Edited choices or independent entitlement diverged");
+      if (change) {
+        std::array<std::uint8_t,14> bits{};
+        for (const auto id:expected) bits.at(id/8)|=static_cast<std::uint8_t>(1u<<(id%8));
+        const auto has=[](const auto& bytes,const Writer& record) {
+          return std::search(bytes.begin(),bytes.end(),record.bytes.begin(),record.bytes.end())!=bytes.end();
+        };
+        check(packets.front().front()==5,"Talent mutation omitted the reliability envelope");
+        cf::transform_reliable_payload(std::span<std::uint8_t>(packets.front()).subspan(3));
+        auto field=Writer{}.varuint(0).varuint(entitled?16:14).append(bits);
+        if (entitled) field.u16(594);
+        check(has(packets.front(),field) &&
+              has(packets.back(),Writer{}.u32(cf::fixture_player).u8(156).varuint(1).varuint(17^1u)
+                     .append(bits).varuint(1)), "Native account mask, flower mask, or retained budget mismatch");
+      }
+    };
+    const auto buy_every_talent=[&] {
+      if (!entitled) {
+        TalentSet expected;
+        unsigned spent=0;
+        for (const auto id:order) {
+          const auto* node=core::talent_definition(id);
+          const auto allowed=spent+node->cost<=399 &&
+              std::ranges::all_of(node->deps,[&](auto parent){return expected.contains(parent);});
+          if (allowed) {
+            expected.insert(id);
+            spent+=node->cost;
+          }
+          send(Writer{}.varuint(++sequence).varuint(71).varuint(id));
+          advance(expected,allowed);
+        }
+        check(expected!=all && spent<=399,"Ordinary guest exceeded the standard TP budget");
+        return;
+      }
+      // The wire bounds a complete reliable batch at 32 records. Native
+      // long-presses purchase small prerequisite chains, not one 96-record
+      // synthetic envelope. Check every permanent edit under the same ACK.
+      TalentSet expected;
+      for (std::size_t begin=0;begin<order.size();begin+=16) {
+        Writer commands;
+        for (std::size_t i=begin;i<std::min(begin+16,order.size());++i) {
+          auto id=order[i];
+          commands.varuint(++sequence).varuint(71).varuint(id);
+          expected.insert(id);
+        }
+        send(std::move(commands));
+        advance(expected,true);
+      }
+      check(expected==all,"The authorized owner could not buy the entire tree");
+    };
+    open();
+    send(Writer{}.varuint(1).varuint(30));
+    send(Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("owner fixture").cstring("").cstring("en"));
+    send(Writer{}.varuint(sequence).varuint(104).u8(1));
+    check(garden.persistent_snapshot()->talents==(run==2?all:TalentSet{}),
+          "Cold restart loaded a stale talent selection");
+    if (run<2) buy_every_talent();
+    if (entitled && run==0) {
+      TalentSet remaining=all;
+      Writer refunds;
+      for (const auto node:{56,55,54,53,52}) {
+        refunds.varuint(++sequence).varuint(8).varuint(node);
+        remaining.erase(node);
+      }
+      send(std::move(refunds)); // native descendants-before-parent batch
+      advance(remaining,true);
+      Writer rebuy;
+      for (const auto node:{52,53,54,55,56}) rebuy.varuint(++sequence).varuint(71).varuint(node);
+      send(std::move(rebuy));
+      advance(all,true);
+      send(Writer{}.varuint(++sequence).varuint(20));
+      advance({},true);
+    }
+    session.close(socket);
+  }
+}
+
 // The v12 native tree sends prerequisite purchases first. Exercise the
 // decoded commands through the clocked session, not a synthetic UI callback.
 void talent_progress(const fs::path& root,const fs::path& state) {
@@ -585,9 +757,10 @@ void talent_progress(const fs::path& root,const fs::path& state) {
         garden.prepare_persistent_resume(actor.map,actor.map_hash,actor.player);
       }
       return Session::GuestProfile{owner.token,owner.public_id,"Talent_11",
-                                    store.progress(*garden.world().catalog())};
+          store.progress(*garden.world().catalog()),false,false,{},store.talent_presets()};
     },[&](const auto& world,const auto& actor){store.record(world,actor);},{},
-      [&](const auto& name){return store.choose_nickname(name);});
+      [&](const auto& name){return store.choose_nickname(name);},{},true,{},
+      [&](const auto& value){store.record_talent_presets(value);});
     const core::ConnectionId peer(15+attempt);
     Codec client;
     const auto unpack=[&](auto frames) {
@@ -631,7 +804,13 @@ void talent_progress(const fs::path& root,const fs::path& state) {
       }
     };
     (void)send(Writer{}.varuint(1).varuint(30));
-    (void)send(Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("test").cstring("").cstring("en"));
+    const auto lobby=send(Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("test").cstring("").cstring("en"));
+    if (attempt) {
+      check(lobby.size()==3,"Durable presets were not projected in native lobby Settings");
+      const auto expected=settings_preferences_delta({},store.talent_presets());
+      check(lobby.back()==reliable_packet(1,4,settings_delta_command,expected.bytes),
+            "Durable preset content was not sent to the original client's settings parser");
+    }
     const auto buy=[](unsigned n,unsigned talent){return Writer{}.varuint(n).varuint(71).varuint(talent);};
     const auto refund=[](unsigned n,unsigned talent){return Writer{}.varuint(n).varuint(8).varuint(talent);};
     check(send(buy(3,7)).empty(),"Lobby issued a talent");
@@ -678,7 +857,37 @@ void talent_progress(const fs::path& root,const fs::path& state) {
       (void)send(Writer{}.varuint(14).varuint(36).u8(5).varuint(world::client_petal(world::Petal::basic)).u8(0));
       step(14,{7,12,13},false);
       check(garden.persistent_snapshot()->loadout[5].kind==world::Petal::basic,"New slot cannot equip");
-      (void)send(refund(15,7)); // no tick, not ACKed, no change even on close
+      TalentPresetSettings presets;
+      presets.active=4;
+      presets.saved[0]=CandidateTalentBits{};
+      presets.saved[4]=bits({7,12,13});
+      const auto settings=[&](unsigned n,const auto& value) {
+        return Writer{}.varuint(n).varuint(settings_delta_command)
+            .append(settings_preferences_delta({},value).bytes);
+      };
+      (void)send(settings(15,presets));
+      step(15,{7,12,13},false);
+      check(store.talent_presets()==presets,"Native Settings did not save five-slot build within the account");
+      const auto replace=[&](unsigned n,const auto& selected) {
+        return Writer{}.varuint(n).varuint(68).append(bits(selected));
+      };
+      TalentPresetSettings illegal;
+      illegal.saved[4]=bits({13}); // No required Health I.
+      (void)send(settings(16,illegal));
+      step(16,{7,12,13},false);
+      check(store.talent_presets()==presets,"Invalid preset overwrote the stored valid build");
+      (void)send(replace(17,core::TalentSet{13}));
+      step(17,{7,12,13},false);
+      (void)send(replace(18,core::TalentSet{7,12,13,14,15}));
+      step(18,{7,12,13},false); // Together >20 earned TP, all nodes legal.
+      (void)send(replace(19,core::TalentSet{}));
+      step(19,{},true);
+      check(garden.persistent_snapshot()->loadout[5].kind==world::Petal::none,"Preset switch left a locked slot equipped");
+      (void)send(replace(20,core::TalentSet{7,12,13}));
+      step(20,{7,12,13},true);
+      (void)send(Writer{}.varuint(21).varuint(36).u8(5).varuint(world::client_petal(world::Petal::basic)).u8(0));
+      step(21,{7,12,13},false);
+      (void)send(refund(22,7)); // no tick, not ACKed, no change even on close
     }
     session.close(peer);
   }
@@ -730,10 +939,38 @@ int main(int argc,char** argv) {
             "Native settings defaults did not follow the lobby acknowledgement");
     }
     Temporary temporary;
+    const auto presets=temporary.directory("native-talent-presets");
+    using Presets=Save::TalentPresets;
+    Presets expected_presets;
+    expected_presets.active=4;
+    expected_presets.saved[0]=CandidateTalentBits{}; // Explicitly saved zero-talent build.
+    expected_presets.saved[4]=app::candidate::cf6185d2::talent_bits({7,12,13});
+    std::string preset_token;
+    {
+      Save store(presets);
+      rejects([&]{(void)store.talent_presets();});
+      rejects([&]{store.record_talent_presets(expected_presets);});
+      preset_token=store.authorize("").token;
+      check(store.talent_presets()==Presets{},"Fresh preview account has unexpected talent presets");
+      store.record_talent_presets(expected_presets);
+      auto bad=expected_presets;
+      bad.active=5;
+      rejects([&]{store.record_talent_presets(bad);});
+      check(!store.actor(),"Saving presets rewrote the account's active actor");
+    }
+    {
+      Save store(presets);
+      rejects([&]{(void)store.authorize("");});
+      rejects([&]{(void)store.talent_presets();});
+      (void)store.authorize(preset_token);
+      check(store.talent_presets()==expected_presets,"Account talent presets did not survive restart");
+    }
     restart_native_settings(temporary.directory("native-settings"));
     restart_after_death(argv[1],temporary.directory("death-restart"));
     gameplay_progress(argv[1],temporary.directory("profile"));
     talent_progress(argv[1],temporary.directory("talents"));
+    full_talent_refund(argv[1],temporary.directory("full-talent-owner"),true);
+    full_talent_refund(argv[1],temporary.directory("ordinary-talent-owner"),false);
     const auto good=temporary.directory("candidate-only");
     live_restart(argv[1],good);
     const auto legacy_dir=temporary.directory("foreign-private");

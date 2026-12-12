@@ -159,7 +159,9 @@ static void check_packet() {
   check(command.varuint() == 200 && command.varuint() == 55 &&
             command.cstring() == "cf-test-guest" && command.empty(),
         "Invalid reliable identity record");
-  for (const auto unsupported : {0U, 17U, 24U, 92U}) {
+  // Settings 17/75 are native and explicitly tested by the durable
+  // Settings suite; arbitrary legacy and unknown command IDs stay rejected.
+  for (const auto unsupported : {0U, 24U, 92U}) {
     try {
       (void)reliable_packet(1, 1, unsupported, payload);
       throw std::runtime_error("Unsupported reliable command accepted");

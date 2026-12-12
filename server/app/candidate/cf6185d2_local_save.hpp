@@ -2,6 +2,7 @@
 
 #include "app/candidate/cf6185d2_local_catalog.hpp"
 #include "app/candidate/cf6185d2_progress.hpp"
+#include "app/candidate/cf6185d2_talents.hpp"
 #include "core/bytes.hpp"
 #include "core/hash.hpp"
 #include "world/world_instance.hpp"
@@ -102,6 +103,13 @@ class LocalPreviewSave {
          "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
          "present INTEGER NOT NULL CHECK(typeof(present)='integer' AND present BETWEEN 0 AND 67108863),"
          "enabled INTEGER NOT NULL CHECK(typeof(enabled)='integer' AND enabled BETWEEN 0 AND 67108863))");
+    // This additive row is ignored by older preview binaries. The actor's
+    // current talent bits continue to use the original durable actor format.
+    exec("CREATE TABLE IF NOT EXISTS cf_preview_talent_presets("
+         "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
+         "digest TEXT NOT NULL CHECK(typeof(digest)='text' AND length(digest)=64),"
+         "active INTEGER NOT NULL CHECK(typeof(active)='integer' AND active BETWEEN 0 AND 4),"
+         "saved BLOB NOT NULL CHECK(typeof(saved)='blob' AND length(saved)=71))");
     read_existing();
     exec("COMMIT");  // Exclusive mode retains SQLite's lock until close.
   }
@@ -186,6 +194,52 @@ class LocalPreviewSave {
       if (required!=result) throw std::runtime_error("Candidate loadout exceeds ownership");
     }
     return result;
+  }
+
+  using TalentPresets=wire::candidate::cf6185d2::TalentPresetSettings;
+  [[nodiscard]] TalentPresets talent_presets() const {
+    if (!authorized_) throw std::logic_error("Candidate talent presets not authorized");
+    auto row=statement("SELECT p.active,p.saved FROM cf_preview_talent_presets p "
+                       "JOIN cf_preview_guest g USING(slot) WHERE p.slot=1 AND p.digest=g.digest");
+    const auto status=sqlite3_step(row.get());
+    if (status==SQLITE_DONE) return {};
+    constexpr auto packed_size=1+TalentPresets::count*wire::candidate::cf6185d2::CandidateTalentBits{}.size();
+    if (status!=SQLITE_ROW || sqlite3_column_type(row.get(),0)!=SQLITE_INTEGER ||
+        sqlite3_column_type(row.get(),1)!=SQLITE_BLOB || sqlite3_column_bytes(row.get(),1)!=packed_size)
+      throw std::runtime_error("Invalid candidate talent presets");
+    const auto active=sqlite3_column_int64(row.get(),0);
+    const auto* data=static_cast<const std::uint8_t*>(sqlite3_column_blob(row.get(),1));
+    if (active<0 || active>=static_cast<sqlite3_int64>(TalentPresets::count) || !data || data[0]>=32)
+      throw std::runtime_error("Invalid candidate talent preset index");
+    TalentPresets result;
+    result.active=static_cast<std::uint8_t>(active);
+    for (std::size_t i=0;i<result.saved.size();++i) {
+      if (!(data[0]&(1u<<i))) continue;
+      auto& bits=result.saved[i].emplace();
+      std::copy_n(data+1+i*bits.size(),bits.size(),bits.begin());
+    }
+    done(row);
+    return result;
+  }
+
+  void record_talent_presets(const TalentPresets& value) {
+    if (!authorized_ || (value.active && *value.active>=TalentPresets::count))
+      throw std::invalid_argument("Invalid candidate talent preset update");
+    std::array<std::uint8_t,1+TalentPresets::count*wire::candidate::cf6185d2::CandidateTalentBits{}.size()> packed{};
+    for (std::size_t i=0;i<value.saved.size();++i) {
+      if (!value.saved[i]) continue;
+      const auto& bits=*value.saved[i];
+      packed[0]|=static_cast<std::uint8_t>(1u<<i);
+      std::copy(bits.begin(),bits.end(),packed.begin()+1+i*bits.size());
+    }
+    auto row=statement("INSERT INTO cf_preview_talent_presets(slot,digest,active,saved) "
+                       "SELECT slot,digest,?1,?2 FROM cf_preview_guest WHERE slot=1 AND digest=?3 "
+                       "ON CONFLICT(slot) DO UPDATE SET digest=excluded.digest,active=excluded.active,saved=excluded.saved");
+    check(sqlite3_bind_int(row.get(),1,value.active.value_or(0)));
+    check(sqlite3_bind_blob(row.get(),2,packed.data(),static_cast<int>(packed.size()),SQLITE_TRANSIENT));
+    check(sqlite3_bind_text(row.get(),3,digest_.data(),static_cast<int>(digest_.size()),SQLITE_TRANSIENT));
+    done(row);
+    if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Candidate talent presets lost their owner");
   }
 
   using SettingsPreferences=wire::candidate::cf6185d2::SettingsPreferences;

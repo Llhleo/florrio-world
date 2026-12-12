@@ -31,6 +31,28 @@ inline std::uint32_t owner_bonus_tp(std::uint32_t level,bool unlocked) {
   return std::max(full_tree_tp(),earned)-earned;
 }
 
+// A saved mask and a whole-tree switch share the same authority checks
+// as individual upgrades, including the owner's existing bonus (not client TP).
+inline std::optional<core::TalentSet> validated_talent_bits(
+    const wire::candidate::cf6185d2::CandidateTalentBits& bits,
+    std::uint32_t level,bool owner_unlocked) {
+  core::TalentSet selected;
+  std::uint32_t spent{};
+  for (std::size_t id=0;id<bits.size()*8;++id) {
+    if (!(bits[id/8]&(1u<<(id%8)))) continue;
+    const auto* def=core::talent_definition(static_cast<std::uint32_t>(id));
+    if (!def) return {};
+    selected.insert(def->id);
+    spent+=def->cost;
+  }
+  if (spent>earned_tp(level)+owner_bonus_tp(level,owner_unlocked)) return {};
+  for (const auto id:selected) {
+    const auto& deps=core::talent_definition(id)->deps;
+    if (!std::ranges::all_of(deps,[&](auto parent){return selected.contains(parent);})) return {};
+  }
+  return selected;
+}
+
 // Operates on the session's scratch set; callers commit the complete chain
 // only when all commands validate. The client can send nested dependants in
 // separate frames, so purchasing an owned node and refunding an absent one
@@ -41,6 +63,12 @@ inline bool edit_talent(core::TalentSet& selected,
   using Action=wire::candidate::cf6185d2::CandidateTalentObservation::Action;
   if (request.action==Action::reset) {
     selected.clear();
+    return true;
+  }
+  if (request.action==Action::replace) {
+    auto replace=validated_talent_bits(request.bits,level,owner_unlocked);
+    if (!replace) return false;
+    selected=std::move(*replace);
     return true;
   }
   const auto* node=core::talent_definition(request.id);

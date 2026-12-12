@@ -97,6 +97,18 @@ test('native talent actions and named-owner talents/Gallery apply, persist and r
     await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await wait(500);
   };
+  // Current native full Settings sync docks this menu at the lower left.
+  // Derive all controls from the painted title instead of using full-screen
+  // coordinates from the earlier preview (which close today's panel).
+  const talentControl=async(dx,dy,press=hold)=>{
+    await painted('Talents');
+    const title=await page.evaluate(()=>labels.Talents);
+    await press(Math.round(title.x+dx),Math.round(title.y+dy));
+  };
+  const rotationOne=()=>talentControl(0,256);
+  const healthOne=()=>talentControl(91,353);
+  const healthTwo=()=>talentControl(57,270);
+  const closeTalents=()=>talentControl(209,0,(x,y)=>page.touchscreen.tap(x,y));
   const ready=async level=>{
     await painted('Ready');
     await wait(700); // native title transitions before enabling its hit box
@@ -180,15 +192,15 @@ print(json.dumps([struct.unpack_from('<d',actor,i+24)[0],list(actor[i+51:i+51+ac
     expectedCosts[id]=cost;
   }
   assert.deepEqual(costs,expectedCosts);
-  await hold(640,540); // Rotation I
+  await rotationOne(); // Rotation I
   await verify(398,[52]);
-  await hold(697,553); // Health II, client buys I before II
+  await healthTwo(); // Health II, client buys I before II
   await verify(391,[12,13,52]);
   await stop();
   assert.deepEqual(saved(),[19661,[12,13,52]]);
   await resume();
   await verify(391,[12,13,52]);
-  await hold(731,638); // refund parent and its dependent
+  await healthOne(); // refund parent and its dependent
   await verify(398,[52]);
   await tap('Reset');
   await verify(399,[]);
@@ -229,7 +241,7 @@ with sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True) as c:
   assert.ok(gallery.achievementProgress.every(n=>n===0));
   await enterTalents();
   await verify(0,all);
-  await page.touchscreen.tap(1252,25); // native talent dialog close
+  await closeTalents();
   await wait(400);
   await page.touchscreen.tap(137,23); // native Mob Gallery toolbar
   await painted('Mob Gallery');
@@ -238,13 +250,17 @@ with sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True) as c:
   await resume();
   await verify(0,all);
   const remaining=all.filter(id=>id<52 || id>56);
-  await hold(640,540); // remove Rotation I and its four dependants
+  await rotationOne(); // remove Rotation I and its four dependants
   await verify(15,remaining);
-  await hold(640,540); // still over 399 spent: proves the server granted the budget too
+  await rotationOne(); // still over 399 spent: proves the server granted the budget too
   await verify(14,[...remaining,52]);
   await tap('Reset');
   await verify(993,[]);
-  await hold(640,540);
+  await stop();
+  assert.deepEqual(saved(),[11634,[]]);
+  await resume();
+  await verify(993,[]);
+  await rotationOne();
   await verify(992,[52]);
   await stop();
   assert.deepEqual(saved(),[11634,[52]]);

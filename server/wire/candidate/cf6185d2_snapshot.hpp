@@ -44,9 +44,10 @@ struct CandidateSwapObservation {
 };
 
 struct CandidateTalentObservation {
-  enum class Action { purchase, refund, reset };
+  enum class Action { purchase, refund, reset, replace };
   Action action;
   std::uint32_t id;
+  CandidateTalentBits bits{};
 };
 
 struct CandidateDummyObservation {
@@ -66,6 +67,7 @@ struct BootstrapObservation {
   std::optional<CandidateDummyObservation> dummy{};
   std::optional<CandidateSwapObservation> swap{};
   std::optional<SettingsPreferences> settings{};
+  TalentPresetSettings talent_presets{};
 };
 
 struct CandidateObservations {
@@ -182,7 +184,7 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
         case settings_delta_command: { // f2013: tagged RemoteSettings updates.
           if (!observe_home && !observe_lifecycle) return result;
           BootstrapObservation event{Kind::settings_request,epoch,sequence};
-          event.settings=read_settings_preferences(command);
+          event.settings=read_settings_preferences(command,&event.talent_presets);
           result.records.push_back(event);
           break;
         }
@@ -224,6 +226,15 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           }
           const auto kind=control.distance>0 ? Kind::moved_input : Kind::stationary_input;
           result.records.push_back({kind,epoch,sequence,control});
+          break;
+        }
+        case 68: { // Apply the complete 112-bit talent preset.
+          if (!observe_equipment) return result;
+          const auto mask=command.take(CandidateTalentBits{}.size());
+          BootstrapObservation event{Kind::talent_request,epoch,sequence};
+          auto& edit=event.talent.emplace(CandidateTalentObservation{CandidateTalentObservation::Action::replace,0});
+          std::ranges::copy(mask,edit.bits.begin());
+          result.records.push_back(std::move(event));
           break;
         }
         case 71: // f2289: purchase, prerequisites first

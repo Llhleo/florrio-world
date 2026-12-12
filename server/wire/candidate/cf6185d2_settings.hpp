@@ -3,7 +3,10 @@
 #include "wire/reader.hpp"
 #include "wire/writer.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 #include <cstdint>
 #include <stdexcept>
 
@@ -34,7 +37,24 @@ struct SettingsPreferences {
   }
 };
 
-inline SettingsPreferences read_settings_preferences(Reader& command) {
+using CandidateTalentBits=std::array<std::uint8_t,14>;
+
+struct TalentPresetSettings {
+  static constexpr std::size_t count=5;
+  std::optional<std::uint8_t> active{};
+  std::array<std::optional<CandidateTalentBits>,count> saved{};
+  bool operator==(const TalentPresetSettings&) const = default;
+  [[nodiscard]] bool present() const {
+    return active || std::ranges::any_of(saved,[](const auto& value){return value.has_value();});
+  }
+  void apply(const TalentPresetSettings& changes) {
+    if (changes.active) active=changes.active;
+    for (std::size_t i=0;i<count;++i)
+      if (changes.saved[i]) saved[i]=changes.saved[i];
+  }
+};
+
+inline SettingsPreferences read_settings_preferences(Reader& command,TalentPresetSettings* presets=nullptr) {
   const auto size=command.varuint();
   if (!size || size>4096) throw core::ByteError("Invalid native settings length");
   Reader fields(command.take(size));
@@ -52,9 +72,13 @@ inline SettingsPreferences read_settings_preferences(Reader& command) {
       const auto enabled=value.u8();
       if (enabled>1) throw core::ByteError("Invalid native settings toggle");
       preferences.set(tag,enabled!=0);
-    } else if (tag==1 || tag==27) {
+    } else if (tag==1) {
       // Native metadata; the preview does not use it to change a world.
       (void)value.u8();
+    } else if (tag==27) {
+      const auto active=value.u8();
+      if (active>=TalentPresetSettings::count) throw core::ByteError("Invalid native active talent preset");
+      if (presets) presets->active=active;
     } else if (tag==4) {
       // f2490's optional version/revision sync, sent immediately after
       // receiving full settings on a fresh client. It is not a preference.
@@ -77,15 +101,18 @@ inline SettingsPreferences read_settings_preferences(Reader& command) {
         if (!std::isfinite(zoom) || zoom<0) throw core::ByteError("Invalid native saved preset zoom");
       }
     } else if (tag==26) {
-      // f2013's five indexed 14-byte tune blocks. They are not loadout or
-      // talent authorizations, and are not applied by this preview.
+      // Native sparse talent preset delta. Saving a preset is separate
+      // from applying a tree to the authoritative actor.
       unsigned index{};
       for (;;) {
         const auto step=value.varuint()^1u;
         if (!step) break;
-        if (step>5-index) throw core::ByteError("Invalid native settings tune index");
+        if (step>TalentPresetSettings::count-index) throw core::ByteError("Invalid native talent preset index");
         index+=step;
-        (void)value.take(14);
+        const auto bytes=value.varuint();
+        if (bytes!=CandidateTalentBits{}.size()) throw core::ByteError("Invalid native talent preset length");
+        const auto mask=value.take(bytes);
+        if (presets) std::ranges::copy(mask,presets->saved[index-1].emplace().begin());
       }
     }
     if (!value.empty()) throw core::ByteError("Trailing native settings field bytes");
@@ -94,7 +121,8 @@ inline SettingsPreferences read_settings_preferences(Reader& command) {
   return preferences;
 }
 
-inline Writer settings_preferences_delta(const SettingsPreferences& preferences) {
+inline Writer settings_preferences_delta(const SettingsPreferences& preferences,
+                                         const TalentPresetSettings& presets={}) {
   if (!preferences.valid()) throw std::invalid_argument("Invalid native preferences");
   Writer fields;
   std::uint32_t previous{};
@@ -103,6 +131,24 @@ inline Writer settings_preferences_delta(const SettingsPreferences& preferences)
     if (!(preferences.present & bit)) continue;
     fields.varuint((tag-previous)^1u).varuint(1).u8((preferences.enabled & bit)!=0);
     previous=tag;
+  }
+  Writer saved;
+  unsigned prior{};
+  for (std::size_t i=0;i<presets.saved.size();++i) {
+    if (!presets.saved[i]) continue;
+    const auto index=static_cast<unsigned>(i+1);
+    saved.varuint((index-prior)^1u).varuint(static_cast<std::uint32_t>(presets.saved[i]->size()))
+        .append(*presets.saved[i]);
+    prior=index;
+  }
+  if (prior) {
+    saved.varuint(1);
+    fields.varuint((26u-previous)^1u).varuint(static_cast<std::uint32_t>(saved.size())).append(saved.bytes);
+    previous=26;
+  }
+  if (presets.active) {
+    if (*presets.active>=TalentPresetSettings::count) throw std::invalid_argument("Invalid native active talent preset");
+    fields.varuint((27u-previous)^1u).varuint(1).u8(*presets.active);
   }
   fields.varuint(1);
   return Writer{}.varuint(static_cast<std::uint32_t>(fields.size())).append(fields.bytes);

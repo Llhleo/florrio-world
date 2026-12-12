@@ -69,8 +69,6 @@ inline Codec::Bytes guest_identity_packet(std::uint32_t epoch, std::uint32_t seq
   return reliable_packet(epoch, sequence, identity_command, Writer{}.cstring(identity).bytes);
 }
 
-using CandidateTalentBits=std::array<std::uint8_t,14>;
-
 struct FreshProfile {
   std::string_view public_id;
   std::string_view nickname;

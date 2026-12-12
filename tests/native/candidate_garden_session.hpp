@@ -59,19 +59,21 @@ class LocalProofSession {
     std::optional<Progress> progress{};
     bool needs_nickname{},full_owner_unlock{};
     SettingsPreferences preferences{};
+    TalentPresetSettings talent_presets{};
   };
   using ChooseName=std::function<bool(const std::string&)>;
   using AdmitGuest=std::function<GuestProfile(std::string_view)>;
   using SaveActor=std::function<void(const world::WorldInstance&,const world::TransferPlayer&)>;
   using SaveSettings=std::function<void(const SettingsPreferences&)>;
+  using SaveTalentPresets=std::function<void(const TalentPresetSettings&)>;
   explicit LocalProofSession(candidate_test::GardenAuthority& garden,bool fixed_clock_updates=false,
                              AdmitGuest admit={}, SaveActor save={}, Journal::Commit persist={},
                              ChooseName choose_name={}, SaveActor save_death={},
-                             bool remote_settings=false, SaveSettings save_settings={})
+                             bool remote_settings=false, SaveSettings save_settings={}, SaveTalentPresets save_talent_presets={})
       : garden_(garden), fixed_clock_updates_(fixed_clock_updates),
         admit_(std::move(admit)), save_(std::move(save)), choose_name_(std::move(choose_name)),
         save_death_(std::move(save_death)), remote_settings_(remote_settings),
-        save_settings_(std::move(save_settings)) {
+        save_settings_(std::move(save_settings)),save_talent_presets_(std::move(save_talent_presets)) {
     journal_->commit=std::move(persist);
     if (static_cast<bool>(admit_)!=static_cast<bool>(save_) || ((journal_->commit || save_death_) && !admit_))
       throw std::invalid_argument("Incomplete candidate save configuration");
@@ -90,6 +92,7 @@ class LocalProofSession {
     needs_nickname_=admitted.needs_nickname;
     full_owner_unlock_=admitted.full_owner_unlock;
     preferences_=admitted.preferences;
+    talent_presets_=admitted.talent_presets;
     if (needs_nickname_ && (!choose_name_ || !admit_ || !fixed_clock_updates_ || !garden_.home_map_mask()))
       throw std::logic_error("Incomplete candidate title setup");
     connection_=connection;
@@ -260,6 +263,7 @@ class LocalProofSession {
       }
       const CandidateEquipObservation* source=nullptr;
       auto preferences=preferences_;
+      auto presets=talent_presets_;
       std::uint32_t ack=0;
       for (auto it=batch.records.begin();it!=batch.records.end();++it) {
         const auto& observation=*it;
@@ -303,6 +307,14 @@ class LocalProofSession {
         }
         if (observation.settings) {
           preferences.apply(*observation.settings);
+          // Native tag 26 only saves a build; it does not apply one.
+          // Tag 27 follows the client's acknowledgement of the selected
+          // profile. Neither route confers points or changes the live actor.
+          if (observation.talent_presets.present() &&
+              std::ranges::all_of(observation.talent_presets.saved,[&](const auto& saved) {
+                return !saved || app::candidate::cf6185d2::validated_talent_bits(
+                    *saved,garden_.profile_level(),full_owner_unlock_).has_value();
+              })) presets.apply(observation.talent_presets);
           ack=n;
           continue;
         }
@@ -320,6 +332,10 @@ class LocalProofSession {
         if (garden_.queue(connection_,{n,static_cast<std::uint8_t>(m.buttons),m.angle,m.distance,m.mode,m.zoom})) ack=n;
       }
       if (!ack) return {};
+      if (presets!=talent_presets_) {
+        if (save_talent_presets_) save_talent_presets_(presets);
+        talent_presets_=std::move(presets);
+      }
       update_preferences(preferences);
       latest_accepted_=ack;
       return fixed_clock_updates_ ? Frames{} : advance();
@@ -359,8 +375,8 @@ class LocalProofSession {
         // handshake, when the lobby can accept that reply without deadlock.
         packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,
             full_settings_command,Writer{}.varuint(1).varuint(1).bytes)));
-        if (preferences_.present) packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,
-            settings_delta_command,settings_preferences_delta(preferences_).bytes)));
+        if (preferences_.present || talent_presets_.present()) packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,
+            settings_delta_command,settings_preferences_delta(preferences_,talent_presets_).bytes)));
       }
       return packets;
     }
@@ -867,6 +883,8 @@ class LocalProofSession {
   SaveActor save_death_;
   bool remote_settings_{};
   SaveSettings save_settings_;
+  SaveTalentPresets save_talent_presets_;
+  TalentPresetSettings talent_presets_{};
   SettingsPreferences preferences_{};
 
   bool needs_nickname_{},full_owner_unlock_{};

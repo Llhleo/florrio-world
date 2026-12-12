@@ -147,8 +147,10 @@ verifies the changes after restarting the isolated gateway. It does not emulate 
 
 ## Native talent tree (cf6185d2)
 
-Select talents from the in-game tree by **holding** a node. A short tap
-reveals its description. An equipment-only grant does not earn TP. The
+Select or refund talents in the native tree by **holding** a node.
+Holding a selected prerequisite also refunds the nodes that depend on it.
+A short tap only reveals its description. Use the native Reset button to
+refund all points. An equipment-only grant does not earn TP. The
 Lv1 actor has zero base TP; Lv200 has 399, not the 993 it would take to
 buy all 96 nodes. Normal progression is not replaced by a level grant.
 Only the authoritative actor level is used; an unnamed title's temporary
@@ -202,9 +204,9 @@ save snapshot (simply booting an older binary is not a save rollback).
 The private runtime adds 594 preview TP to the existing 399, giving a budget
 of 993 and initially 0 unspent points. It sends the allowance after the 14-byte
 native profile talent mask, outside achievement data. The launcher derives a
-43-byte-larger WASM from the verified original only for persistent previews.
-The two added f2636/f921 hooks read the explicit allowance, reset it on profile
-change, and incorporate it in the existing canvas budget calculation. No HTTP
+hash-pinned WASM adaptation for persistent previews. The f2636/f921 hooks
+reset the allowance on profile change and incorporate it into the native budget.
+The f2282 preset switch uses the same allowance. No HTTP
 or gameplay command can set this value.
 
 The native Gallery decoder/renderer has 85 mob indices and eight grade bits
@@ -214,5 +216,26 @@ removed IDs, and higher rarity grades are not native Gallery entries. Visibility
 bits show the entries while each real kill count is passed through unchanged,
 including zero. The native browser test verifies every mask against the current
 client descriptor flags, checks the unchanged counters and achievement bytes,
-then restarts and confirms the saved full tree. Reset restores 993 spendable TP
-and a new purchase consumes one point.
+then restarts and confirms the saved full tree. Reset restores all 993
+spendable TP, including after restarting the preview, without another
+grant. The encoded lifecycle regression then buys all 96 nodes again;
+ordinary Lv200 accounts still cannot exceed their 399-point budget.
+
+### Native talent presets
+
+The five numbered buttons in the existing talent panel use the original client
+UI. Selecting another slot saves the previous allocation as a sparse native
+Settings field 26. Client command 68 requests a whole new 14-byte tree; the
+server checks defined talents, prerequisites, and authoritative TP before one
+simulation update. Settings field 27 remembers the active zero-based slot after
+the client sees the authoritative tree. A preset-settings update alone does not
+change the actor.
+
+The preview stores these five masks and active selection in an additive,
+owner-digest-verified SQLite row. An explicitly saved zero mask is distinct from
+an unset slot. Joining again restores the settings and current actor from the
+same account; neither the old server nor its save format is touched. Removing
+slot talents returns inaccessible petals to their existing owned inventory,
+without editing any of the user's other talent presets. The owner entitlement
+keeps the 993 TP allowance independently of Node/WASM session restarts, and it
+does not grant additional points to ordinary guests.
