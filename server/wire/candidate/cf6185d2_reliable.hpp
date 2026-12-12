@@ -4,6 +4,7 @@
 #include "wire/writer.hpp"
 
 #include <array>
+#include <optional>
 #include <string_view>
 
 namespace florr::wire::candidate::cf6185d2 {
@@ -66,6 +67,8 @@ inline Codec::Bytes guest_identity_packet(std::uint32_t epoch, std::uint32_t seq
   return reliable_packet(epoch, sequence, identity_command, Writer{}.cstring(identity).bytes);
 }
 
+using CandidateTalentBits=std::array<std::uint8_t,14>;
+
 struct FreshProfile {
   std::string_view public_id;
   std::string_view nickname;
@@ -74,6 +77,7 @@ struct FreshProfile {
   std::array<std::uint32_t, gallery_species * gallery_rarities> mob_defeats{};
   std::uint16_t visited_main_maps{};
   std::int64_t experience{};
+  std::optional<CandidateTalentBits> talents{};
 };
 
 // Minimal v12 guest profile. Extended/linked accounts, progression mapping
@@ -89,6 +93,13 @@ inline Codec::Bytes fresh_guest_profile_packet(std::uint32_t epoch, std::uint32_
   for (const auto count : profile.inventory) body.varuint(count);
   body.append(profile.progress);
   body.u8(0).varint64(0).varuint(0);
+  // f2636: extension 1 replaces all 112 account bits; an explicit
+  // all-zero mask clears selected talents. Remaining tags are deltas.
+  unsigned previous{};
+  if (profile.talents) {
+    body.varuint(1u^1u).varuint(14).append(*profile.talents);
+    previous=1;
+  }
   // Native v12 extension 2: one rarity mask per mob type, then only
   // nonzero counters in (client type, rarity) order. Keep the fresh
   // no-kills packet byte-identical to the bootstrap conformance vector.
@@ -103,12 +114,12 @@ inline Codec::Bytes fresh_guest_profile_packet(std::uint32_t epoch, std::uint32_
   if (counts.size()) {
     Writer gallery;
     gallery.varuint(gallery_species).append(masks).append(counts.bytes);
-    body.varuint(0x2u ^ 1u).varuint(static_cast<std::uint32_t>(gallery.size())).append(gallery.bytes);
+    body.varuint((2u-previous)^1u).varuint(static_cast<std::uint32_t>(gallery.size())).append(gallery.bytes);
+    previous=2;
   }
   // Native v12 extension 6 is the home-map bitset (f2636, +5580).
   // As with Gallery, tags are positive deltas from the last emitted tag.
   if (profile.visited_main_maps) {
-    const auto previous=counts.size() ? 2u : 0u;
     body.varuint((6u-previous)^1u).varuint(2).u16(profile.visited_main_maps);
   }
   body.varuint(1);

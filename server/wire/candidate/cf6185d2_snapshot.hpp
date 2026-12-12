@@ -38,8 +38,14 @@ struct CandidateEquipObservation {
   std::uint8_t rarity;
 };
 
+struct CandidateTalentObservation {
+  enum class Action { purchase, refund, reset };
+  Action action;
+  std::uint32_t id;
+};
+
 struct BootstrapObservation {
-  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel };
+  enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel, talent_request };
   Kind kind;
   std::uint32_t epoch;
   std::uint32_t tick_or_sequence;
@@ -47,6 +53,7 @@ struct BootstrapObservation {
   std::optional<CandidateEquipObservation> equipment{};
   std::uint8_t status{};
   std::string name{};
+  std::optional<CandidateTalentObservation> talent{};
 };
 
 struct CandidateObservations {
@@ -165,6 +172,17 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           }
           const auto kind=control.distance>0 ? Kind::moved_input : Kind::stationary_input;
           result.records.push_back({kind,epoch,sequence,control});
+          break;
+        }
+        case 71: // f2289: purchase, prerequisites first
+        case 8:  // f2288: refund, descendants first
+        case 20: { // f2438: reset, empty
+          if (!observe_equipment) return result;
+          using Action=CandidateTalentObservation::Action;
+          const auto action=id==71 ? Action::purchase : id==8 ? Action::refund : Action::reset;
+          BootstrapObservation event{Kind::talent_request,epoch,sequence};
+          event.talent=CandidateTalentObservation{action,id==20 ? 0u : command.varuint()};
+          result.records.push_back(std::move(event));
           break;
         }
         case 61:    // Original descriptor before a same-slot replacement.

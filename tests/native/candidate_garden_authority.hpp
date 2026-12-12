@@ -168,6 +168,9 @@ class GardenAuthority {
     if (pending_resume_) pending_resume_->name=name;
     else world().enqueue_name(account_,std::move(name));
   }
+  [[nodiscard]] const core::TalentSet& profile_talents() const {
+    return pending_resume_ ? pending_resume_->talents : world().player_talents(account_);
+  }
   [[nodiscard]] std::uint32_t profile_level() const {
     return pending_resume_ ? pending_resume_->level : world().player_level(account_);
   }

@@ -152,6 +152,14 @@ class WorldProjection {
     return append(fields);
   }
 
+  // f1460: the flower reads a fixed, unprefixed mask (component +146).
+  // Profile extension 1 alone does not change the active loadout slots.
+  WorldProjection& talents(std::uint32_t handle, const CandidateTalentBits& bits) {
+    Sparse fields(handle);
+    fields.tag(17).append(bits);
+    return append(fields);
+  }
+
   // Field 14 is an independently terminated sparse array of one-based
   // descriptors. This only reflects equipment already accepted by the caller.
   WorldProjection& equipped(std::uint32_t handle, std::size_t slot, std::uint32_t type,

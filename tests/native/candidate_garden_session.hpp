@@ -4,6 +4,7 @@
 #include "candidate_garden_interest.hpp"
 #include "app/candidate/cf6185d2_projection.hpp"
 #include "app/candidate/cf6185d2_progress.hpp"
+#include "app/candidate/cf6185d2_talents.hpp"
 #include "wire/candidate/cf6185d2_hello.hpp"
 #include "wire/candidate/cf6185d2_open_order.hpp"
 #include "wire/candidate/cf6185d2_scene.hpp"
@@ -99,6 +100,8 @@ class LocalProofSession {
     reordered_open_=false;
     home_choice_.reset();
     interest_=GardenInterest{};
+    projected_talents_=garden_.profile_talents();
+    pending_talents_.reset();
     projected_loadout_.reset();
     pending_loadout_.reset();
     public_id_=std::move(admitted.public_id);
@@ -190,23 +193,32 @@ class LocalProofSession {
           cursor=item.tick_or_sequence;
         }
       }
-      // A native drag can be coalesced with controls, not with another
-      // lifecycle operation. Validate the whole envelope before any writes.
-      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment.has_value();})) {
+      // Inventory and tree edits can share the reliable stream with movement.
+      // No lifecycle commands, gaps, partial replacements or partial purchases.
+      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment || r.talent;})) {
         if (batch.command_count!=batch.records.size()) return {};
         auto cursor=latest_accepted_;
         std::optional<std::uint8_t> source_slot;
+        std::optional<core::TalentSet> edits;
+        bool valid=true;
         for (const auto& item:batch.records) {
-          if (item.epoch!=1 || (!item.control && !item.equipment && item.kind!=Kind::renderer_report)) return {};
+          if (item.epoch!=1 || (!item.control && !item.equipment && !item.talent && item.kind!=Kind::renderer_report)) return {};
           if (item.tick_or_sequence<=cursor) continue;
           if (item.tick_or_sequence-cursor!=1) return {};
           if (source_slot) {
             if (item.kind!=Kind::equip_request || item.equipment->slot!=*source_slot) return {};
             source_slot.reset();
           } else if (item.kind==Kind::replace_source) source_slot=item.equipment->slot;
+          if (item.talent && valid) {
+            if (!edits) edits=pending_talents_.value_or(garden_.profile_talents());
+            valid=app::candidate::cf6185d2::edit_talent(*edits,*item.talent,garden_.profile_level());
+          }
           cursor=item.tick_or_sequence;
         }
         if (source_slot) return {}; // 61 alone is never an unequip command.
+        // A known but unaffordable/invalid chain is a processed no-op.
+        // Do not let an old failed tap retry itself after a later refund.
+        if (valid && edits) pending_talents_=std::move(edits);
       }
       const CandidateEquipObservation* source=nullptr;
       std::uint32_t ack=0;
@@ -227,6 +239,10 @@ class LocalProofSession {
           // a replay must not equip the item after a future pickup.
           equip(*observation.equipment,source);
           source=nullptr;
+          ack=n;
+          continue;
+        }
+        if (observation.talent) {
           ack=n;
           continue;
         }
@@ -306,11 +322,25 @@ class LocalProofSession {
   // per received browser package in clocked mode.
   Frames advance() {
     if (!active()) return {};
-    // Never apply an unacknowledged drag on the disconnect/leave tick.
-    if (pending_loadout_) {
-      if (const auto actor=garden_.persistent_snapshot(); actor && actor->connection==connection_)
-        garden_.world().enqueue_loadout(actor->account,*pending_loadout_);
+    // Never apply an unacknowledged edit on a disconnect/leave tick.
+    if (pending_loadout_ || pending_talents_) {
+      if (const auto actor=garden_.persistent_snapshot(); actor && actor->connection==connection_) {
+        auto& map=garden_.world();
+        if (pending_talents_) {
+          map.enqueue_talents(actor->account,*pending_talents_);
+          const auto slots=core::talent_effects(*pending_talents_).slots;
+          if (pending_loadout_ || slots<map.talent_stats(actor->account).slots) {
+            // Ownership includes worn copies. Only unequip newly locked
+            // primary and reserve slots; never remove or duplicate stock.
+            if (!pending_loadout_) pending_loadout_=actor->loadout;
+            for (std::size_t i=0;i<pending_loadout_->size();++i)
+              if (i%world::active_loadout_slots>=slots) (*pending_loadout_)[i]={};
+          }
+        }
+        if (pending_loadout_) map.enqueue_loadout(actor->account,*pending_loadout_);
+      }
       pending_loadout_.reset();
+      pending_talents_.reset();
     }
     garden_.tick();
     ++tick_;
@@ -445,6 +475,9 @@ class LocalProofSession {
       if (needs_nickname_) level=std::max(level,11u);
       profile.experience=core::level_experience_thresholds.at(level-1);
     }
+    const auto& selected=garden_.profile_talents();
+    if (!selected.empty() || !projected_talents_.empty())
+      profile.talents=app::candidate::cf6185d2::talent_bits(selected);
     profile.inventory=journal_->progress.inventory;
     profile.mob_defeats=journal_->progress.mob_defeats;
     if (fixed_clock_updates_) profile.visited_main_maps=garden_.home_map_mask();
@@ -452,7 +485,7 @@ class LocalProofSession {
   }
   Frames publish(const world::WorldEntityView& actor,bool spawn) {
     Frames packets;
-    if (journal_->dirty) {
+    if (journal_->dirty || garden_.profile_talents()!=projected_talents_) {
       ++profile_sequence_;
       packets.push_back(profile_packet());
       journal_->dirty=false;
@@ -463,8 +496,10 @@ class LocalProofSession {
   void equip(const CandidateEquipObservation& request,const CandidateEquipObservation* source) {
     const auto actor=garden_.persistent_snapshot();
     auto& map=garden_.world();
-    if (!actor || actor->connection!=connection_ ||
-        request.slot%world::active_loadout_slots>=map.talent_stats(actor->account).slots) return;
+    if (!actor || actor->connection!=connection_) return;
+    const auto slots=pending_talents_ ? core::talent_effects(*pending_talents_).slots :
+                                      map.talent_stats(actor->account).slots;
+    if (request.slot%world::active_loadout_slots>=slots) return;
     const auto kind=world::petal_from_client(request.type);
     const auto rank=world::rarity_from_client(request.rarity);
     if (!kind || !rank) return;
@@ -496,7 +531,9 @@ class LocalProofSession {
     // submitted by a browser. Live combat/death durability is not asserted.
     const auto snapshot=garden_.persistent_snapshot();
     const bool changed=snapshot && projected_loadout_!=snapshot->loadout;
-    if (save_ && snapshot && (spawn || changed || tick_%5==0 || projected_world_!=&garden_.world()))
+    const auto& selected=garden_.profile_talents();
+    const bool talent_change=selected!=projected_talents_;
+    if (save_ && snapshot && (spawn || changed || talent_change || tick_%5==0 || projected_world_!=&garden_.world()))
       save_(garden_.world(),*snapshot);
     if (!fixed_clock_updates_)
       return codec_.encode_server(authority_projection(actor,tick_,latest_accepted_,spawn));
@@ -524,6 +561,10 @@ class LocalProofSession {
     else if (!actor.alive) out.status(player,actor);
     else out.move(player,actor).status(player,actor);
     if (spawn) Journal::bind(garden_.world(),actor.owner,journal_);
+    if (talent_change || (spawn && !selected.empty())) {
+      out.talents(player,app::candidate::cf6185d2::talent_bits(selected));
+      projected_talents_=selected;
+    }
     // Field 14 and the orbiting entities must come from the same applied
     // simulation tick, never from a pending drag or an inventory fixture.
     if (snapshot && (spawn || changed)) {
@@ -549,6 +590,8 @@ class LocalProofSession {
   bool needs_nickname_{};
   GardenInterest interest_;
   std::shared_ptr<Journal> journal_{std::make_shared<Journal>()};
+  core::TalentSet projected_talents_;
+  std::optional<core::TalentSet> pending_talents_;
   std::optional<world::Loadout> projected_loadout_,pending_loadout_;
   std::string public_id_,nickname_;
   std::uint32_t profile_sequence_{};

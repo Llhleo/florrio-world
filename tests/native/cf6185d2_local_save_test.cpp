@@ -184,6 +184,7 @@ void live_restart(const fs::path& root,const fs::path& state) {
     profile.mob_defeats=granted.mob_defeats;
     profile.visited_main_maps=15;
     profile.experience=core::level_experience_thresholds.at(saved.level-1);
+    profile.talents=CandidateTalentBits{0x80}; // persisted sixth slot, talent 7
     check(accepted.size()==2 && accepted.front()==fresh_guest_profile_packet(1,3,profile) &&
           !garden.player() && !store.needs_nickname() && store.actor()->player.name=="Map_777" &&
           store.progress(*garden.world().catalog())==granted,
@@ -358,6 +359,133 @@ void gameplay_progress(const fs::path& root,const fs::path& state) {
   check(returned.alive && resumed.persistent_snapshot()->loadout==worn,
         "Restored actor did not equip the saved loadout");
 }
+// The v12 native tree sends prerequisite purchases first. Exercise the
+// decoded commands through the clocked session, not a synthetic UI callback.
+void talent_progress(const fs::path& root,const fs::path& state) {
+  using namespace wire::candidate::cf6185d2;
+  using wire::Writer;
+  using Session=candidate_test::LocalProofSession;
+  std::string credential;
+  for (unsigned attempt=0;attempt<2;++attempt) {
+    Save store(state);
+    candidate_test::GardenAuthority garden(root,false,true);
+    Session session(garden,true,[&](const auto& guest) {
+      auto owner=store.authorize(guest);
+      if (attempt==0) {
+        check(store.choose_nickname("Talent_11"),"Cannot name talent fixture");
+        credential=owner.token;
+        garden.prepare_persistent_name("Talent_11");
+        garden.world().enqueue_level(core::AccountId(1),11); // 20 TP
+        garden.tick();
+        auto progress=store.progress(*garden.world().catalog());
+        progress.inventory[world::client_petal(world::Petal::basic)*10]=6;
+        store.record_progress(progress);
+      } else {
+        const auto& actor=store.actor().value();
+        garden.prepare_persistent_resume(actor.map,actor.map_hash,actor.player);
+      }
+      return Session::GuestProfile{owner.token,owner.public_id,"Talent_11",
+                                    store.progress(*garden.world().catalog())};
+    },[&](const auto& world,const auto& actor){store.record(world,actor);},{},
+      [&](const auto& name){return store.choose_nickname(name);});
+    const core::ConnectionId peer(15+attempt);
+    Codec client;
+    const auto unpack=[&](auto frames) {
+      for (auto& packet:frames) packet=client.decode_server(packet);
+      return frames;
+    };
+    const auto open=unpack(session.open(peer,Writer{}.u8(48).cstring(protocol_version)
+      .cstring(credential).cstring(resource_build).bytes));
+    const auto send=[&](Writer body,unsigned epoch=1) {
+      transform_reliable_payload(body.bytes);
+      return unpack(session.receive(peer,client.encode_client(Writer{}.u8(1).varuint(epoch).append(body.bytes).bytes)));
+    };
+    const auto has=[](const auto& bytes,const Writer& record) {
+      return std::search(bytes.begin(),bytes.end(),record.bytes.begin(),record.bytes.end())!=bytes.end();
+    };
+    const auto bits=[](const core::TalentSet& selected) {
+      std::array<std::uint8_t,14> result{};
+      for (auto id:selected) result.at(id/8)|=static_cast<std::uint8_t>(1u<<(id%8));
+      return result;
+    };
+    const auto profile=[&](Codec::Bytes packet,const core::TalentSet& selected) {
+      check(packet.front()==5,"Missing reliable profile");
+      transform_reliable_payload(std::span<std::uint8_t>(packet).subspan(3));
+      check(has(packet,Writer{}.varuint(0).varuint(14).append(bits(selected)).varuint(4)
+                .varuint(2).u16(15).varuint(1)),"Native talent, map profile extension sequence");
+    };
+    const auto flower=[&](const auto& packet,const core::TalentSet& selected) {
+      check(has(packet,Writer{}.u32(fixture_player).u8(156).varuint(1).varuint(17^1)
+                .append(bits(selected)).varuint(1)),"Native flower talent field");
+    };
+    const auto step=[&](unsigned expected,const core::TalentSet& selected,bool change) {
+      const auto frames=unpack(session.advance());
+      check(frames.size()==(change?2:1),"Expected one authoritative talent refresh per changed tick");
+      wire::Reader in(frames.back());
+      check(in.u8()==1 && in.varuint()==1 && in.varuint()>0 && in.varuint()==expected,"Talent input ACK");
+      check(garden.persistent_snapshot()->talents==selected && store.actor()->player.talents==selected,
+            "Talent never applied to actor and durable slot");
+      if (change) {
+        profile(frames.front(),selected);
+        flower(frames.back(),selected);
+      }
+    };
+    (void)send(Writer{}.varuint(1).varuint(30));
+    (void)send(Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("test").cstring("").cstring("en"));
+    const auto buy=[](unsigned n,unsigned talent){return Writer{}.varuint(n).varuint(71).varuint(talent);};
+    const auto refund=[](unsigned n,unsigned talent){return Writer{}.varuint(n).varuint(8).varuint(talent);};
+    check(send(buy(3,7)).empty(),"Lobby issued a talent");
+    const auto ready=send(Writer{}.varuint(5).varuint(104).u8(1));
+    check(ready.size()==1 && garden.persistent_snapshot()->level==11,"Talent owner not ready");
+    if (attempt) {
+      profile(open.at(1),{7,12,13});
+      flower(ready.front(),{7,12,13});
+      check(garden.world().talent_stats(garden.player()->owner).slots==6 &&
+            garden.persistent_snapshot()->loadout[5].kind==world::Petal::basic &&
+            garden.persistent_snapshot()->max_health==core::level_health(11,1.69),"Restart lost effects or equipment");
+      (void)send(refund(6,12)); // refund the whole dependent subtree
+      step(6,{7},true);
+      (void)send(Writer{}.varuint(7).varuint(20));
+      step(7,{},true);
+      check(garden.persistent_snapshot()->loadout[5].kind==world::Petal::none &&
+            garden.persistent_snapshot()->max_health==core::level_health(11) &&
+            store.progress(*garden.world().catalog()).inventory.at(world::client_petal(world::Petal::basic)*10)==6,
+            "Refund did not clear a locked slot, lost ownership or left stale health");
+      // A click, a drag and a reset can arrive in distinct envelopes on
+      // the same server tick. Do not persist an item in a now locked slot.
+      (void)send(buy(8,7));
+      (void)send(Writer{}.varuint(9).varuint(36).u8(5).varuint(world::client_petal(world::Petal::basic)).u8(0));
+      (void)send(Writer{}.varuint(10).varuint(20));
+      step(10,{},false);
+      check(garden.persistent_snapshot()->loadout[5].kind==world::Petal::none,
+            "Same-tick slot refund retained an inaccessible item");
+    } else {
+      (void)send(buy(6,7),2);
+      (void)send(buy(7,7));
+      (void)send(buy(6,7).varuint(7).varuint(71).u8(128));
+      (void)send(buy(6,7).varuint(7).varuint(76));
+      step(5,{},false);
+      (void)send(buy(6,7).varuint(7).varuint(97).f32(1).append(buy(8,12).bytes).append(buy(9,13).bytes));
+      check(garden.persistent_snapshot()->talents.empty(),"Talent applied before tick");
+      step(9,{7,12,13},true);
+      check(garden.world().talent_stats(garden.player()->owner).slots==6 &&
+            garden.persistent_snapshot()->max_health==core::level_health(11,1.69),"Purchased talents had no effect");
+      (void)send(refund(9,7)); // covered by ACK
+      (void)send(buy(10,20)); // removed ID
+      (void)send(buy(11,9)); // missing prerequisite
+      (void)send(buy(12,14).append(buy(13,15).bytes)); // unaffordable, no partial buys
+      step(13,{7,12,13},false);
+      (void)send(Writer{}.varuint(14).varuint(36).u8(5).varuint(world::client_petal(world::Petal::basic)).u8(0));
+      step(14,{7,12,13},false);
+      check(garden.persistent_snapshot()->loadout[5].kind==world::Petal::basic,"New slot cannot equip");
+      (void)send(refund(15,7)); // no tick, not ACKed, no change even on close
+    }
+    session.close(peer);
+  }
+  Save reopened(state);
+  (void)reopened.authorize(credential);
+  check(reopened.actor()->player.talents.empty(),"Reset was not durable");
+}
 }  // namespace
 
 int main(int argc,char** argv) {
@@ -398,6 +526,7 @@ int main(int argc,char** argv) {
     }
     Temporary temporary;
     gameplay_progress(argv[1],temporary.directory("profile"));
+    talent_progress(argv[1],temporary.directory("talents"));
     const auto good=temporary.directory("candidate-only");
     live_restart(argv[1],good);
     const auto legacy_dir=temporary.directory("foreign-private");
