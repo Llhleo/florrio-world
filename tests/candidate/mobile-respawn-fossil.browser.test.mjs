@@ -107,7 +107,27 @@ test('cold respawn retains equipped Fossil, all 96 talents and 569 unlocked Gall
   assert.equal(unlock.talents,96);
   await resume();
   await slot(1);
-  const target = {x:87,y:638}; // first active mobile slot with ten slots unlocked
+  // The native remote settings handshake may show the centered keyboard
+  // layout even in landscape touch emulation. Locate the first *rendered*
+  // Basic tile instead of assuming the touch layout's x=87. All five
+  // starter Basics are on the primary row before the first equipment edit.
+  await page.evaluate(()=>{
+    const rendered=window.__worldNativeUi.rendered;
+    const record=rendered.set;
+    const positions=new Map();
+    rendered.set=function(text,label){
+      if(text==='Basic' && label.y>innerHeight*.75)
+        positions.set(Math.round(label.x),label);
+      return record.call(this,text,label);
+    };
+    window.__observedStarterTiles=positions;
+  });
+  const target=await until(()=>page.evaluate(()=>{
+    const tiles=Array.from(window.__observedStarterTiles.values())
+      .filter(label=>performance.now()-label.at<300)
+      .sort((a,b)=>a.x-b.x);
+    return tiles.length > 0 && {x:tiles[0].x,y:tiles[0].y-12};
+  }),'Native first starter Basic was not painted');
   const touch=await context.newCDPSession(page);
   await page.touchscreen.tap(29,577);
   await wait(700);
@@ -133,8 +153,6 @@ test('cold respawn retains equipped Fossil, all 96 talents and 569 unlocked Gall
   await wait(700);
   await slot(119);
   await painted('x19');
-  await page.touchscreen.tap(1254,25);
-  await wait(750);
   await page.evaluate(()=>localStorage.setItem('florrio_lang','zh_CN'));
   await stop();
   // Simulate a committed death in a disposable v1 owner database only;
