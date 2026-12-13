@@ -591,6 +591,13 @@ class WorldInstance {
                       core::LifeId target_life);
   void enqueue_expire(core::AccountId account);
   void expire_account(core::AccountId account);
+  // A persisted, disconnected guest is being evicted from the in-memory
+  // cache. This is not an ordinary home-map switch or active-player leave.
+  void retire_persisted_account(core::AccountId account) {
+    expire_account(account);
+    checkpoints_.erase(account);
+    unrevivable_until_.erase(account);
+  }
   void enqueue_fixture(std::string name = "default");
   void step(double dt);
   [[nodiscard]] bool has_player_work() const;

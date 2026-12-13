@@ -12,7 +12,8 @@ import { startCandidateLocalGateway } from '../../tools/candidate/local-gateway.
 
 const assets=process.env.WORLD_CANDIDATE_ASSETS, binary=process.env.WORLD_CANDIDATE_GATEWAY_BINARY;
 const executablePath=process.env.WORLD_BROWSER;
-test('two isolated native clients meet and chat without replacing either save', {
+for (const publicAccess of [false,true]) test((publicAccess?'Public':'Invited')+
+    ': two isolated native clients meet and chat without replacing either save', {
   skip:!assets||!binary||!executablePath, timeout:150000,
 }, async t=>{
   const data=await mkdtemp(join(tmpdir(),'cf-multi-'));
@@ -31,9 +32,9 @@ test('two isolated native clients meet and chat without replacing either save', 
   const tls={key:await readFile(key),cert:await readFile(cert)}, code=randomBytes(24).toString('base64url');
   let gateway,edge;
   const start=async()=>{
-    gateway=await startCandidateLocalGateway({assets,binary,saveDirectory,guestDirectory,betaOrigin:url});
+    gateway=await startCandidateLocalGateway({assets,binary,saveDirectory,guestDirectory,betaOrigin:url,publicAccess});
     assert.equal((await (await fetch(gateway.url+'/healthz')).json()).singleGuest,false);
-    edge=await createPrivateBetaEdge({origin:url,gateway:gateway.url,code,port,tls,multiplayer:true});
+    edge=await createPrivateBetaEdge({origin:url,gateway:gateway.url,code:publicAccess?undefined:code,port,tls,multiplayer:true,publicAccess});
   };
   const stop=async()=>{ await edge?.close(); await gateway?.close(); };
   t.after(stop);
@@ -117,10 +118,16 @@ test('two isolated native clients meet and chat without replacing either save', 
     async function enter(first) {
       await page.goto(url);
       const form=page.getByLabel('试玩访问码');
-      await form.fill(code);
-      const entered=page.waitForResponse(r=>r.url().endsWith('/beta/login'),{timeout:9000});
-      await page.getByRole('button',{name:'进入新版'}).click();
-      assert.equal((await entered).status(),303);
+      if (publicAccess) {
+        assert.equal(await form.count(),0);
+        assert.equal(await page.locator('#canvas').count(),1);
+        assert.equal((await context.cookies()).some(c=>c.name==='__Host-florr-beta'),false);
+      } else {
+        await form.fill(code);
+        const entered=page.waitForResponse(r=>r.url().endsWith('/beta/login'),{timeout:9000});
+        await page.getByRole('button',{name:'进入新版'}).click();
+        assert.equal((await entered).status(),303);
+      }
       const start=await until(()=>['Play as guest','Ready'].find(k=>labels[k] &&
         performance.now()-labels[k].at<600),null,'Start');
       if (start==='Play as guest') await click('Play as guest');
@@ -169,7 +176,7 @@ test('two isolated native clients meet and chat without replacing either save', 
   }
   await send(a,b,'hello from alpha');
   await send(b,a,'你好，来自乙');
-  assert.equal((await readdir(guestDirectory)).length,1);
+  assert.equal((await readdir(guestDirectory)).length,publicAccess?2:1);
   await Promise.all([a.page.goto('about:blank'),b.page.goto('about:blank')]);
   await stop();
   await start();
@@ -177,6 +184,6 @@ test('two isolated native clients meet and chat without replacing either save', 
   await near(a,await own(b));
   await near(b,await own(a));
   await send(a,b,'both saves recovered');
-  assert.equal((await readdir(guestDirectory)).length,1);
+  assert.equal((await readdir(guestDirectory)).length,publicAccess?2:1);
   assert.deepEqual([...a.errors,...b.errors],[]);
 });

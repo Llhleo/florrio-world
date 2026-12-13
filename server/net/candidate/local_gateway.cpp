@@ -7,7 +7,10 @@
 #include <boost/beast/websocket.hpp>
 #include <openssl/crypto.h>
 
+#include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <deque>
 #include <filesystem>
 #include <cstdlib>
 #include <fstream>
@@ -53,6 +56,10 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
           unsigned short port,const std::filesystem::path& save_directory,
           const std::filesystem::path& guest_directory)
       : listener(io, {asio::ip::address_v4::loopback(), port}), root_(std::move(root)),guest_directory_(guest_directory) {
+    const auto* mode=std::getenv("FLORR_PUBLIC_MULTIPLAYER");
+    public_multiplayer_=mode && std::string_view(mode)=="1";
+    if (public_multiplayer_ && !multiplayer())
+      throw std::invalid_argument("Public multiplayer requires a dedicated guest store");
     const auto p = std::to_string(listener.local_endpoint().port());
     host = "localhost:" + p;
     origin = "http://" + host;
@@ -73,7 +80,8 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
     }
     assets.emplace("/healthz", Asset{"application/json",
       std::string("{\"ok\":true,\"build\":\"cf6185d2\",\"scope\":\"loopback\",\"singleGuest\":")
-      +(multiplayer()?"false":"true")+",\"productionReady\":false}"});
+      +(multiplayer()?"false":"true")+(public_multiplayer_?",\"publicMultiplayer\":true":"")
+      +",\"productionReady\":false}"});
     if (const char* raw = std::getenv("FLORR_CANDIDATE_ADMIN_TOKEN"); raw && *raw) {
       const std::string_view token(raw);
       if (token.size() != 64 || token.find_first_not_of("0123456789abcdef") != token.npos)
@@ -90,8 +98,10 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
       for (const auto& entry:fs::directory_iterator(guest_directory_)) {
         const auto name=entry.path().filename().string();
         if (name.size()!=64 || name.find_first_not_of("0123456789abcdef")!=name.npos ||
-            !fs::is_directory(entry.symlink_status()) || ++guest_count_>guest_budget)
-          throw std::invalid_argument("Unsafe or over-capacity candidate guest directory");
+            !fs::is_directory(entry.symlink_status()))
+          throw std::invalid_argument("Unsafe candidate guest directory");
+        // Existing guests remain readable after switching back to invitations.
+        ++guest_count_;
       }
     }
     owner_.garden=std::make_unique<GardenAuthority>(root_,true,true,stage,multiplayer());
@@ -113,14 +123,22 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
     auto* slot=&owner_;
     if (multiplayer()) {
       const auto token=cf::parse_guest_hello(hello).player_id;
-      if (!(token.empty() && !owner_.save->has_identity()) && !owner_.save->matches_token(token))
-        slot=&guest(token);
+      // Never give an unnamed public browser the owner slot, even on an
+      // empty installation. Returning owners still use their original token.
+      const bool initialize_owner=!public_multiplayer_ && token.empty() && !owner_.save->has_identity();
+      if (!initialize_owner && !owner_.save->matches_token(token)) slot=&guest(token);
     }
     if (slot->connection.valid()) throw std::invalid_argument("Candidate account is already connected");
-    auto frames=slot->session->open(connection,hello);
-    seat=slot;
-    slot->connection=connection;
-    return frames;
+    if (public_multiplayer_ && slot!=&owner_) std::erase(idle_guests_,slot->guest_digest);
+    try {
+      auto frames=slot->session->open(connection,hello);
+      seat=slot;
+      slot->connection=connection;
+      return frames;
+    } catch (...) {
+      if (public_multiplayer_ && slot!=&owner_) retire_guest(*slot);
+      throw;
+    }
   }
   void release(ConnectionId connection) {
     const auto it=games_.find(connection);
@@ -132,9 +150,19 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
       slot->connection={};
     }
     games_.erase(it);
+    if (public_multiplayer_ && slot && slot!=&owner_) {
+      // Keep a small reconnect window, not one open SQLite database and
+      // simulation actor for every historical guest. close() saved first.
+      idle_guests_.push_back(slot->guest_digest);
+      while (idle_guests_.size()>16) {
+        auto idle=std::move(idle_guests_.front());
+        idle_guests_.pop_front();
+        retire_guest(*guests_.at(idle));
+      }
+    }
   }
   ConnectionId claim() {
-    if (!admissions_open_ || games_.size()>=(multiplayer()?8u:1u) ||
+    if (!admissions_open_ || (!public_multiplayer_ && games_.size()>=(multiplayer()?8u:1u)) ||
         next_connection == std::numeric_limits<std::uint32_t>::max()) return {};
     const auto connection=ConnectionId(++next_connection);
     games_.emplace(connection,nullptr);
@@ -204,15 +232,39 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
   tcp::acceptor listener;
   std::map<std::string, Asset, std::less<>> assets;
   std::string host, origin, csp;
-  std::size_t connected{};
+  std::size_t connected{},admitted{};
  private:
   struct Member {
     std::unique_ptr<GardenAuthority> garden;
     std::unique_ptr<LocalPreviewSave> save;
     std::unique_ptr<LocalProofSession> session;
     ConnectionId connection;
-    std::string new_token;
+    std::string new_token,guest_digest;
+    florr::core::AccountId account{1};
   };
+  void retire_guest(Member& member) {
+    if (member.connection.valid() || member.guest_digest.empty())
+      throw std::logic_error("Cannot retire an active or owner guest");
+    const auto& shared=member.garden->shared_world();
+    shared->router->retire_persisted_account(member.account);
+    shared->journals.erase(member.account);
+    const auto key=member.guest_digest;
+    guests_.erase(key);
+  }
+  void reserve_registration() {
+    // Rate-limit new accounts only. A reconnect never spends a credit.
+    const auto now=std::chrono::steady_clock::now();
+    registration_credits_=std::min(64.,registration_credits_+
+        std::chrono::duration<double>(now-last_registration_).count()/2.);
+    last_registration_=now;
+    if (registration_credits_<1.) throw std::runtime_error("Candidate registrations are busy");
+    // Leave room for existing SQLite saves and journals. Fail closed on
+    // filesystems without free-space reporting; never delete a saved guest.
+    const auto space=std::filesystem::space(guest_directory_);
+    if (space.available==std::uintmax_t(-1) || space.available<512u*1024*1024)
+      throw std::runtime_error("Low guest storage");
+    registration_credits_-=1.;
+  }
   template<typename Visit>
   void visit_saves(const std::set<std::string,std::less<>>& requested,Visit visit) {
     std::set<std::string,std::less<>> seen;
@@ -277,7 +329,10 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
   }
   Member& guest(std::string_view token) {
     namespace fs=std::filesystem;
-    if (token.empty() && guest_count_>=guest_budget) throw std::invalid_argument("Candidate guest limit reached");
+    if (token.empty()) {
+      if (public_multiplayer_) reserve_registration();
+      else if (guest_count_>=guest_budget) throw std::invalid_argument("Candidate guest limit reached");
+    }
     if (!token.empty() && !LocalPreviewSave::valid_guest_token(token))
       throw std::invalid_argument("Unknown candidate guest");
     const auto generated=token.empty() ? LocalPreviewSave::allocate_guest_token() : std::string{};
@@ -296,8 +351,11 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
     account->new_token=generated;
     account->save=std::make_unique<LocalPreviewSave>(directory);
     if (!token.empty() && !account->save->matches_token(token)) throw std::invalid_argument("Unknown candidate guest");
-    account->garden=std::make_unique<GardenAuthority>(owner_.garden->shared_world(),
-        florr::core::AccountId(2+guests_.size()));
+    // Guest eviction must never cause two live users to share a game ID.
+    // next_connection is itself bounded to uint32_t and advances before open.
+    account->account=florr::core::AccountId(++next_account_);
+    account->guest_digest=digest;
+    account->garden=std::make_unique<GardenAuthority>(owner_.garden->shared_world(),account->account);
     make_session(*account);
     return *guests_.emplace(digest,std::move(account)).first->second;
   }
@@ -332,6 +390,11 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
   std::filesystem::path guest_directory_;
   static constexpr std::size_t guest_budget=128;
   std::size_t guest_count_{};
+  bool public_multiplayer_{};
+  std::uint64_t next_account_{1};
+  std::deque<std::string> idle_guests_;
+  double registration_credits_{64.};
+  std::chrono::steady_clock::time_point last_registration_{std::chrono::steady_clock::now()};
   Member owner_;
   std::map<std::string,std::unique_ptr<Member>,std::less<>> guests_;
   std::map<ConnectionId,Member*> games_;
@@ -501,6 +564,7 @@ class Peer : public std::enable_shared_from_this<Peer> {
         // still release the slot; latency sockets never reach this branch.
         socket_.set_option(ws::stream_base::timeout{5s, limits::game_idle, true});
         exchanged_hello_ = true;
+        ++gateway_.admitted;
       } else {
         frames = gateway_.session(connection_)->receive(connection_, frame);
       }
@@ -560,6 +624,7 @@ class Peer : public std::enable_shared_from_this<Peer> {
         // Leave the slot unavailable following a simulation error.
       }
     }
+    if (exchanged_hello_) --gateway_.admitted;
     --gateway_.connected;
     beast::error_code ignored;
     tick_.cancel(ignored);
@@ -585,7 +650,10 @@ class Peer : public std::enable_shared_from_this<Peer> {
 void Gateway::listen() {
   listener.async_accept([self = shared_from_this()](beast::error_code ec, tcp::socket socket) {
     if (!ec) {
-      if (self->connected < socket_budget) std::make_shared<Peer>(self, std::move(socket))->start();
+      // Bound HTTP, latency probes and greetings independently of admitted
+      // players. The game idle, frame, rate and output budgets remain active.
+      const auto transient=self->connected-(self->public_multiplayer_ ? self->admitted : 0);
+      if (transient < socket_budget) std::make_shared<Peer>(self, std::move(socket))->start();
     }
     if (self->listener.is_open()) self->listen();
   });

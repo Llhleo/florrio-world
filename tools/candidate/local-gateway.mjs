@@ -65,7 +65,7 @@ async function readBounded(directory, name, limit) {
   return bytes;
 }
 
-async function stageAssets(source, directory, betaOrigin, privateHttpsStartup, durableOwner) {
+async function stageAssets(source, directory, betaOrigin, privateHttpsStartup, durableOwner, publicAccess) {
   const [js, wasm, catalog, deltas] = await Promise.all([
     readBounded(source, 'client.js', 2 * 1024 * 1024),
     readBounded(source, 'client.wasm', 16 * 1024 * 1024),
@@ -82,7 +82,11 @@ async function stageAssets(source, directory, betaOrigin, privateHttpsStartup, d
   await Promise.all([
     // Private server input; intentionally not in the gateway's asset routes.
     ['candidate-catalog.json', buildCandidateCatalog(catalog, deltas)],
-    ['preview.html', betaOrigin ? shell.replace('• localhost','• private beta')
+    // Keep the existing native canvas, viewport, fonts and input nodes.
+    // No invitation form or separate start overlay in public multiplayer.
+    ['preview.html', publicAccess ? shell.replace('Florr candidate • localhost','Florr')
+      .replace('Loading localhost preview…','Loading…').replace('Local preview failed','Loading failed')
+      : betaOrigin ? shell.replace('• localhost','• private beta')
       .replace('Loading localhost preview…','Loading private beta…') : shell],
     ['bootstrap.js', bootstrap(betaOrigin)],
     ['client.js', adaptNativePreview(js, { privateHttpsStartup }).source],
@@ -91,7 +95,10 @@ async function stageAssets(source, directory, betaOrigin, privateHttpsStartup, d
   ].map(([name, bytes]) => writeFile(path.join(directory, name), bytes, { mode: 0o600, flag: 'wx' })));
 }
 
-export async function startCandidateLocalGateway({ assets, binary, port = 0, adminToken, saveDirectory, guestDirectory, betaOrigin, privateHttpsStartup=false } = {}) {
+export async function startCandidateLocalGateway({ assets, binary, port = 0, adminToken, saveDirectory, guestDirectory, betaOrigin, privateHttpsStartup=false,
+  publicAccess=process.env.FLORR_PUBLIC_MULTIPLAYER==='1' } = {}) {
+  if (typeof publicAccess!=='boolean' || (publicAccess && (!guestDirectory || !betaOrigin)))
+    throw new Error('Public multiplayer needs a dedicated guest directory and HTTPS origin');
   if (privateHttpsStartup && !betaOrigin) throw new Error('Private HTTPS startup requires a private beta origin');
   if (!assets || !binary) throw new Error('Candidate browser assets and gateway executable are required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Port must be in 0..65535');
@@ -99,6 +106,8 @@ export async function startCandidateLocalGateway({ assets, binary, port = 0, adm
     throw new Error('Invalid candidate admin token format');
   const env = { ...process.env };
   delete env.FLORR_CANDIDATE_ADMIN_TOKEN;
+  delete env.FLORR_PUBLIC_MULTIPLAYER;
+  if (publicAccess) env.FLORR_PUBLIC_MULTIPLAYER='1';
   if (adminToken) env.FLORR_CANDIDATE_ADMIN_TOKEN = adminToken;
   if (saveDirectory !== undefined && (typeof saveDirectory !== 'string' || !saveDirectory))
     throw new Error('Invalid private preview save directory');
@@ -116,7 +125,7 @@ export async function startCandidateLocalGateway({ assets, binary, port = 0, adm
     await rm(stage, { recursive: true, force: true });
   })();
   try {
-    await stageAssets(assets, stage, betaOrigin, privateHttpsStartup, Boolean(saveDirectory));
+    await stageAssets(assets, stage, betaOrigin, privateHttpsStartup, Boolean(saveDirectory), publicAccess);
     const args = [root, stage, String(port)];
     if (saveDirectory) args.push(path.resolve(saveDirectory));
     if (guestDirectory) args.push(path.resolve(guestDirectory));

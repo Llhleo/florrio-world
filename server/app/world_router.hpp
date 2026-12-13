@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,22 @@ class WorldRouter {
   [[nodiscard]] const auto& operations() const { return operations_; }
   void remember(core::AccountId account, world::WorldInstance& world);
   bool restore_map(core::AccountId account, const std::string& map);
+  // Release only a previously persisted, disconnected guest, including
+  // stale routes on maps entered earlier in that guest's session.
+  void retire_persisted_account(core::AccountId account) {
+    if (stepping_ || !account.valid()) throw std::logic_error("Invalid account retirement");
+    for (const auto& [name, world] : worlds_) {
+      const auto* player=world->players().find_account(account);
+      if (player && player->controller.valid()) throw std::logic_error("Account still online");
+    }
+    for (const auto& [name, world] : worlds_) world->retire_persisted_account(account);
+    owners_.erase(account);
+    warp_armed_.erase(account);
+    warp_lives_.erase(account);
+    warp_ingress_.erase(account);
+    pending_levels_.erase(account);
+    std::erase_if(operations_,[&](const auto& entry){ return entry.first.first==account; });
+  }
   // The authenticated start-page session checks discovery and idle state.
   bool select_start_map(core::AccountId account, const std::string& map);
   void step(double dt, bool throttle_idle = false);

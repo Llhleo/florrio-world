@@ -24,11 +24,34 @@ label,input,button{display:block}input,button{font:inherit;box-sizing:border-box
 const noCache={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
 const equal=(a,b)=> typeof a==='string' && secretPattern.test(a) && timingSafeEqual(Buffer.from(a),Buffer.from(b));
 
-export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls,multiplayer=false}={}) {
+// Refuse to open a public edge over a stale worker that might hand the
+// first anonymous browser the owner's save. Health is loopback-only.
+async function verifyPublicWorker(upstream) {
+  const response=await new Promise((resolve,reject)=>{
+    const req=http.get({host:'127.0.0.1',port:upstream.port,path:'/healthz',agent:false,
+      headers:{Host:upstream.host},signal:AbortSignal.timeout(5000)},resolve);
+    req.once('error',reject);
+  });
+  let data='';
+  for await (const chunk of response.setEncoding('utf8')) {
+    data+=chunk;
+    if (data.length>1024) throw new Error('Invalid candidate worker health');
+  }
+  const state=JSON.parse(data);
+  if (response.statusCode!==200 || state?.ok!==true || state.scope!=='loopback' ||
+      state.build!=='cf6185d2' || state.singleGuest!==false || state.publicMultiplayer!==true)
+    throw new Error('Public multiplayer requires an updated candidate worker with isolated guest saves');
+}
+
+export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls,multiplayer=false,
+  publicAccess=process.env.FLORR_PUBLIC_MULTIPLAYER==='1'}={}) {
+  if (typeof publicAccess!=='boolean' || (publicAccess && multiplayer!==true))
+    throw new Error('Public access requires isolated multiplayer');
   const outside=new URL(origin), upstream=new URL(gateway);
-  if (outside.protocol!=='https:' || outside.origin!==origin || !secretPattern.test(code) ||
+  if (outside.protocol!=='https:' || outside.origin!==origin || (!publicAccess && !secretPattern.test(code)) ||
       upstream.protocol!=='http:' || upstream.hostname!=='localhost' || upstream.origin!==gateway || !upstream.port)
     throw new Error('Expected exact HTTPS origin, a random access code and a loopback gateway');
+  if (publicAccess) await verifyPublicWorker(upstream);
   const maxAge=2*60*60;
   const sameHost=req=>req.headersDistinct.host?.length===1 && req.headers.host===outside.host;
   const sameOrigin=req=>req.headersDistinct.origin?.length===1 && req.headers.origin===origin;
@@ -48,7 +71,7 @@ export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls,mult
   const reply=(res,status,headers={},body='')=>res.writeHead(status,{...noCache,...headers}).end(body);
   const onRequest=async(req,res)=>{
     if (!sameHost(req) || (req.headersDistinct.origin && !sameOrigin(req))) return reply(res,403);
-    if (req.url==='/beta/login' && req.method==='POST') {
+    if (!publicAccess && req.url==='/beta/login' && req.method==='POST') {
       if (!sameOrigin(req) || req.headers['content-type']!=='application/x-www-form-urlencoded') return reply(res,403);
       let payload='';
       try {
@@ -70,7 +93,7 @@ export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls,mult
     }
     if (!['GET','HEAD'].includes(req.method)) return reply(res,405);
     if (!assets.has(req.url)) return reply(res,404);
-    if (!authenticated(req)) {
+    if (!publicAccess && !authenticated(req)) {
       if (req.url!=='/') return reply(res,401);
       // no-referrer makes a browser form's Origin opaque in Chromium.
       // Limit the login referrer to this exact origin instead.
@@ -98,22 +121,26 @@ export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls,mult
   const options={maxHeaderSize:8192,requestTimeout:6000,headersTimeout:5000,keepAliveTimeout:3000};
   const listener=(req,res)=>onRequest(req,res).catch(()=>{ if (!res.headersSent) reply(res,500); else res.destroy(); });
   const server=tls ? https.createServer({...options,...tls},listener):http.createServer(options,listener);
-  server.maxConnections=48;
+  // Bound HTTP/TLS handshakes and probes independently from established
+  // public game streams. Only a verified upstream upgrade adds headroom.
+  const publicGames=new Set();
+  const refreshBudget=()=>{server.maxConnections=48+publicGames.size;};
+  refreshBudget();
   server.on('connection', socket=>{
     connectionSet.add(socket); socket.once('close',()=>connectionSet.delete(socket));
   });
   server.on('upgrade',(req,client,head)=>{
     const deny=(status='403 Forbidden')=>client.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-    const key=req.headers['sec-websocket-key'], session=authenticated(req);
-    if (req.method!=='GET' || !sameOrigin(req) || !sameHost(req) || !session ||
+    const key=req.headers['sec-websocket-key'], session=publicAccess ? null : authenticated(req);
+    if (req.method!=='GET' || !sameOrigin(req) || !sameHost(req) || (!publicAccess && !session) ||
         !sockets.has(req.url) || req.headers.upgrade?.toLowerCase()!=='websocket' || head.length ||
         req.headersDistinct['sec-websocket-protocol'] || req.headers['sec-websocket-version']!=='13' ||
         req.headersDistinct['sec-websocket-key']?.length!==1 || !/^[A-Za-z0-9+/]{22}==$/.test(key)) return deny();
-    if (activeSockets.size>=(multiplayer?32:8) || session.sockets.size>=8) return deny('503 Service Unavailable');
+    if (activeSockets.size-publicGames.size>=(multiplayer?32:8) || session?.sockets.size>=8)
+      return deny('503 Service Unavailable');
     activeSockets.add(client);
-    session.sockets.add(client);
-    const remaining=session.expires-Date.now();
-    const expiry=setTimeout(()=>client.destroy(),remaining);
+    session?.sockets.add(client);
+    const expiry=session ? setTimeout(()=>client.destroy(),session.expires-Date.now()) : undefined;
     client.setTimeout(0);
     const proxy=http.request({host:'127.0.0.1',port:upstream.port,path:req.url,agent:false,headers:{
       Host:upstream.host, Origin:gateway, Connection:'Upgrade', Upgrade:'websocket',
@@ -121,7 +148,14 @@ export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls,mult
     }});
     let remoteSocket;
     client.on('error',()=>client.destroy());
-    client.once('close',()=>{ clearTimeout(expiry); activeSockets.delete(client); session.sockets.delete(client); proxy.destroy(); remoteSocket?.destroy(); });
+    client.once('close',()=>{
+      clearTimeout(expiry);
+      activeSockets.delete(client);
+      session?.sockets.delete(client);
+      if (publicGames.delete(client)) refreshBudget();
+      proxy.destroy();
+      remoteSocket?.destroy();
+    });
     proxy.setTimeout(5000,()=>proxy.destroy());
     proxy.on('error',()=>{if (!client.destroyed) deny('502 Bad Gateway');});
     proxy.on('response',response=>{
@@ -136,6 +170,10 @@ export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls,mult
         remote.destroy();
         if (!client.destroyed) deny('502 Bad Gateway');
         return;
+      }
+      if (publicAccess && req.url==='/world/socket/world-map-0') {
+        publicGames.add(client);
+        refreshBudget();
       }
       remote.setTimeout(0);
       remote.on('error',()=>client.destroy());
@@ -171,16 +209,20 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
                                   +rawGateway<1024 || +rawGateway>65535 || +rawGateway===+v.port))
       throw new Error('Candidate admin worker requires a separate high loopback port');
     const gatewayPort=rawGateway===undefined ? 0 : +rawGateway;
-    const codeFile=await lstat(v['access-code-file']);
-    if (!codeFile.isFile() || (codeFile.mode&0o077) || codeFile.size>34)
-      throw new Error('Access-code file must be private and regular');
-    const code=(await readFile(v['access-code-file'],'utf8')).trim();
+    const publicAccess=process.env.FLORR_PUBLIC_MULTIPLAYER==='1';
+    let code;
+    if (!publicAccess) {
+      const codeFile=await lstat(v['access-code-file']);
+      if (!codeFile.isFile() || (codeFile.mode&0o077) || codeFile.size>34)
+        throw new Error('Access-code file must be private and regular');
+      code=(await readFile(v['access-code-file'],'utf8')).trim();
+    }
     worker=await startCandidateLocalGateway({
       assets:v.assets,binary:v.binary,saveDirectory:v['save-dir'],guestDirectory:v['guest-dir'],betaOrigin:v.origin,port:gatewayPort,
       adminToken:gatewayPort ? process.env.FLORR_CANDIDATE_ADMIN_TOKEN || undefined : undefined,
       privateHttpsStartup:v['private-https-startup']===true});
     edge=await createPrivateBetaEdge({origin:v.origin,code,gateway:worker.url,port:+v.port,multiplayer:Boolean(v['guest-dir'])});
-    console.log('Private beta edge listening on 127.0.0.1:'+edge.port);
+    console.log((publicAccess?'Public multiplayer':'Private beta')+' edge listening on 127.0.0.1:'+edge.port);
     const close=async()=>{ await edge.close(); await worker.close(); };
     process.once('SIGTERM',close);
     process.once('SIGINT',close);
