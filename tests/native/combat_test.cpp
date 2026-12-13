@@ -564,10 +564,10 @@ void orbit_rose_and_projectile() {
   auto instance = make_world();
   auto basic = entity_named(*instance, w::EntityKind::petal, "Basic");
   action(*instance, 1, sim::input_baseline_bit | sim::input_attack_bit);
-  check(std::abs(instance->profile(basic)->orbit_radius - 110) < 1e-9,
+  check(std::abs(instance->profile(basic)->orbit_radius - 130) < 1e-9,
         "attack expands the same authoritative orbit");
   action(*instance, 2, sim::input_baseline_bit | sim::input_defend_bit);
-  check(std::abs(instance->profile(basic)->orbit_radius - 35) < 1e-9,
+  check(std::abs(instance->profile(basic)->orbit_radius - 40) < 1e-9,
         "defend retracts the orbit independently from attack");
   action(*instance, 3, sim::input_baseline_bit);
   instance->profile(player(*instance).body)->health = 50;
@@ -931,8 +931,9 @@ void summon_body_contacts() {
             "summon body contacts do not hurt their owner or another flower");
     }
     for (const auto ally : friends) {
-      check(peaceful->profile(ally)->health == 100,
-            "summons in this PvE world do not damage each other");
+      const double expected = ally == digger ? 100 * (1 - (tick + 1) * .05 / 180) : 100;
+      check(std::abs(peaceful->profile(ally)->health - expected) < 1e-6,
+            "allies take no friendly damage; Digger retains its independent lifespan");
     }
     for (std::size_t index = 0; index < wild.size(); ++index) {
       check(peaceful->profile(wild[index])->health == 100,

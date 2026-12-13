@@ -21,6 +21,9 @@ class GardenAuthority {
  public:
   struct SharedWorld {
     std::shared_ptr<const world::WorldCatalog> catalog;
+    // Every current and lazily opened map shares this candidate-only policy.
+    std::shared_ptr<std::uint32_t> drop_multiplier=std::make_shared<std::uint32_t>(1);
+    std::uint32_t max_level_tp{399};
     world::WorldInstance primary;
     std::unique_ptr<app::WorldRouter> router;
     std::map<core::AccountId,std::weak_ptr<app::candidate::PreviewJournal>> journals;
@@ -32,7 +35,8 @@ class GardenAuthority {
           primary(core::WorldInstanceId(1),
                   world::GardenMap::load((root / "data/maps/world/garden.compiled.json").string()),
                   42,catalog) {
-      const auto initialize = [natural_ecology,multiplayer](world::WorldInstance& instance) {
+      const auto initialize = [natural_ecology,multiplayer,rate=drop_multiplier](world::WorldInstance& instance) {
+        instance.set_base_drop_multiplier_handler([rate]{return *rate;});
         namespace cf = app::candidate::cf6185d2;
         auto rules=cf::local_mechanic_rules(instance.combat_rules(),cf::LocalContactGeometry::diagram_preview);
         rules.personal_drops=multiplayer;
@@ -82,7 +86,7 @@ class GardenAuthority {
 
   // Home row IDs in this native build are not region resource kinds or
   // discovery group IDs. Row 4 is Hel, not Ant Hell. No substitute map.
-  static constexpr std::array<std::string_view,4> home_maps{"garden","desert","ocean","jungle"};
+  static constexpr std::array<std::string_view,5> home_maps{"garden","desert","ocean","jungle","hel"};
   [[nodiscard]] std::uint16_t home_map_mask() const {
     std::uint16_t mask{};
     if (shared_->router) for (std::size_t i=0;i<home_maps.size();++i)

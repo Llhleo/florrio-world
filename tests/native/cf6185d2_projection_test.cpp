@@ -60,8 +60,8 @@ void lobby() {
   check(WorldProjection(1, 1, 1).packet() == empty_snapshot_packet(1, 1, 1),
         "An empty projection must match the tested native bootstrap");
   constexpr std::array names{"training_grounds", "garden", "desert", "ocean", "jungle",
-                             "ant_hell", "sewers", "factory"};
-  constexpr std::array kinds{0U, 1U, 2U, 3U, 4U, 7U, 17U, 19U};
+                             "ant_hell", "hel", "sewers", "factory"};
+  constexpr std::array kinds{0U, 1U, 2U, 3U, 4U, 7U, 16U, 17U, 19U};
   for (std::size_t i = 0; i < names.size(); ++i) {
     WorldProjection entry(1, 2, 2);
     entry.region(map, names[i], 0x81234567).view(camera, 0, {720, 1000}, 1, true);

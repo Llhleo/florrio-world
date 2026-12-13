@@ -28,9 +28,9 @@ class WorldProjection {
   // New region only. Map IDs are verified against the cf6185d2 name table at
   // 4524880, not against the alphabetical embedded-file table.
   WorldProjection& region(std::uint32_t handle, std::string_view map_id, std::uint32_t seed = 1) {
-    constexpr std::array<std::pair<std::string_view, unsigned>, 8> kinds{{
+    constexpr std::array<std::pair<std::string_view, unsigned>, 9> kinds{{
         {"training_grounds", 0}, {"garden", 1}, {"desert", 2}, {"ocean", 3},
-        {"jungle", 4}, {"ant_hell", 7}, {"sewers", 17}, {"factory", 19}}};
+        {"jungle", 4}, {"ant_hell", 7}, {"hel", 16}, {"sewers", 17}, {"factory", 19}}};
     const auto match = std::find_if(kinds.begin(), kinds.end(),
                                     [&](const auto& item) { return item.first == map_id; });
     if (match == kinds.end()) throw std::invalid_argument("Unknown candidate map");

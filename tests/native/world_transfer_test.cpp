@@ -94,7 +94,7 @@ void all_enabled_resources_load_and_spawn() {
     check(fixture.active_bodies() == 1, "enabled map spawned duplicate bodies");
     ++enabled;
   }
-  check(enabled == 8, "enabled map denominator changed without updating acceptance");
+  check(enabled == 9, "enabled map denominator changed without updating acceptance");
 }
 
 void developer_fixtures_stay_clear_of_live_return_warps() {
@@ -663,7 +663,7 @@ int main() {
     failure_and_reconnect_keep_one_authoritative_source();
     refused_attachment_restores_the_source();
     std::cout
-        << "W3 transfers: 8 map spawns, 21 named edges, 21 natural triggers, failures and reconnect passed\n";
+        << "W3 transfers: 9 map spawns, 21 named edges, 21 natural triggers, failures and reconnect passed\n";
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

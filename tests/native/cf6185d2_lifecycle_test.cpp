@@ -281,7 +281,7 @@ int main(int argc,char** argv) try {
     check_map(root,entry,catalog);
     tested.emplace(entry.at("mapId").as_string());
   }
-  check(tested==std::set<std::string>{"garden","desert","ocean","jungle","sewers","ant_hell",
+  check(tested==std::set<std::string>{"garden","desert","ocean","jungle","hel","sewers","ant_hell",
                                      "factory","training_grounds"},"enabled-map set has changed");
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';

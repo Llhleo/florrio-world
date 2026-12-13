@@ -52,6 +52,77 @@ std::string file_contents(const fs::path& path) {
   check(bool(file),"Cannot read the scratch database");
   return std::string(std::istreambuf_iterator<char>(file),{});
 }
+// Synthetic account. No client token, account address or live store is needed
+// to edit an offline save, and admin access must not authorize a game login.
+void check_admin_guards(const fs::path& root,const fs::path& dir) {
+  using namespace app::candidate;
+  using namespace app::candidate::cf6185d2;
+  candidate_test::GardenAuthority garden(root);
+  auto& map=garden.world();
+  const auto& catalog=*map.catalog();
+  const auto index=PreviewProgress::index(world::Petal::basic,world::Rarity::common);
+  std::string token;
+  {
+    Save save(dir);
+    const auto settings=save.admin_tuning();
+    check(settings.first==1 && settings.second==399,"New server settings must start at 1 and 399");
+    save.store_admin_tuning(3,600);
+    rejects([&]{ save.store_admin_tuning(0,600); });
+    rejects([&]{ save.store_admin_tuning(3,398); });
+    rejects([&]{ save.store_admin_tuning(3,994); });
+    token=save.authorize("").token;
+    check(save.choose_nickname("Test_A"),"Missing admin test name");
+    garden.prepare_persistent_name("Test_A");
+    garden.join(core::ConnectionId(7));
+    auto snapshot=garden.persistent_snapshot().value();
+    save.record(map,snapshot);
+    auto items=save.progress(catalog);
+    items.inventory[index]=9;
+    items.mob_defeats[4]=23;
+    save.record_progress(items);
+    snapshot.health=0;
+    save.record_death(map,snapshot);
+  }
+  const world::LoadoutPetal basic{world::Petal::basic,world::Rarity::common};
+  {
+    Save save(dir);
+    check(save.admin_tuning()==std::pair{3u,600u},"Settings were not persistent");
+    const auto before=save.admin_inventory(catalog);
+    rejects([&]{(void)save.progress(catalog);});
+    check(before.items.inventory[index]==9 && before.slots==5,"Wrong inventory or slot count");
+    check(save.admin_edit(catalog,"bogus",basic,11,10)=="stale","Ignored stale revision");
+    check(save.admin_edit(catalog,before.revision,basic,0,10)=="ownership","Lost required equipped copies");
+    check(save.admin_edit(catalog,before.revision,basic,11,15)=="locked","Granted a locked slot");
+    check(save.admin_edit(catalog,before.revision,basic,11,10).empty(),"Failed to edit backup slot");
+    check(save.admin_edit(catalog,before.revision,basic,7,10)=="stale","Replayed a committed edit");
+    const auto after=save.admin_inventory(catalog);
+    check(after.equipped[10]==basic && after.items.inventory[index]==11 && save.actor()->dead(),
+          "Edit corrupted death state, equipment or inventory");
+    check(save.admin_edit(catalog,after.revision,std::nullopt,0,10).empty(),"Cannot clear equipment");
+    rejects([&]{(void)save.progress(catalog);});
+    check(save.queue_bulk_grant(false),"Could not queue existing unlock");
+    check(save.admin_edit(catalog,save.admin_inventory(catalog).revision,basic,11,10)=="queued",
+          "Inventory edit raced pending bulk");
+  }
+  {
+    Save save(dir);
+    check(save.authorize(token).public_id==save.public_id(),"Lost identity");
+    const auto items=save.progress(catalog);
+    check(save.actor()->dead()&&save.actor()->player.loadout[10].kind==world::Petal::none&&
+          items.inventory[index]==11&&items.mob_defeats[4]==23,"Inventory transaction did not survive restart");
+    check(save.apply_bulk_grant(catalog),"Bulk unlock no longer works");
+    check(save.actor()->dead()&&save.progress(catalog).inventory[index]>=20,"Bulk lost previous progress");
+  }
+  check(owner_bonus_tp(200,false,600)==201 && owner_bonus_tp(199,false,600)==0 &&
+        owner_bonus_tp(200,true,600)==594,"Invalid candidate TP cap");
+  core::TalentSet selected;
+  for(const auto& node:core::talent_definitions()) selected.insert(node.id);
+  const auto all=talent_bits(selected);
+  check(!validated_talent_bits(all,200,false,600) && validated_talent_bits(all,200,false,993) &&
+        validated_talent_bits(all,200,true,399) && !validated_talent_bits(all,199,false,993),
+        "Saved talent mask bypassed server budget");
+}
+
 void check_bulk_restart(const fs::path& root,const fs::path& dir) {
   using candidate_test::GardenAuthority;
   using app::candidate::PreviewProgress;
@@ -176,6 +247,7 @@ void restart_after_death(const fs::path& root,const fs::path& state) {
   const core::TalentSet talents{12,13,14,15,16,68,69,70,71,84,99};
   world::Loadout loadout{};
   loadout[0]={world::Petal::cactus,world::Rarity::ultra};
+  loadout[1]=loadout[10]={world::Petal::corruption,world::Rarity::ultra};
   for (unsigned run=0;run<3;++run) {
     Save save(state);
     candidate_test::GardenAuthority garden(root,false,true);
@@ -263,6 +335,14 @@ void restart_after_death(const fs::path& root,const fs::path& state) {
       world.enqueue_kill(fresh.life);
       check(consume(session.advance())==1 && !garden.player()->alive && save.actor()->dead(),
             "True death did not settle and persist before projection");
+      loadout[1]={};
+      check(save.actor()->player.loadout==loadout,
+            "Death did not release just the active Corruption slot");
+    }
+    {
+      const auto idx=app::candidate::PreviewProgress::index(world::Petal::corruption,world::Rarity::ultra);
+      check(save.progress(*world.catalog()).inventory.at(idx)==2,
+            "Confirmed death or cold rejoin changed Corruption stock");
     }
     session.close(socket);
   }
@@ -1013,6 +1093,7 @@ int main(int argc,char** argv) {
       (void)store.authorize(preset_token);
       check(store.talent_presets()==expected_presets,"Account talent presets did not survive restart");
     }
+    check_admin_guards(argv[1],temporary.directory("admin-edits"));
     check_bulk_restart(argv[1],temporary.directory("bulk-restart"));
     restart_native_settings(temporary.directory("native-settings"));
     restart_after_death(argv[1],temporary.directory("death-restart"));

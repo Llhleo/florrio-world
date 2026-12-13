@@ -5,7 +5,9 @@ import { auditMapReuse, readMapReuseInputs, verifyCandidateMapReuse } from '../.
 
 test('map reuse preserves all playable authoritative geometry and active transfers', () => {
   const report=verifyCandidateMapReuse();
-  assert.equal(report.maps.length,8);
+  assert.equal(report.maps.length,9);
+  assert.equal(report.maps.find(map=>map.id==="hel")?.route,"map-5");
+  assert.ok(!report.maps.some(map=>map.id==="br/hel"));
   assert.equal(report.playableTransfers,21);
   assert.equal(report.garden.route,'map-0');
   assert.equal(report.garden.asset,'maps/garden.tmj');

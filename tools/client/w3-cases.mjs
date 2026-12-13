@@ -14,6 +14,7 @@ const MAPS = [
   ['ocean', 3],
   ['jungle', 4],
   ['ant_hell', 7],
+  ['hel', 16],
   ['sewers', 17],
   ['factory', 19],
 ];

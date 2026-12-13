@@ -121,6 +121,45 @@ void sample_pool(std::string_view biome, std::size_t expected_capacity,
             << " segments=" << segments << '\n';
 }
 
+void hel_births(const std::shared_ptr<const w::WorldCatalog>& catalog) {
+  const auto map = std::make_shared<const w::GardenMap>(w::GardenMap::load(
+      std::string(WORLD_SOURCE_ROOT) + "/data/maps/world/hel.compiled.json"));
+  check(map->map_id() == "hel" && map->respawn_areas().size() == 1 &&
+            map->warps().empty() && map->checkpoints().empty(),
+        "Hel must use its own respawn area and no invented portals or checkpoints");
+  int wild{}, gamblers{};
+  for (const auto& area : map->spawn_areas()) {
+    if (weight(area, w::Mob::gambler) > 0) {
+      ++gamblers;
+      check(area.mobs.size() == 1, "Hel Gambler zones must stay separate");
+    } else {
+      ++wild;
+      check(area.mobs.size() == 4 && weight(area, w::Mob::beetle_hel) == 3 &&
+                weight(area, w::Mob::wasp_hel) == 1 && weight(area, w::Mob::spider_hel) == 1 &&
+                std::abs(weight(area, w::Mob::centipede_hel) - .1) < 1e-9,
+            "Hel must use the four authored Hel variants, not their Garden counterparts");
+    }
+  }
+  check(wild == 7 && gamblers == 7, "Hel is missing authored spawn zones");
+  w::WorldInstance instance(core::WorldInstanceId(1), map, 31, catalog);
+  instance.set_ecology_budget(42);
+  bool saw_wild{}, saw_gambler{};
+  for (int tick = 0; tick < 10 && !(saw_wild && saw_gambler); ++tick) {
+    instance.step(.05);
+    for (const auto& event : instance.events()) {
+      if (event.type != "mob-spawn") continue;
+      const auto* mob = instance.profile(event.entity);
+      check(mob && mob->spawn_area && !mob->admin_spawned, "Hel must spawn naturally");
+      const auto& area = map->spawn_areas().at(*mob->spawn_area);
+      check(area.contains(event.position) && weight(area, mob->mob) > 0,
+            "Hel monster spawned outside its assigned area");
+      saw_wild |= mob->mob != w::Mob::gambler;
+      saw_gambler |= mob->mob == w::Mob::gambler;
+    }
+  }
+  check(saw_wild && saw_gambler, "Hel must not be an empty map or lack natural Gamblers");
+}
+
 void regional_births(const std::shared_ptr<const w::WorldCatalog>& catalog) {
   const auto desert = std::make_shared<const w::GardenMap>(w::GardenMap::load(
       std::string(WORLD_SOURCE_ROOT) + "/data/maps/world/desert.compiled.json"));
@@ -299,6 +338,7 @@ int main() {
     const auto catalog = std::make_shared<const w::WorldCatalog>(
         w::WorldCatalog::load(std::string(WORLD_SOURCE_ROOT) + "/data/catalog/catalog.json"));
     admin_super_counts(catalog);
+    hel_births(catalog);
     regional_births(catalog);
     high_band_contract(catalog);
     sample_pool("garden", 32, catalog);

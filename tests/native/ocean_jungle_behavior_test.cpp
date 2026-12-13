@@ -370,6 +370,39 @@ void jellyfish_lightning_and_rubber() {
         "lightning beyond Rubber's remaining health overflows to the flower and breaks Rubber");
 }
 
+void bur_petal_attraction() {
+  for (const bool lentil : {false, true}) {
+    w::Loadout equipment{};
+    equipment[0] = {w::Petal::bur, w::Rarity::common};
+    if (lentil) {
+      equipment[1] = {w::Petal::lentil, w::Rarity::mythic};
+    }
+    auto world = make_world(equipment);
+    auto control = make_world(equipment);
+    const auto petal = world->petal_states().front().entity;
+    const auto control_petal = control->petal_states().front().entity;
+    const auto phase = world->petal_states().front().phase;
+    const auto direction = core::Vec2{std::cos(phase), std::sin(phase)};
+    for (const auto& fixture :
+         {std::pair{world.get(), petal}, std::pair{control.get(), control_petal}}) {
+      fixture.first->bodies().find(fixture.second)->position =
+          center(*fixture.first) + direction * 65;
+      fixture.first->profile(fixture.second)->orbit_velocity = {};
+    }
+    const auto target = world->spawn_mob(
+        w::Mob::rock, center(*world) + direction * (65 + 30 + (lentil ? 60 : 20)), 30, 1e9);
+    world->profile(target)->damage = 0;
+    world->step(.05);
+    control->step(.05);
+    check(world->profile(petal)->attraction_target == target,
+          lentil ? "Lentil extends Bur's petal attraction beyond its base reach"
+                 : "Bur acquires a mob within ordinary petal attraction reach");
+    check((world->bodies().find(petal)->position - control->bodies().find(control_petal)->position)
+                  .length() > 1,
+          "petal attraction pulls Bur away from its free orbit toward the mob");
+  }
+}
+
 core::EntityId bur_hit(w::WorldInstance& world, core::Vec2 position, w::Rarity rarity) {
   const auto petal = world.spawn_petal_from_catalog(player(world).life, w::Petal::bur, rarity,
                                                      center(world), 65, 0);
@@ -554,10 +587,11 @@ void mantis_sequential_burst_and_aim() {
             !observed.insert(view.id).second) continue;
         ++new_shots;
         const auto* payload = world->profile(view.id);
-        check(near(view.radius, 7 * radius_scale) && near(payload->velocity.length(), 600) &&
+        const double launch_speed = 600 + 1400 * std::pow(.992, dt * 1000);
+        check(near(view.radius, 7 * radius_scale) && near(payload->velocity.length(), launch_speed) &&
                   near(payload->damage, attributes.at("mantis_pea_damage")) &&
                   near(payload->max_health, attributes.at("mantis_pea_health")),
-              "Mantis peas use recorded radius/speed and their own rarity's exported damage/health");
+              "Mantis peas use recorded radius/launch boost and their own rarity's exported damage/health");
         shots.push_back({world->elapsed(), world->bodies().find(mantis)->position,
                          center(*world), payload->velocity});
         consumed.push_back(view.id);
@@ -617,14 +651,24 @@ void wasp_mounted_release_prediction_and_flight() {
     const auto initial = world->view(missile);
     const auto offset = initial->position - world->bodies().find(wasp)->position;
     check(near(initial->radius, mob->radius * 11 / 30) &&
-              near(offset.length(), mob->radius * 47 / 30) &&
+              near(offset.length(), mob->radius * 2 / 3) &&
               offset.dot(world->bodies().find(wasp)->facing) < 0,
-          "the mounted Wasp missile has the recorded body-relative radius and rear offset");
+          "the new Wasp missile begins at its recorded abdomen offset");
 
     bool released = false;
+    core::Vec2 locked_direction;
+    double locked_lead = 0;
     for (std::uint32_t tick = 2; tick <= 150; ++tick) {
       move_up(*world, tick);
       world->step(dt);
+      if (locked_direction.squared_length() == 0 &&
+          has_event(*world, "mob-shot-windup", wasp)) {
+        const auto source = world->bodies().find(wasp)->position;
+        const auto target = center(*world);
+        locked_direction = world->bodies().find(wasp)->facing * -1;
+        locked_lead = source.y + locked_direction.y * (target.x - source.x) /
+                                    locked_direction.x - target.y;
+      }
       const auto* payload = world->profile(missile);
       if (payload && !payload->projectile_attached) {
         released = true;
@@ -636,16 +680,13 @@ void wasp_mounted_release_prediction_and_flight() {
     const double release_time = world->elapsed();
     const auto* payload = world->profile(missile);
     const auto direction = payload->projectile_heading;
-    const auto source = world->bodies().find(wasp)->position;
-    const auto target = center(*world);
-    const double y_at_target_x = source.y + direction.y * (target.x - source.x) / direction.x;
-    const double lead = y_at_target_x - target.y;
-    check(rarity == w::Rarity::epic ? lead > 40 : std::abs(lead) < 1e-5,
-          "Epic Wasp leads a moving flower while a Common Wasp aims at its current position");
+    check(direction.dot(locked_direction) > .999999 &&
+              (rarity == w::Rarity::epic ? locked_lead > 40 : std::abs(locked_lead) < 1e-5),
+          "Wasp locks its aim on turning; Epic predicts movement and Common aims directly");
     const auto& attrs = catalog()->mob(w::Mob::wasp).rarities[rarity]->attributes;
     check(!world->view(missile)->projectile_attached &&
               near(world->view(missile)->radius, initial->radius) &&
-              near(payload->velocity.length(), 600) &&
+              near(payload->velocity.length(), 600 + 1400 * std::pow(.992, dt * 1000)) &&
               near(payload->health, attrs.at("missile_health")) &&
               near(payload->damage, attrs.at("missile_damage")),
           "release clears attachment, retains the native missile identity/radius, and loads catalog combat stats");
@@ -655,7 +696,6 @@ void wasp_mounted_release_prediction_and_flight() {
 
     // Remove the flower from the flight path so trajectory and reload can be observed.
     world->bodies().find(player(*world).body)->position = {5000, 5000};
-    const auto first_velocity = payload->velocity;
     const auto first_position = world->bodies().find(missile)->position;
     double path_length = 0;
     for (int tick = 0; tick < 20; ++tick) {
@@ -663,17 +703,16 @@ void wasp_mounted_release_prediction_and_flight() {
       const auto wasp_position = world->bodies().find(wasp)->position;
       world->step(dt);
       path_length += (world->bodies().find(missile)->position - previous).length();
-      check(near(world->profile(missile)->velocity.length(), 600),
-            "the released Wasp missile maintains its recorded 600-unit travel speed");
       if (tick == 0) {
         check((world->bodies().find(wasp)->position - wasp_position).dot(direction) < 0,
               "Wasp's recoil produces actual displacement away from the shot");
       }
     }
     const auto endpoint = world->bodies().find(missile)->position;
-    check(near(path_length, 120) && (endpoint - first_position).length() < path_length - .05 &&
-              first_velocity.dot(world->profile(missile)->velocity) < 600 * 600 * .999,
-          "Wasp's native missile follows a curved path rather than a straight ray");
+    check(path_length > 180 && path_length < 290 &&
+              (endpoint - first_position).length() < path_length - .05 &&
+              world->profile(missile)->velocity.length() < 900,
+          "Wasp's curved cruise retains an independently decaying straight launch boost");
     double remounted_at = 0;
     core::EntityId replacement;
     while (world->elapsed() < release_time + .65) {
@@ -783,6 +822,7 @@ int main() {
   shell_regeneration_and_dash_decay();
   starfish_defensive_latch();
   jellyfish_lightning_and_rubber();
+  bur_petal_attraction();
   bur_uses_strongest_reduction_and_independent_expiry();
   mantis_stacking_and_negative_armor();
   firefly_lightning_requires_body_contact();

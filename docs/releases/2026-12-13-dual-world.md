@@ -1,0 +1,10 @@
+# Dual-server release, 2026-12-13
+
+- New server: opt-in public multiplayer, the existing native loading flow, no invitation prompt, and no configured active-player or total registration limit. New registrations are rate-limited and refused below the disk safety reserve. Returning guest tokens are unaffected. Public routes never expose the management service.
+- Hel: native start-map entry (world kind 16) with independent spawn and authored terrain. It is not Ant Hell and does not add a normal world portal. Hel scoring, Dark Mark transfer, special drops, and Blood Sacrifice scheduling are not claimed by this release.
+- Combat: Corruption and Hel use server-owned player allegiance to determine valid targets and contacts. Owned summons do not collide with or damage friendly flowers. Separate fixtures exercise hostile, neutral, and allied outcomes, damage, and the radius of the corrupted Beetle variant. No existing inventory is destroyed as part of this migration.
+- New-server upkeep: incorporates the verified changes described in [the upstream check](../upstream-2026-12-13.md). It does not substitute the upstream server for the existing candidate protocol or assert equivalence to the latest official server.
+- The combined admin panel continues to authenticate through the existing control login and validates the target instance and anti-forgery header before new-server mutations. New control operations never forward to the old game service. Offline inventory writes use the player's revision to reject stale edits.
+- The accompanying legacy patch is for commit `d78aca8c94f34aec0c13612a5c60809f665aaff2` only. It carries Hel and combat changes, not the public m28 gateway or upstream candidate-only updates. Apply it in an isolated checkout; keep the old and new databases and deployment rollback points separate.
+
+The selected new-server source baseline was `ab336a094e7c87b0f853f7aaa08632c4fe0e0aad`. Public capacity checks and fixture browser runs do not establish production performance for 50 simultaneous combat clients.

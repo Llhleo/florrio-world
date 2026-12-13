@@ -294,7 +294,7 @@ void check_gateway_maps() {
     }
     ++enabled;
   }
-  require(enabled == 8 && tested_ocean, "incomplete gateway map coverage");
+  require(enabled == 9 && tested_ocean, "incomplete gateway map coverage");
   const auto unchanged = world();
   require(!unchanged.combat_rules().experimental_petal_hitboxes &&
           !unchanged.combat_rules().typed_petal_projectiles &&
@@ -541,7 +541,7 @@ int main(int argc, char** argv) try {
   require(hits_flank(candidate::LocalContactGeometry::diagram_preview,34) &&
           !hits_flank(candidate::LocalContactGeometry::diagram_preview,35),
           "real hit/miss straddles the modeled beetle flank boundary");
-  std::cout << "Local gateway: 24 matchups on 8 maps, direct and periodic damage, neutral legacy" << std::endl;
+  std::cout << "Local gateway: 24 matchups on 9 maps, direct and periodic damage, neutral legacy" << std::endl;
   return 0;
 } catch (const std::exception& err) {
   std::cerr << err.what() << std::endl;

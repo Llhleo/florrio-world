@@ -12,7 +12,7 @@ import { adaptNativePreview, candidateIdentity, mapCandidateGuestUrl, verifyCand
 import { adaptCandidateDustDamage } from './native-dust-damage.mjs';
 
 const ORIGIN = 'http://localhost:17897';
-const mapLabels = Object.freeze({0:'Training Grounds',1:'Garden',2:'Desert',3:'Ocean',4:'Jungle',7:'Ant Hell',17:'Sewers',19:'Factory'});
+const mapLabels = Object.freeze({0:'Training Grounds',1:'Garden',2:'Desert',3:'Ocean',4:'Jungle',7:'Ant Hell',16:'Hel',17:'Sewers',19:'Factory'});
 const shell = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;overflow:hidden}#canvas{position:fixed;inset:0;width:100vw;height:100vh}</style>
@@ -182,9 +182,12 @@ async function observeNativeScene(page, guestStage, actorLabel = 'CfScene', mapK
     const correctRegion = regionKind === mapKind && regionSeed === 1;
     const sceneMap = window.__nativeSceneLabels.map;
     const lobby = stage === 'profile' && correctRegion && viewFlags !== null && !!(viewFlags & 4) && !followed && readyVisible;
+    // Hel disables the minimap in its authored map properties: its HUD
+    // does not draw a map name. Require the Hel terrain in the body probe.
+    const mapIdentified = mapKind === 16 || (recent(sceneMap) && sceneMap.text === mapLabel);
     const playerScene = stage === 'profile' && correctRegion && viewFlags !== null && !(viewFlags & 4) &&
       followsPlayer && playerPosition && Number.isFinite(playerPosition.x) && Number.isFinite(playerPosition.y) &&
-      playerVisible && recent(sceneMap) && sceneMap.text === mapLabel && !readyVisible;
+      playerVisible && mapIdentified && !readyVisible;
     return { stage: playerScene ? 'player' : lobby ? 'lobby' : stage === 'title' ? 'title' : 'connection',
       viewCount, viewFlags, followsPlayer, readyVisible, playerVisible, regionKind, regionSeed, playerPosition };
   }, {stage:guestStage, actorLabel, mapKind, mapLabel:mapLabels[mapKind]});
@@ -208,15 +211,16 @@ async function awaitRenderedBody(page, failures, mapKind = 1) {
   // The center crop excludes the separately rendered face in the top-left HUD,
   // the minimap and tutorial text. Require a centered patch of flower pixels.
   for (let i=0; i<40 && !failures.length; i++) {
-    const body = await page.evaluate(ocean => {
+    const body = await page.evaluate(kind => {
       const canvas = Module.canvas, width = 220, height = 180;
       const pixels = canvas.getContext('2d').getImageData((canvas.width-width)/2, (canvas.height-height)/2, width, height).data;
-      let count=0, sumX=0, sumY=0;
+      let count=0, sumX=0, sumY=0, helTerrain=0;
       for (let n=0; n<pixels.length; n+=4) {
         const r=pixels[n],g=pixels[n+1],b=pixels[n+2];
         // Ocean's native water overlay shifts the actor from golden to olive;
         // require its blue channel below both visible yellow channels.
-        const flowerColor = ocean ? r>145 && g>140 && Math.abs(r-g)<24 && b+32<Math.min(r,g) :
+        if (kind===16 && r>95 && g<115 && b<115 && r>2*g && r>2*b) ++helTerrain;
+        const flowerColor = kind===3 ? r>145 && g>140 && Math.abs(r-g)<24 && b+32<Math.min(r,g) :
           r>180 && g>130 && b<150 && r>1.03*g;
         if (pixels[n+3] > 240 && flowerColor) {
           count++;
@@ -224,8 +228,9 @@ async function awaitRenderedBody(page, failures, mapKind = 1) {
           sumY += Math.floor(n/4/width);
         }
       }
+      if (kind===16 && helTerrain < width*height*.35) return 0;
       return count > 100 && Math.abs(sumX/count - width/2) < 50 && Math.abs(sumY/count - height/2) < 50 ? count : 0;
-    },mapKind===3);
+    },mapKind);
     if (body > 0) return body;
     await new Promise(resolve => setTimeout(resolve, 50));
   }

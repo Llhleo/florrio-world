@@ -11,6 +11,14 @@
     <div><dt>服务状态</dt><dd id="admin-preview-health" role="status">尚未检查</dd><small>只验证新版服务回应，不代表能完成游戏登录。</small></div>
     <div><dt>预计客户端构建</dt><dd id="admin-preview-build">cf6185d2</dd><small id="admin-preview-limit">接入上限尚未检查。</small></div>
   </dl>
+  <dl class="metrics preview-census" aria-label="新服玩家和怪物">
+    <div><dt>在线存档 / 总玩家</dt><dd id="admin-preview-population">—</dd><small id="admin-preview-census-note">按有角色的存档统计</small></div>
+    <div><dt>已解锁</dt><dd id="admin-preview-unlocked">—</dd><small id="admin-preview-queued">下次登录生效：—</small></div>
+    <div><dt>未解锁</dt><dd id="admin-preview-locked">—</dd><button id="admin-preview-locked-link" type="button">查看未解锁</button></div>
+    <div><dt>Super 怪物</dt><dd id="admin-preview-super">—</dd><small>已加载地图合计</small></div>
+  </dl>
+  <div id="admin-preview-worlds" class="preview-worlds" aria-label="各地图的 Super、实体数和 Tick"></div>
+  <p id="admin-preview-result" role="status" aria-live="polite"></p>
   <div class="actions admin-preview-actions">
     <button id="admin-refresh-preview" type="button">刷新新版状态</button>
     <a id="admin-launch-preview" target="_blank" rel="noopener noreferrer" hidden>打开新版游戏</a>
@@ -27,13 +35,20 @@
   <details class="inset" id="admin-preview-bulk">
     <summary>批量解锁新服玩家</summary>
     <p>只处理选中的新服账号，下次重新登录生效，不会踢下线。</p>
-    <label>查找玩家<input id="admin-preview-player-filter" type="search" placeholder="昵称或玩家 ID"></label>
+    <div class="row">
+      <label>查找玩家<input id="admin-preview-player-filter" type="search" placeholder="昵称或玩家 ID"></label>
+      <label>筛选状态<select id="admin-preview-player-state">
+        <option value="">所有玩家</option><option value="online">在线</option><option value="ready">未解锁</option>
+        <option value="queued">等待重新登录</option><option value="unlocked">已解锁</option>
+      </select></label>
+    </div>
     <div class="actions">
       <button id="admin-preview-player-refresh" type="button">刷新列表</button>
       <button id="admin-preview-player-select" type="button" disabled>补选未解锁</button>
       <button id="admin-preview-player-clear" type="button" disabled>清空选择</button>
     </div>
     <div id="admin-preview-player-list" class="preview-player-grid" aria-label="新服玩家"></div>
+    <button type="button" id="admin-preview-players-more" hidden>显示更多玩家</button>
     <p id="admin-preview-player-status" role="status">打开后加载新服玩家。</p>
     <label class="preview-player-fill"><input id="admin-preview-player-talents" type="checkbox"> 同时点满全部天赋</label>
     <div class="actions">
@@ -42,5 +57,85 @@
     </div>
     <small>升至 200 级，开放 10 主槽与 10 备用槽，每种可用花瓣至少 20 件，TP 上限提高到 993。已有装备和比 20 更多的库存不变。</small>
   </details>
-  <p class="admin-preview-capabilities">新版暂无在线人数、Tick、单件装备编辑、怪物编辑、公告或部署接口。旧版仍可使用原来的管理功能。</p>
+  <fieldset id="admin-preview-controls" disabled>
+    <legend class="eyebrow">NEW SERVER / 仅对新版生效</legend>
+    <details class="inset" id="admin-preview-inventory">
+      <summary>玩家装备</summary>
+      <label>新服玩家<select id="admin-preview-owner"></select></label>
+      <div class="actions"><button type="button" id="admin-preview-items-read">读取装备</button>
+        <small id="admin-preview-item-info">在玩家列表选择「装备」或在此选择账号。</small></div>
+      <fieldset id="admin-preview-editor" disabled>
+        <div class="row">
+          <label>装备槽<select id="admin-preview-slot"></select></label>
+          <label>当前库存<select id="admin-preview-owned"></select></label>
+        </div>
+        <div class="row">
+          <label>花瓣<select id="admin-preview-petal"></select></label>
+          <label>花瓣稀有度<select id="admin-preview-petal-tier"></select></label>
+        </div>
+        <label>总数（含已装备）<input id="admin-preview-amount" type="number" inputmode="numeric" min="0" max="2097151" required></label>
+        <small>在线时只读。离线后可调整总数并放入已开放的槽位；清空槽位不扣库存。已排队解锁的账号先重新登录。</small>
+        <div class="actions">
+          <button type="button" id="admin-preview-store" class="primary">保存装备</button>
+          <button type="button" id="admin-preview-unequip">清空所选槽位</button>
+        </div>
+      </fieldset>
+    </details>
+    <details class="inset" id="admin-preview-monsters">
+      <summary>怪物管理</summary>
+      <div class="row">
+        <label>目标地图<select id="admin-preview-map"></select></label>
+        <label>默认折叠等级<select id="admin-preview-fold"></select></label>
+      </div>
+      <div class="row">
+        <label>怪物种类<select id="admin-preview-kind"></select></label>
+        <label>怪物稀有度<select id="admin-preview-rank"></select></label>
+      </div>
+      <div class="row">
+        <label>X 坐标<input id="admin-preview-x" type="number" step="any" min="-10000000" max="10000000" placeholder="选填"></label>
+        <label>Y 坐标<input id="admin-preview-y" type="number" step="any" min="-10000000" max="10000000" placeholder="选填"></label>
+      </div>
+      <small>坐标一起留空时从地图出生点附近寻找安全位置。只列可管理的活体怪物，不包括玩家召唤物和地图机关。</small>
+      <div class="actions">
+        <button type="button" class="primary" id="admin-preview-spawn">生成怪物</button>
+        <button type="button" id="admin-preview-mobs-refresh">刷新怪物列表</button>
+      </div>
+      <label>筛选当前地图<input id="admin-preview-mobs-filter" type="search" placeholder="如 Ultra 自然 Ant 或出生区编号"></label>
+      <div class="actions">
+        <button type="button" id="admin-preview-toggle" aria-expanded="false" hidden></button>
+        <small id="admin-preview-mobs-count" aria-live="polite"></small>
+      </div>
+      <div class="results" id="admin-preview-mob-list" role="group" aria-label="可选择的新服怪物"></div>
+      <button type="button" id="admin-preview-more" hidden>显示更多</button>
+      <div class="actions selection-bar">
+        <button type="button" id="admin-preview-select" disabled>补选当前显示</button>
+        <button type="button" id="admin-preview-reset" disabled>清空怪物选择</button>
+        <button type="button" id="admin-preview-remove" class="danger" disabled>删除所选</button>
+      </div>
+    </details>
+    <details class="inset" id="admin-preview-tuning">
+      <summary>新服设置</summary>
+      <div class="split">
+        <label>满级 TP 上限<input id="admin-preview-tp" type="number" min="399" max="993" required inputmode="numeric"></label>
+        <div><button id="admin-preview-tp-save" type="button">保存 TP 上限</button>
+          <small>399 为自然满级点数，993 可点满全树。已全解锁玩家不降级，不自动重置已有分配。</small></div>
+      </div>
+      <div class="split">
+        <label>基础掉落倍率<input id="admin-preview-drop" type="number" min="1" max="2097151" required inputmode="numeric"></label>
+        <div><button id="admin-preview-drop-save" type="button">保存掉落倍率</button>
+          <small>默认 1 倍。每倍独立判定，仅影响新掉落。设置重启后保留。</small></div>
+      </div>
+    </details>
+    <details class="inset" id="admin-preview-news">
+      <summary>全服公告</summary>
+      <label>公告内容<input id="admin-preview-message" type="text" maxlength="240" placeholder="向当前在游戏中的新服玩家发送…"></label>
+      <div class="actions">
+        <label>文字颜色<input id="admin-preview-color" type="color" value="#f9d783"></label>
+        <small id="admin-preview-bytes">0 / 240 字节</small>
+      </div>
+      <p id="admin-preview-message-preview"></p>
+      <button type="button" id="admin-preview-broadcast" class="primary" disabled>发送新服公告</button>
+      <small>每 5 秒可发送一次，不影响旧服。</small>
+    </details>
+  </fieldset>
 </section>

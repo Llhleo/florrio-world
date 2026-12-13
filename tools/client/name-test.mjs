@@ -91,13 +91,20 @@ try {
   const first = await createAccount();
   let observed = first.observed;
   await submitName(observed, 'Petal_1');
-  const mainMaps = ['Garden', 'Desert', 'Ocean', 'Jungle'];
+  const mainMaps = ['Garden', 'Desert', 'Ocean', 'Jungle', 'Hel'];
   await until(() => labels(observed), value => value.includes('Ready') &&
     mainMaps.every(map => value.includes(map)), 'native home map shortcuts');
   const visited = withDatabase(db => db.prepare(
     'SELECT map_id FROM visited_maps WHERE account=? ORDER BY map_id').all(first.token));
   assert.ok(visited.every(row => row.map_id === 'garden'), 'a shortcut does not mark a map visited');
   // The native profile-to-title transition animates these hit targets.
+  await observed.page.waitForTimeout(500);
+  const hel = (await readNativeUi(observed.page)).find(label => label.text === 'Hel');
+  await observed.page.mouse.move(hel.x, hel.y);
+  await observed.page.waitForTimeout(80);
+  await observed.page.mouse.click(hel.x, hel.y, { delay: 60 });
+  await until(() => readWorld(observed.page), world => world.mapType === 16 && world.viewFlags === 4,
+    'Hel shortcut opens the native Hel region, not the discovery group or Ant Hell');
   await observed.page.waitForTimeout(500);
   const ocean = (await readNativeUi(observed.page)).find(label => label.text === 'Ocean');
   await observed.page.mouse.move(ocean.x, ocean.y);

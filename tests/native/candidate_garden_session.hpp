@@ -83,9 +83,13 @@ class LocalProofSession {
   using Frames=std::vector<Codec::Bytes>;
   using RelayChat=std::function<void(const CandidateChat&)>;
   void enable_team_play(RelayChat relay) { relay_chat_=std::move(relay); }
-  void inbox_chat(std::string text) {
+  void refresh_admin_talents() { journal_->dirty=true; }
+  static bool valid_notice(std::string_view text) {
+    return !text.empty() && text.size()<=240 && text.find_first_not_of(' ')!=text.npos && valid_chat_text(text);
+  }
+  void inbox_chat(std::string text,std::uint32_t color=0xffffff) {
     if (inbox_.size()>=16) inbox_.pop_front();
-    inbox_.push_back(std::move(text));
+    inbox_.emplace_back(std::move(text),color);
   }
   [[nodiscard]] std::string public_chat_tag() const {
     return public_id_.substr(public_id_.size()-std::min<std::size_t>(8,public_id_.size()));
@@ -270,7 +274,7 @@ class LocalProofSession {
           if (item.talent && valid) {
             if (!edits) edits=pending_talents_.value_or(garden_.profile_talents());
             valid=app::candidate::cf6185d2::edit_talent(
-                *edits,*item.talent,garden_.profile_level(),full_owner_unlock_);
+                *edits,*item.talent,garden_.profile_level(),full_owner_unlock_,garden_.shared_world()->max_level_tp);
           }
           cursor=item.tick_or_sequence;
         }
@@ -330,7 +334,7 @@ class LocalProofSession {
           if (observation.talent_presets.present() &&
               std::ranges::all_of(observation.talent_presets.saved,[&](const auto& saved) {
                 return !saved || app::candidate::cf6185d2::validated_talent_bits(
-                    *saved,garden_.profile_level(),full_owner_unlock_).has_value();
+                    *saved,garden_.profile_level(),full_owner_unlock_,garden_.shared_world()->max_level_tp).has_value();
               })) presets.apply(observation.talent_presets);
           ack=n;
           continue;
@@ -451,6 +455,18 @@ class LocalProofSession {
     if (pending_loadout_ || pending_talents_) {
       if (const auto actor=garden_.persistent_snapshot(); actor && actor->connection==connection_) {
         auto& map=garden_.world();
+        if (pending_talents_) {
+          // Never let a talent reset hide a locked slot. Requests have
+          // already been acknowledged; rejected edits remain no-ops.
+          const auto active=map.talent_stats(actor->account).slots;
+          for (std::size_t i=0;i<active;++i) {
+            if (actor->loadout[i].kind==world::Petal::corruption ||
+                (pending_loadout_ && (*pending_loadout_)[i].kind==world::Petal::corruption)) {
+              pending_talents_.reset();
+              break;
+            }
+          }
+        }
         if (pending_talents_) {
           map.enqueue_talents(actor->account,*pending_talents_);
           const auto slots=core::talent_effects(*pending_talents_).slots;
@@ -689,7 +705,7 @@ class LocalProofSession {
     profile.inventory=journal_->progress.inventory;
     profile.mob_defeats=journal_->progress.mob_defeats;
     profile.owner_bonus_tp=static_cast<std::uint16_t>(
-        app::candidate::cf6185d2::owner_bonus_tp(garden_.profile_level(),full_owner_unlock_));
+        app::candidate::cf6185d2::owner_bonus_tp(garden_.profile_level(),full_owner_unlock_,garden_.shared_world()->max_level_tp));
     if (owner_gallery_unlocked_) profile.gallery_unlock_masks=app::candidate::cf6185d2::owner_gallery_masks;
     if (fixed_clock_updates_) profile.visited_main_maps=garden_.home_map_mask();
     return codec_.encode_server(fresh_guest_profile_packet(1,profile_sequence_,profile));
@@ -703,10 +719,11 @@ class LocalProofSession {
     }
     packets.push_back(project(actor,spawn));
     for (unsigned i=0;i<4 && !inbox_.empty();++i) {
-      const auto text=std::move(inbox_.front());
+      const auto [text,color]=std::move(inbox_.front());
       inbox_.pop_front();
       packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,native_notice_command,
-          Writer{}.cstring(text).u8(255).u8(255).u8(255).bytes)));
+          Writer{}.cstring(text).u8(static_cast<std::uint8_t>(color>>16))
+            .u8(static_cast<std::uint8_t>(color>>8)).u8(static_cast<std::uint8_t>(color)).bytes)));
     }
     return packets;
   }
@@ -736,6 +753,8 @@ class LocalProofSession {
       return wanted.type==world::client_petal(current.kind) &&
              wanted.rarity==world::client_rarity(current.rarity);
     };
+    if ((*first<slots && next[*first].kind==world::Petal::corruption) ||
+        (*second<slots && next[*second].kind==world::Petal::corruption)) return;
     if (!matches(a,next[*first]) || !matches(b,next[*second]) || next[*first]==next[*second]) return;
     // This only permutes already owned copies; neither slot can be lost
     // or published before the other is updated.
@@ -751,6 +770,7 @@ class LocalProofSession {
     if (!slot) return;
     auto next=pending_loadout_.value_or(actor->loadout);
     const auto& original=next[*slot];
+    if (*slot<slots && original.kind==world::Petal::corruption) return;
     if (request.type!=world::client_petal(original.kind) ||
         request.rarity!=world::client_rarity(original.rarity)) return;
     next[*slot]={};
@@ -772,6 +792,7 @@ class LocalProofSession {
     const world::LoadoutPetal item{*kind,*rank};
     auto next=pending_loadout_.value_or(actor->loadout);
     const auto& original=next[*slot];
+    if (*slot<slots && original.kind==world::Petal::corruption) return;
     // Native drag onto an occupied slot sends 61(old) + 36(new). Check
     // both descriptors against the same state and never expose a gap.
     if (source ? (source->type!=world::client_petal(original.kind) ||
@@ -958,7 +979,7 @@ class LocalProofSession {
   bool needs_nickname_{},full_owner_unlock_{},owner_gallery_unlocked_{};
   GardenInterest interest_;
   RelayChat relay_chat_;
-  std::deque<std::string> inbox_;
+  std::deque<std::pair<std::string,std::uint32_t>> inbox_;
   std::chrono::steady_clock::time_point last_chat_{};
   std::array<NativeSlot,world::active_loadout_slots> native_slots_{};
   std::array<std::uint32_t,world::active_loadout_slots> native_slot_generation_{};

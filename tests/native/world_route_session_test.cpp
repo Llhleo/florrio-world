@@ -86,6 +86,40 @@ struct Client {
   }
 };
 
+void quick_hel(florr::store::Guests& guests, const std::filesystem::path& root) {
+  const auto catalog = std::make_shared<world::WorldCatalog>(
+      world::WorldCatalog::load(root / "data/catalog/catalog.json"));
+  world::WorldInstance garden(core::WorldInstanceId(1),
+      world::GardenMap::load(root / "data/maps/world/garden.compiled.json"), 1, catalog);
+  app::WorldRouter router(garden, catalog);
+  router.load_maps(root / "data/maps/index.json");
+  app::Sessions sessions(guests, &garden, "quick-hel", &router, {}, false, true);
+  Client client(sessions);
+  const auto token = guests.identify("").token;
+  client.hello(token);
+  const auto account = client.session.account();
+  client.send(request(1, client_command::select_map, {4}));
+  check(client.state().at("mapId").as_string() == "hel" &&
+            wire::map_resource_kind("hel") == 16 && wire::map_resource_kind("ant_hell") == 7,
+        "Hel shortcut must use the native region, not the discovery group or Ant Hell");
+  client.send(request(2, client_command::ready, {1}));
+  router.step(.05);
+  client.tick();
+  auto* hel = router.world_for(account);
+  const auto* player = hel->players().find_account(account);
+  check(hel->map().map_id() == "hel" && player && player->phase == florr::sim::PlayerPhase::alive &&
+            !hel->map().blocked(hel->bodies().find(player->body)->position, 25) &&
+            guests.world_progress(token)->map_id == "hel", "Hel Ready failed to create a durable safe life");
+  client.send(request(3, client_command::leave_run));
+  client.send(request(4, client_command::ready, {1}));
+  router.step(.05);
+  client.tick();
+  const auto* returned = garden.players().find_account(account);
+  check(router.world_for(account) == &garden && returned &&
+            returned->phase == florr::sim::PlayerPhase::alive && guests.world_progress(token)->map_id == "garden",
+        "Leaving portal-free Hel must not strand a player or create a duplicate");
+}
+
 void automatic_portal_projection(florr::store::Guests& guests, const std::filesystem::path& root) {
   auto catalog = std::make_shared<world::WorldCatalog>(
       world::WorldCatalog::load(root / "data/catalog/catalog.json"));
@@ -156,6 +190,7 @@ int main() {
     {
       florr::store::Guests guests(database);
       token = guests.identify("").token;
+      quick_hel(guests, root);
       automatic_portal_projection(guests, root);
       auto catalog = std::make_shared<world::WorldCatalog>(
           world::WorldCatalog::load(root / "data/catalog/catalog.json"));
@@ -280,7 +315,7 @@ int main() {
             "Home selector unlocked an unvisited Ocean");
       replacement.send(request(2, client_command::select_map, {4}));
       check(replacement.state().at("mapId").as_string() == "desert",
-            "Home selector accepted an unavailable Hel");
+            "Restricted home selector accepted an unvisited Hel");
       replacement.send(request(3, client_command::select_map, {0}));
       check(replacement.state().at("mapId").as_string() == "garden" &&
                 !replacement.state().at("playing").as_bool() &&

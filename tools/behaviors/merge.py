@@ -133,6 +133,14 @@ SEGMENTS = {
 # Mechanics numeric fields copied into the runtime `mechanics` map. Keys are
 # raw mechanic names, values are runtime names.
 MOB_MECHANIC_COPY = {
+    "psionicConnection": "psionicConnection",
+    "psionicRadius": "psionicRadius",
+    "lifespanSeconds": "lifespanSeconds",
+    "idlePulseMinSeconds": "idlePulseMinSeconds",
+    "idlePulseMaxSeconds": "idlePulseMaxSeconds",
+    "idlePulsePower": "idlePulsePower",
+    "standoffIncludesRadii": "standoffIncludesRadii",
+    "strafeSpeed": "strafeSpeed",
     "pursuitTurnRate": "pursuitTurnRate",
     "turnCosineSpeed": "turnCosineSpeed",
     "idleContinuousSine": "idleContinuousSine",
@@ -193,6 +201,8 @@ MOB_MECHANIC_COPY = {
     "aggroRadius": "aggroRadius",
     "aggroRadiusPerRadius": "aggroRadiusPerRadius",
     "aggroIncludesTargetRadius": "aggroIncludesTargetRadius",
+    "aggroRetentionScale": "aggroRetentionScale",
+    "aggroMemorySeconds": "aggroMemorySeconds",
     "movementResponse": "movementResponse",
     "faceMovementDrive": "faceMovementDrive",
     "idleSineAmplitude": "idleSineAmplitude",
@@ -263,6 +273,8 @@ MOB_MECHANIC_COPY = {
     "strafeSpeedScale": "strafeSpeedScale",
     "retreatSpeedScale": "retreatSpeedScale",
     "peaBurstSpacingSeconds": "peaBurstSpacingSeconds",
+    "peaLaunchSpeed": "peaLaunchSpeed",
+    "peaSpeedResponse": "peaSpeedResponse",
     "missileCurveAmplitude": "missileCurveAmplitude",
     "missileCurveFrequency": "missileCurveFrequency",
     "missileReloadDelay": "missileReloadDelay",
@@ -271,6 +283,10 @@ MOB_MECHANIC_COPY = {
     "lightningContactInterval": "lightningContactInterval",
     "aggroRadiusRarity1": "aggroRadiusRarity1",
     "aggroRadiusRarity2": "aggroRadiusRarity2",
+    "aggroRadiusRarity3": "aggroRadiusRarity3",
+    "aggroRadiusRarity4": "aggroRadiusRarity4",
+    "aggroRadiusRarity5": "aggroRadiusRarity5",
+    "aggroRadiusRarity6": "aggroRadiusRarity6",
     "missileIntervalRarity3": "missileIntervalRarity3",
     "missileIntervalRarity4": "missileIntervalRarity4",
     "missileIntervalRarity5": "missileIntervalRarity5",
@@ -571,7 +587,7 @@ def build() -> dict:
     petals = {sid: petal_record(petal_raw[sid], sid) for sid in petal_sids}
     return {
         "schema": "world.behaviors/1",
-        "version": "2026-12-04-garden-ocean-jungle-recording",
+        "version": "2026-12-13-hk-jungle-b12a6b6",
         "sources": {
             "catalog": "data/catalog/catalog.json",
             "raw": "data/behaviors/raw/",

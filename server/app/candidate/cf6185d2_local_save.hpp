@@ -266,8 +266,107 @@ class LocalPreviewSave {
 
   [[nodiscard]] const std::optional<Actor>& actor() const { return actor_; }
 
+  // This table belongs only to the candidate's persistent primary database.
+  // No administrator credential or game guest identity is stored in it.
+  [[nodiscard]] std::pair<std::uint32_t,std::uint32_t> admin_tuning() const {
+    auto exists=statement("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cf_preview_tuning'");
+    const auto code=sqlite3_step(exists.get());
+    if (code==SQLITE_DONE) return {1,399};
+    if (code!=SQLITE_ROW) throw std::runtime_error("Cannot inspect candidate tuning");
+    done(exists);
+    auto row=statement("SELECT drops,tp FROM cf_preview_tuning WHERE slot=1");
+    const auto result=sqlite3_step(row.get());
+    if (result==SQLITE_DONE) return {1,399};
+    if (result!=SQLITE_ROW || sqlite3_column_type(row.get(),0)!=SQLITE_INTEGER ||
+        sqlite3_column_type(row.get(),1)!=SQLITE_INTEGER)
+      throw std::runtime_error("Cannot read candidate tuning");
+    auto drops=sqlite3_column_int64(row.get(),0), tp=sqlite3_column_int64(row.get(),1);
+    if (drops<1 || drops>PreviewProgress::max_owned || tp<399 || tp>993)
+      throw std::runtime_error("Invalid candidate tuning");
+    return {static_cast<std::uint32_t>(drops),static_cast<std::uint32_t>(tp)};
+  }
+  void store_admin_tuning(std::uint32_t drops,std::uint32_t tp) {
+    if (drops<1 || drops>PreviewProgress::max_owned || tp<399 || tp>993)
+      throw std::invalid_argument("Invalid candidate tuning");
+    exec("CREATE TABLE IF NOT EXISTS cf_preview_tuning("
+         "slot INTEGER PRIMARY KEY CHECK(slot=1),drops INTEGER NOT NULL CHECK(drops BETWEEN 1 AND 2097151),"
+         "tp INTEGER NOT NULL CHECK(tp BETWEEN 399 AND 993))");
+    auto row=statement("INSERT INTO cf_preview_tuning(slot,drops,tp) VALUES(1,?1,?2) "
+                       "ON CONFLICT(slot) DO UPDATE SET drops=excluded.drops,tp=excluded.tp");
+    check(sqlite3_bind_int64(row.get(),1,drops));
+    check(sqlite3_bind_int64(row.get(),2,tp));
+    done(row);
+  }
+
+  struct AdminInventory {
+    PreviewProgress items;
+    world::Loadout equipped;
+    std::size_t slots;
+    std::string revision;
+  };
+  [[nodiscard]] AdminInventory admin_inventory(const world::WorldCatalog& catalog) const {
+    if (!actor_ || !has_identity() || needs_nickname()) throw std::logic_error("No saved character");
+    AdminInventory value{read_progress(catalog),actor_->player.loadout,
+                         core::talent_effects(actor_->player.talents).slots,{}};
+    core::ByteWriter fingerprint;
+    fingerprint.cstring(public_id()).varuint(static_cast<std::uint32_t>(value.slots));
+    for (const auto item:value.equipped)
+      fingerprint.varuint(world::client_petal(item.kind)).varuint(world::client_rarity(item.rarity));
+    for (auto count:value.items.inventory) fingerprint.u32(count);
+    const auto bytes=fingerprint.take();
+    value.revision=core::sha256_hex(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
+    return value;
+  }
+
+  // The gateway serializes this with admission and only calls it for offline
+  // accounts. A fresh revision protects a stale browser tab, while an in-flight
+  // bulk grant takes precedence over individual edits. Never forge game auth.
+  std::string admin_edit(const world::WorldCatalog& catalog,std::string_view expected,
+                         std::optional<world::LoadoutPetal> item,std::uint32_t count,
+                         std::optional<std::uint32_t> slot) {
+    if (bulk_state().pending) return "queued";
+    auto current=admin_inventory(catalog);
+    if (current.revision!=expected) return "stale";
+    if (slot && (*slot>=current.equipped.size() || *slot%world::active_loadout_slots>=current.slots)) return "locked";
+    if (!item && !slot) return "invalid";
+    if (item) {
+      const auto* definition=catalog.find_petal(item->kind);
+      if (!definition || item->kind==world::Petal::none || !definition->rarities[item->rarity] ||
+          count>PreviewProgress::max_owned) return "invalid";
+      current.items.inventory.at(PreviewProgress::index(item->kind,item->rarity))=count;
+    }
+    if (slot) current.equipped.at(*slot)=item.value_or(world::LoadoutPetal{});
+    auto required=current.items;
+    required.include_saved_loadout(current.equipped);
+    if (required!=current.items) return "ownership";
+    Actor updated=*actor_;
+    updated.player.loadout=current.equipped;
+    const auto dead=updated.dead();
+    auto bytes=encode(updated,dead);
+    exec("BEGIN IMMEDIATE");
+    try {
+      write_progress(current.items);
+      auto row=statement(dead ? "UPDATE cf_preview_death SET actor=?1 WHERE slot=1"
+                              : "UPDATE cf_preview_guest SET actor=?1 WHERE slot=1");
+      check(sqlite3_bind_blob(row.get(),1,bytes.data(),static_cast<int>(bytes.size()),SQLITE_TRANSIENT));
+      done(row);
+      if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Missing actor at inventory edit");
+      exec("COMMIT");
+    } catch (...) { exec("ROLLBACK"); throw; }
+    if (!dead) encoded_=std::move(bytes);
+    actor_=std::move(updated);
+    admin_resume_=true;
+    return {};
+  }
+  bool needs_admin_resume() const { return admin_resume_; }
+  void confirm_admin_resume() { admin_resume_=false; }
+
   [[nodiscard]] PreviewProgress progress(const world::WorldCatalog& catalog) const {
     if (!authorized_) throw std::logic_error("Candidate profile not authorized");
+    return read_progress(catalog);
+  }
+ private:
+  [[nodiscard]] PreviewProgress read_progress(const world::WorldCatalog& catalog) const {
     auto row=statement("SELECT counts FROM cf_preview_progress WHERE slot=1");
     const auto status=sqlite3_step(row.get());
     if (status==SQLITE_DONE) {
@@ -297,6 +396,7 @@ class LocalPreviewSave {
     return result;
   }
 
+ public:
   using TalentPresets=wire::candidate::cf6185d2::TalentPresetSettings;
   [[nodiscard]] TalentPresets talent_presets() const {
     if (!authorized_) throw std::logic_error("Candidate talent presets not authorized");
@@ -375,6 +475,10 @@ class LocalPreviewSave {
 
   void record_progress(const PreviewProgress& value) {
     if (!authorized_) throw std::logic_error("Candidate profile not authorized");
+    write_progress(value);
+  }
+ private:
+  void write_progress(const PreviewProgress& value) {
     core::ByteWriter out;
     for (auto count:value.inventory) {
       if (count>PreviewProgress::max_owned) throw std::invalid_argument("Invalid candidate item count");
@@ -390,6 +494,7 @@ class LocalPreviewSave {
     if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Candidate progress lost its owner");
   }
 
+ public:
   void record(const world::WorldInstance& world, const world::TransferPlayer& player) {
     if (digest_.empty() || !player.account.valid() || !player.connection.valid() ||
         !player.life.valid() || player.name!=display_name())
@@ -551,8 +656,8 @@ class LocalPreviewSave {
     return result;
   }
   static bool resource(std::string_view map) {
-    constexpr std::array<std::string_view,8> known{
-        "training_grounds","garden","desert","ocean","jungle","ant_hell","sewers","factory"};
+    constexpr std::array<std::string_view,9> known{
+        "training_grounds","garden","desert","ocean","jungle","ant_hell","hel","sewers","factory"};
     return std::find(known.begin(),known.end(),map)!=known.end();
   }
   static void validate(const Actor& data,bool dead) {
@@ -641,7 +746,7 @@ class LocalPreviewSave {
 
   Database db_{nullptr,sqlite3_close};
   std::string digest_,nickname_;
-  bool authorized_{};
+  bool authorized_{}, admin_resume_{};
   Bytes encoded_;
   std::optional<Actor> actor_;
 };

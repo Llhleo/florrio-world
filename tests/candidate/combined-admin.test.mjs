@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -43,7 +43,7 @@ function response(res,data, code = 200) {
   res.writeHead(code,{'content-type':'application/json'});
   res.end(JSON.stringify(data));
 }
-async function fixtures(t, multiplayer=false) {
+async function fixtures(t, multiplayer=false, controls) {
   const legacy = [], preview = [];
   let open = true, bypassBuild = false;
   const legacyPort = await listener(t,(req,res) => {
@@ -65,8 +65,16 @@ async function fixtures(t, multiplayer=false) {
   });
   const candidatePort = await listener(t,(req,res)=>{
     preview.push({path:req.url,method:req.method,headers:req.headers});
-    if (req.url === '/healthz') return response(res,bypassBuild ? {...health,build:'legacy'} : {...health,singleGuest:!multiplayer});
+    if (req.url === '/healthz') return response(res,bypassBuild ? {...health,build:'legacy'} : {...health,singleGuest:!multiplayer, publicMultiplayer: multiplayer==='public'});
     if (req.headers.authorization !== 'Bearer ' + token) return response(res,{},401);
+    if (controls && req.url==='/internal/admin/control') {
+      assert.equal(req.method,'POST');
+      assert.equal(req.headers.cookie,undefined);
+      assert.equal(req.headers.origin,undefined);
+      return response(res,controls(JSON.parse(req.headers['x-florr-control'])));
+    }
+    if (req.url==='/internal/admin/players' && req.headers['x-florr-roster-after'])
+      return response(res,{players:[{id:'preview-'+'b'.repeat(24),name:'Beta',level:21,online:true,state:'unlocked'}],next:null});
     const key='preview-'+ 'a'.repeat(24);
     if (req.url === '/internal/admin/players' && req.method==='GET')
       return response(res,{players:[{id:key,name:'Alpha',level:28,online:false,state:'ready'}]});
@@ -211,7 +219,7 @@ const real = {
   assets:process.env.WORLD_CANDIDATE_ASSETS,
 };
 test('existing native login and independent preview controls share the actual browser entry', {
-  skip:!Object.values(real).every(Boolean), timeout:45000,
+  skip:!Object.values(real).every(Boolean), timeout:130000,
 }, async t => {
   const { startWorldHost } = await import('../../tools/client/serve.mjs');
   const { startCandidateLocalGateway } = await import('../../tools/candidate/local-gateway.mjs');
@@ -232,7 +240,9 @@ test('existing native login and independent preview controls share the actual br
   t.after(legacy.close);
   const oldPort=Number(/"event":"admin-listening","port":(\d+)/.exec(legacy.nativeLog)?.[1]);
   assert.ok(oldPort);
-  const gateway=await startCandidateLocalGateway({assets:real.assets,binary:real.gateway,adminToken:token});
+  const saveDirectory=path.join(dir,'preview-state');
+  await mkdir(saveDirectory,{mode:0o700});
+  const gateway=await startCandidateLocalGateway({assets:real.assets,binary:real.gateway,adminToken:token,saveDirectory});
   t.after(gateway.close);
   let panelPort, official;
   const oldActions=[];
@@ -260,6 +270,9 @@ test('existing native login and independent preview controls share the actual br
     const vp={width,height:850};
     const context=await browser.newContext(width<700?{...devices['iPhone 13'],viewport:vp}:{viewport:vp});
     const page=await context.newPage();
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    page.setDefaultTimeout(12000);
     await page.goto(official+'/admin/');
     await page.getByText('请输入管理令牌',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('管理服务器版本').isVisible(),false);
@@ -277,6 +290,48 @@ test('existing native login and independent preview controls share the actual br
     await preview.getByText('已暂停新连接',{exact:true}).waitFor();
     await preview.getByRole('button',{name:'允许新连接',exact:true}).click();
     await preview.locator('#admin-preview-admission-state').getByText('允许新连接',{exact:true}).waitFor();
+    const target=id=>preview.locator('#admin-preview-'+id);
+    await page.waitForFunction(()=>!document.getElementById('admin-preview-controls').disabled,null,{timeout:10000});
+    assert.equal(await target('map').inputValue(),'garden');
+    assert.equal(await target('super').innerText(),'0');
+    await preview.getByText('怪物管理',{exact:true}).click();
+    await target('fold').selectOption('-1');
+    const rank=target('rank');
+    assert.ok(await rank.locator('option').count()>0);
+    const monster=await target('kind').evaluate(e=>[...e.options].find(o=>o.text.includes('ladybug'))?.value);
+    if(monster) await target('kind').selectOption(monster);
+    page.once('dialog',d=>d.accept());
+    await target('spawn').click();
+    await target('result').filter({hasText:'生成'}).waitFor();
+    await target('mobs-filter').fill('手动');
+    const row=target('mob-list').getByRole('button').first();
+    await row.click();
+    page.once('dialog',d=>d.dismiss());
+    await target('remove').click();
+    assert.equal(await row.getAttribute('aria-pressed'),'true','Cancellation did not keep selection');
+    page.once('dialog',d=>d.accept());
+    await target('remove').click();
+    await target('result').filter({hasText:'已删除 1 只新服怪物'}).waitFor();
+    assert.equal(await target('mob-list').getByRole('button').count(),0);
+    if(width===1120){
+      await preview.getByText('新服设置',{exact:true}).click();
+      await target('tp').fill('650');
+      page.once('dialog',d=>d.accept());
+      await target('tp-save').click();
+      await target('result').filter({hasText:'已保存新服满级 TP 上限：650'}).waitFor();
+      await target('drop').fill('2');
+      page.once('dialog',d=>d.accept());
+      await target('drop-save').click();
+      await target('result').filter({hasText:'已保存新服基础掉落倍率：2'}).waitFor();
+      await preview.getByText('全服公告',{exact:true}).click();
+      await target('message').fill('临时账号 · 界面测试');
+      page.once('dialog',d=>d.accept());
+      await target('broadcast').click();
+      await target('result').filter({hasText:'已投递给 0 位新服玩家'}).waitFor();
+    } else {
+      assert.equal(await target('tp').inputValue(),'650','New policy did not survive switching admins');
+      assert.equal(await target('drop').inputValue(),'2');
+    }
     const posts=[];
     const alpha='preview-'+'a'.repeat(24), beta='preview-'+'b'.repeat(24);
     await page.route('**/admin/preview/players',r=>r.fulfill({json:{csrf:'1'.repeat(64),players:[
@@ -289,6 +344,31 @@ test('existing native login and independent preview controls share the actual br
     });
     await preview.getByText('批量解锁新服玩家',{exact:true}).click();
     await preview.getByText('Alpha',{exact:true}).waitFor();
+    if(width===390) {
+      const edited=[];
+      await page.route('**/admin/preview/control',r=>{
+        const cmd=r.request().postDataJSON();
+        if(cmd.action==='inventory') return r.fulfill({json:{
+          id:cmd.id,revision:'7'.repeat(64),online:cmd.id===alpha,slots:5,equipped:[[0,1,0]],items:[[1,0,5],[119,8,20]]}});
+        if(cmd.action==='set-item') {edited.push(cmd);return r.fulfill({json:{ok:true}});}
+        return r.continue();
+      });
+      await preview.getByRole('button',{name:/查看 Alpha/}).click();
+      await target('item-info').filter({hasText:'在线，只读'}).waitFor();
+      assert.equal(await target('store').isEnabled(),false);
+      await target('owner').selectOption(beta);
+      await target('item-info').filter({hasText:'离线，可编辑'}).waitFor();
+      await target('slot').selectOption('10');
+      await target('owned').selectOption('119:8');
+      assert.equal(await target('amount').inputValue(),'20');
+      await target('amount').fill('23');
+      page.once('dialog',d=>d.accept());
+      await target('store').click();
+      await target('result').filter({hasText:'装备已保存'}).waitFor();
+      assert.equal(edited.length,1);
+      assert.deepEqual([edited[0].id,edited[0].slot,edited[0].type,edited[0].rarity,edited[0].count],
+        [beta,10,119,8,23]);
+    }
     const unlock=preview.getByRole('button',{name:'解锁所选玩家'});
     assert.equal(await unlock.isEnabled(),false,'No default mass selection');
     await preview.getByRole('button',{name:'补选未解锁'}).click();
@@ -308,8 +388,166 @@ test('existing native login and independent preview controls share the actual br
     await page.getByText('已退出管理',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('管理服务器版本').isVisible(),false);
     assert.equal(await page.evaluate(()=>fetch('preview/status').then(r=>r.status)),401);
+    assert.deepEqual(errors,[]);
     await context.close();
   }
   assert.ok(oldActions.includes('login') && oldActions.includes('logout'));
   assert.ok(oldActions.every(action=>['login','logout','catalog','players','list-mobs','performance'].includes(action)));
+});
+
+test('open multiplayer and paginated roster do not impose the private 8/129 limits',async t=>{
+  const pair=await fixtures(t,'public');
+  const port=await companion(t,pair);
+  const headers={cookie:good};
+  const result=JSON.parse((await raw(port,here+'status',{headers})).body);
+  assert.equal(result.limit,null);
+  assert.equal(result.admission.state,'available');
+  const after='preview-'+'a'.repeat(24);
+  const page=await raw(port,here+'players',{headers:{...headers,'x-florr-roster-after':after}});
+  assert.equal(JSON.parse(page.body).players[0].name,'Beta');
+  assert.equal((await raw(port,here+'players',{headers:{...headers,'x-florr-roster-after':'bad'}})).code,400);
+});
+
+test('new admin writes require verified session, CSRF, correct instance and allowlisted fields',async t=>{
+  const issued=[];
+  const epoch='7'.repeat(64), key='preview-'+'a'.repeat(24);
+  const pair=await fixtures(t,true,cmd=>{
+    issued.push(cmd);
+    if(cmd.action==='catalog') return {epoch,drop:1,tp:399,maps:['garden'],mobs:[],petals:[],
+      rarities:['common'],worlds:[{map:'garden',super:1,tick:2,entities:3}],secret:'never forward'};
+    if(cmd.action==='broadcast-notice') return {recipients:2,token:'sensitive'};
+    if(cmd.action==='remove-mobs') return {removed:2};
+    if(cmd.action==='set-drop-multiplier') return {error:'stale'};
+    if(cmd.action==='inventory') return {id:key,revision:epoch,online:false,slots:5,equipped:[],items:[[119,8,20]],token:'secret'};
+    return {unexpected:true};
+  });
+  const port=await companion(t,pair);
+  const csrf=JSON.parse((await raw(port,here+'status',{headers:{cookie:good}})).body).admission.csrf;
+  const post=(data,extra={})=>{
+    const body=JSON.stringify(data);
+    return raw(port,here+'control',{method:'POST',headers:{cookie:good,origin,'sec-fetch-site':'same-origin',
+      'content-type':'application/json','content-length':Buffer.byteLength(body),'x-florr-instance-csrf':csrf,...extra},body});
+  };
+  const catalog={action:'catalog'};
+  assert.equal((await post(catalog,{cookie:forged})).code,403);
+  assert.equal((await post(catalog,{cookie:other})).code,403);
+  assert.equal((await post(catalog,{origin:'https://preview.example.test'})).code,403);
+  assert.equal((await post(catalog,{'sec-fetch-site':'cross-site'})).code,403);
+  assert.equal((await post(catalog,{'x-florr-instance-csrf':'none'})).code,403);
+  const remove={action:'remove-mobs',map:'garden',epoch,world:'1',mobs:[[1,3],[2,7]]};
+  const notice={action:'broadcast-notice',epoch,color:'#18aD22',message:'新服测试 🪴'};
+  for (const invalid of [{...catalog,target:'old'}, {action:'restart'}, {...remove,epoch:''},
+    {...remove,mobs:[[1,3],[1,3]]},{...remove,mobs:Array.from({length:101},(_,i)=>[i,1])},
+    {...notice,message:'\n'},{...notice,color:'blue'},{...notice,message:'x'.repeat(241)},
+    {action:'inventory',id:'1',epoch},{action:'set-talent-limit',epoch,expected:399,value:1000},
+    {action:'spawn-mob',epoch,map:'garden',type:1,rarity:0,x:12}])
+    assert.equal((await post(invalid)).code,400,JSON.stringify(invalid));
+  assert.deepEqual(issued,[]);
+  const data=await post(catalog);
+  assert.equal(data.code,200);
+  assert.equal(JSON.parse(data.body).secret,undefined);
+  assert.deepEqual(JSON.parse((await post(notice)).body),{recipients:2});
+  assert.deepEqual(JSON.parse((await post(remove)).body),{removed:2});
+  const inventory=JSON.parse((await post({action:'inventory',id:key,epoch})).body);
+  assert.deepEqual(inventory.items,[[119,8,20]]);
+  assert.equal(inventory.token,undefined);
+  assert.equal((await post({action:'set-drop-multiplier',expected:1,value:2,epoch})).code,409);
+  assert.equal(issued[1].message,notice.message);
+  assert.ok(pair.legacy.every(p=>p.path==='/api'&&p.body==='{"action":"catalog"}'));
+  pair.wrongBuild();
+  assert.equal((await post(remove)).code,503);
+  assert.equal(issued.length,5);
+});
+
+// Exercise the real candidate world and fresh SQLite settings without needing
+// the game client, the production service, or any player's actual credentials.
+test('candidate-native catalog, settings, map mutations, stale handles and loopback authentication',{
+  skip:!real.gateway,timeout:90000,
+},async t=>{
+  const {spawn:startProcess}=await import('node:child_process');
+  const {fileURLToPath}=await import('node:url');
+  const {mkdir,writeFile}=await import('node:fs/promises');
+  const {buildCandidateCatalog}=await import('../../tools/candidate/runtime-catalog.mjs');
+  const repo=fileURLToPath(new URL('../../',import.meta.url));
+  const temp=await mkdtemp(path.join(tmpdir(),'admin-preview-fixture-'));
+  t.after(()=>rm(temp,{recursive:true,force:true}));
+  const stage=path.join(temp,'stage'),storage=path.join(temp,'owner'),guests=path.join(temp,'guests');
+  for (const dir of [stage,storage,guests]) await mkdir(dir,{mode:0o700});
+  const generated=buildCandidateCatalog(await readFile(path.join(repo,'data/catalog/catalog.json')),
+    await readFile(path.join(repo,'data/candidates/cf6185d2-display-deltas.json')));
+  await writeFile(path.join(stage,'candidate-catalog.json'),generated);
+  for(const file of ['preview.html','bootstrap.js','client.js','client.wasm','latency.json','server-map-0.json',
+    ...Array.from({length:10},(_,i)=>'map-'+i+'.json')]) await writeFile(path.join(stage,file),'{}');
+  const launch=async()=>{
+    const child=startProcess(real.gateway,[repo,stage,'0',storage,guests],{
+      env:{...process.env,FLORR_CANDIDATE_ADMIN_TOKEN:token},stdio:['ignore','pipe','pipe']});
+    let error='';
+    child.stderr.on('data',b=>{error+=b;});
+    const stop=async()=>{if(child.exitCode===null&&child.signalCode===null){
+      const exited=once(child,'exit');child.kill();await exited;
+    }};
+    t.after(stop);
+    const url=await Promise.race([once(child.stdout,'data').then(([b])=>b.toString().trim()),
+      once(child,'exit').then(()=>{throw Error('Candidate fixture stopped: '+error);})]);
+    const port=Number(new URL(url).port);
+    const direct=(payload,extra={})=>raw(port,'/internal/admin/control',{method:'POST',headers:{
+      host:'localhost:'+port,'content-length':'0','x-florr-control':JSON.stringify(payload),
+      authorization:'Bearer '+token,...extra,
+    }});
+    const fixture=await fixtures(t,true);
+    const panel=await companion(t,{...fixture,candidatePort:port});
+    const status=JSON.parse((await raw(panel,here+'status',{headers:{cookie:good}})).body);
+    const post=async (data,code=200)=>{
+      const body=JSON.stringify(data);
+      const r=await raw(panel,here+'control',{method:'POST',body,headers:{cookie:good,origin,
+        'sec-fetch-site':'same-origin','content-type':'application/json','content-length':Buffer.byteLength(body),
+        'x-florr-instance-csrf':status.admission.csrf}});
+      assert.equal(r.code,code,data.action+' '+r.body.slice(0,80));
+      return JSON.parse(r.body);
+    };
+    return {stop,direct,post,fixture};
+  };
+  const worker=await launch();
+  const catalog={action:'catalog'};
+  assert.equal((await worker.direct(catalog,{authorization:'Bearer '+'b'.repeat(64)})).code,403);
+  assert.equal((await worker.direct(catalog,{origin:'https://external.invalid'})).code,403);
+  const base=await worker.post(catalog);
+  assert.equal(base.drop,1);
+  assert.equal(base.tp,399);
+  assert.ok(base.maps.includes('garden') && base.maps.includes('jungle'));
+  assert.ok(base.petals.find(p=>p.id===119)?.rarities.includes(8),'Reads new catalog including Fossil, not legacy catalog');
+  const {epoch}=base;
+  const mob=base.mobs.find(m=>m.sid==='ladybug'&&m.rarities.includes(0)) || base.mobs.find(m=>m.rarities.includes(0));
+  assert.ok(mob);
+  const spawn={action:'spawn-mob',epoch,type:mob.id,rarity:0,map:'garden'};
+  const a=(await worker.post(spawn)).mob,b=(await worker.post(spawn)).mob;
+  assert.equal(a.source,'admin');
+  assert.equal(b.type,mob.id);
+  const list=()=>worker.post({action:'list-mobs',epoch,map:spawn.map});
+  const {world,mobs}=await list();
+  const id=e=>[e.slot,e.generation];
+  const contains=(all,item)=>all.some(e=>e.slot===item.slot&&e.generation===item.generation);
+  assert.ok(contains(mobs,a)&&contains(mobs,b));
+  const remove={action:'remove-mobs',epoch,map:spawn.map,world,mobs:[id(a),id(b)]};
+  assert.equal((await worker.post({...remove,world:'5555555'},409)).error,'stale');
+  assert.equal((await worker.post({...remove,mobs:[id(a),[b.slot,b.generation+1]]},409)).error,'stale');
+  assert.ok(contains((await list()).mobs,a),'Stale second handle must not mutate first');
+  assert.deepEqual(await worker.post(remove),{removed:2});
+  assert.equal((await worker.post(remove,409)).error,'stale');
+  assert.equal(contains((await list()).mobs,a),false);
+  const rate={action:'set-drop-multiplier',epoch,expected:1,value:3};
+  assert.equal((await worker.post(rate)).value,3);
+  assert.equal((await worker.post(rate,409)).error,'stale');
+  assert.equal((await worker.post({action:'set-talent-limit',epoch,expected:399,value:600})).value,600);
+  const notice={action:'broadcast-notice',epoch,message:'新服模拟公告 🪴',color:'#d498bd'};
+  assert.deepEqual(await worker.post(notice),{recipients:0});
+  assert.equal((await worker.post(notice,429)).error,'cooldown');
+  assert.ok(worker.fixture.legacy.every(p=>p.path==='/api'&&p.body==='{"action":"catalog"}'));
+  await worker.stop();
+  const fresh=await launch();
+  const readback=await fresh.post(catalog);
+  assert.notEqual(readback.epoch,epoch);
+  assert.deepEqual([readback.drop,readback.tp],[3,600]);
+  assert.equal((await fresh.post(spawn,409)).error,'stale');
+  await fresh.stop();
 });

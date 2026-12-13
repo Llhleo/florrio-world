@@ -138,6 +138,9 @@ inline std::uint16_t map_resource_kind(std::string_view name) {
   if (name == "ant_hell") {
     return 7;
   }
+  if (name == "hel") {
+    return 16;  // Native resource, not selector 4 or discovery group map-5.
+  }
   if (name == "sewers") {
     return 17;
   }

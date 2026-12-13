@@ -252,6 +252,10 @@ if(BUILD_TESTING)
   target_link_libraries(world_combat_test PRIVATE world_core)
   target_compile_definitions(world_combat_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME world_combat COMMAND world_combat_test)
+  add_executable(world_allegiance_test tests/native/allegiance_test.cpp)
+  target_link_libraries(world_allegiance_test PRIVATE world_core)
+  target_compile_definitions(world_allegiance_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME world_allegiance COMMAND world_allegiance_test)
 
   add_executable(world_cf6185d2_mechanics_test tests/native/cf6185d2_mechanics_test.cpp)
   target_link_libraries(world_cf6185d2_mechanics_test PRIVATE world_server)
@@ -306,6 +310,15 @@ if(BUILD_TESTING)
     world_ocean_jungle_behavior_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
   )
   add_test(NAME world_ocean_jungle_behavior COMMAND world_ocean_jungle_behavior_test)
+
+  foreach(jungle_case IN ITEMS calibration petal shooter)
+    add_executable(world_jungle_${jungle_case}_test tests/native/jungle_${jungle_case}_test.cpp)
+    target_link_libraries(world_jungle_${jungle_case}_test PRIVATE world_core)
+    target_compile_definitions(
+      world_jungle_${jungle_case}_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    add_test(NAME world_jungle_${jungle_case} COMMAND world_jungle_${jungle_case}_test)
+  endforeach()
 
   add_executable(world_sewers_behavior_test tests/native/sewers_behavior_test.cpp)
   target_link_libraries(world_sewers_behavior_test PRIVATE world_core)

@@ -9,7 +9,7 @@ import struct
 
 APP_ID = 1128679504
 DB = "cf6185d2-preview.sqlite3"
-MAPS = {b"training_grounds", b"garden", b"desert", b"ocean", b"jungle", b"ant_hell", b"sewers", b"factory"}
+MAPS = {b"training_grounds", b"garden", b"desert", b"ocean", b"jungle", b"ant_hell", b"hel", b"sewers", b"factory"}
 
 
 def upgraded(actor: bytes) -> tuple[bytes, int]:

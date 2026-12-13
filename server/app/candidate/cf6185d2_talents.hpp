@@ -25,17 +25,19 @@ inline std::uint32_t full_tree_tp() {
     [](auto total,const auto& node){return total+node.cost;});
 }
 
-inline std::uint32_t owner_bonus_tp(std::uint32_t level,bool unlocked) {
-  if (!unlocked || level!=200) return 0;
+inline std::uint32_t owner_bonus_tp(std::uint32_t level,bool unlocked,std::uint32_t max_level_tp=399) {
+  if (level!=200) return 0;
   const auto earned=earned_tp(level);
-  return std::max(full_tree_tp(),earned)-earned;
+  // The native profile can grant a nonnegative bonus; it cannot subtract
+  // earned TP. Keep the previous full-tree guarantee for unlocked accounts.
+  return (unlocked ? full_tree_tp() : std::clamp(max_level_tp,earned,full_tree_tp()))-earned;
 }
 
 // A saved mask and a whole-tree switch share the same authority checks
 // as individual upgrades, including the owner's existing bonus (not client TP).
 inline std::optional<core::TalentSet> validated_talent_bits(
     const wire::candidate::cf6185d2::CandidateTalentBits& bits,
-    std::uint32_t level,bool owner_unlocked) {
+    std::uint32_t level,bool owner_unlocked,std::uint32_t max_level_tp=399) {
   core::TalentSet selected;
   std::uint32_t spent{};
   for (std::size_t id=0;id<bits.size()*8;++id) {
@@ -45,7 +47,7 @@ inline std::optional<core::TalentSet> validated_talent_bits(
     selected.insert(def->id);
     spent+=def->cost;
   }
-  if (spent>earned_tp(level)+owner_bonus_tp(level,owner_unlocked)) return {};
+  if (spent>earned_tp(level)+owner_bonus_tp(level,owner_unlocked,max_level_tp)) return {};
   for (const auto id:selected) {
     const auto& deps=core::talent_definition(id)->deps;
     if (!std::ranges::all_of(deps,[&](auto parent){return selected.contains(parent);})) return {};
@@ -59,14 +61,14 @@ inline std::optional<core::TalentSet> validated_talent_bits(
 // must both be idempotent.
 inline bool edit_talent(core::TalentSet& selected,
                         wire::candidate::cf6185d2::CandidateTalentObservation request,
-                        std::uint32_t level,bool owner_unlocked=false) {
+                        std::uint32_t level,bool owner_unlocked=false,std::uint32_t max_level_tp=399) {
   using Action=wire::candidate::cf6185d2::CandidateTalentObservation::Action;
   if (request.action==Action::reset) {
     selected.clear();
     return true;
   }
   if (request.action==Action::replace) {
-    auto replace=validated_talent_bits(request.bits,level,owner_unlocked);
+    auto replace=validated_talent_bits(request.bits,level,owner_unlocked,max_level_tp);
     if (!replace) return false;
     selected=std::move(*replace);
     return true;
@@ -81,7 +83,7 @@ inline bool edit_talent(core::TalentSet& selected,
     if (selected.contains(request.id)) return true;
     auto spent=node->cost;
     for (auto id:selected) spent+=core::talent_definition(id)->cost;
-    if (spent>earned_tp(level)+owner_bonus_tp(level,owner_unlocked)) return false;
+    if (spent>earned_tp(level)+owner_bonus_tp(level,owner_unlocked,max_level_tp)) return false;
     selected.insert(request.id);
   } else {
     selected.erase(request.id);

@@ -10,7 +10,7 @@ const directory = process.env.WORLD_CANDIDATE_ASSETS;
 const executablePath = process.env.WORLD_BROWSER;
 const decoder = process.env.WORLD_CANDIDATE_BOOTSTRAP_BINARY;
 const encoder = process.env.WORLD_CANDIDATE_MAP_BINARY;
-const cases = [ ['desert',2], ['ocean',3], ['jungle',4], ['sewers',17], ['ant_hell',7], ['factory',19], ['training_grounds',0] ];
+const cases = [ ['desert',2], ['ocean',3], ['jungle',4], ['sewers',17], ['ant_hell',7], ['hel',16], ['factory',19], ['training_grounds',0] ];
 const testOptions = {skip: !directory || !executablePath || !decoder || !encoder, timeout:45000};
 
 async function spawnPoint(map) {

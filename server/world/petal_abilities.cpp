@@ -51,6 +51,32 @@ core::Vec2 advance_orbit_spring(core::Vec2 position, core::Vec2 target, core::Ve
   return position;
 }
 
+core::Vec2 advance_pearl_leash(core::Vec2 position, core::Vec2 owner, core::Vec2 follow_target,
+                              core::Vec2& velocity, double dt) {
+  // Jungle-2 fits a 1.4 units/ms outward impulse inside 200. Outside 1000
+  // it instead uses the shared spring's saturated .035 units/ms^2 toward
+  // the rotating orbit target, followed by the same .992/ms drag.
+  // Keep the original 15--45 ms samples exact; normalize other caller step
+  // sizes around 30 ms so a host's tick rate cannot multiply the leash force.
+  const bool normalized = dt < .015 || dt > .045;
+  const auto count = normalized ? std::max(1, static_cast<int>(std::ceil(dt / .03))) : 1;
+  const double seconds = dt / count;
+  const double impulse = 1.4 * (normalized ? seconds / .03 : 1.0);
+  const double damping = std::pow(.992, seconds * 1000);
+  for (int index = 0; index < count; ++index) {
+    const auto offset = position - owner;
+    const double distance = offset.length();
+    const auto outward = core::normalized_or(offset, {1, 0}, 1e-9);
+    if (distance < 200) velocity += outward * impulse;
+    else if (distance > 1000)
+      velocity += core::normalized_or(follow_target - position, {-outward.x, -outward.y}, 1e-9) *
+                  (35 * seconds);
+    position += velocity * (125 * (1 - damping));
+    velocity = velocity * damping;
+  }
+  return position;
+}
+
 bool activation_satisfied(PetalActivation activation, const sim::PlayerRecord& player) {
   switch (activation) {
     case PetalActivation::attack:
@@ -132,7 +158,8 @@ void WorldInstance::update_petals(double dt) {
   core::QuadTree attraction_index(map_->bounds(), 16, 8);
   if (!petal_slots_.empty()) {
     for (const auto& [id, candidate] : profiles_) {
-      if (!is_hostile_mob_body(candidate) || candidate.health <= 0 || mob_underground(id)) {
+      if ((candidate.kind != EntityKind::mob && candidate.kind != EntityKind::player) ||
+          candidate.health <= 0 || mob_underground(id)) {
         continue;
       }
       if (const auto* body = store_.find(id); body && body->alive) {
@@ -510,7 +537,7 @@ void WorldInstance::update_petals(double dt) {
         behavior_value.ability != PetalAbility::radiation &&
         (behavior_value.ability != PetalAbility::heal_burst || slot.kind == Petal::fang) &&
         behavior_value.ability != PetalAbility::knockback &&
-        behavior_value.ability != PetalAbility::debuff_aura;
+        (behavior_value.ability != PetalAbility::debuff_aura || slot.kind == Petal::bur);
     if (attracted) {
       // LOCAL-FIT: 27*sqrt(radius/40) approximates Desert's acquisition
       // cutoffs at radii40/65/280/295/370/385 and the no-Lentil Sewers
@@ -523,6 +550,14 @@ void WorldInstance::update_petals(double dt) {
       core::Vec2 best_point{};
       core::EntityId best_target;
       bool found = false;
+      const auto attraction_ready = [&](core::EntityId target) {
+        if (slot.kind != Petal::glass) return true;
+        const auto cooldown = value->contact_cooldowns.find(target);
+        // Glass returns to orbit after hitting this mob, even with Lentil.
+        // Check the deadline here: contacts prune expired entries later in
+        // the tick, and an expired entry must not postpone reacquisition.
+        return cooldown == value->contact_cooldowns.end() || cooldown->second <= elapsed_;
+      };
       attraction_index.query(core::aabb_around(orbit_target, range), nearby_mobs);
       for (const auto entity_slot : nearby_mobs) {
         const auto* other = store_.find_slot(entity_slot);
@@ -531,7 +566,8 @@ void WorldInstance::update_petals(double dt) {
         }
         const auto* other_profile = profile(other->id);
         if (!other_profile || other_profile->health <= 0 ||
-            !is_hostile_mob_body(*other_profile) || mob_underground(other->id)) {
+            !enemy_body(player->account, *other_profile) || mob_underground(other->id) ||
+            !attraction_ready(other->id)) {
           continue;
         }
         const auto orbit_offset = orbit_target - other->position;
@@ -564,8 +600,9 @@ void WorldInstance::update_petals(double dt) {
       const auto* tracked = store_.find(value->attraction_target);
       const auto* tracked_profile = profile(value->attraction_target);
       if (!found && tracked && tracked->alive && tracked_profile &&
-          tracked_profile->health > 0 && is_hostile_mob_body(*tracked_profile) &&
-          !mob_underground(tracked->id) && value->attraction_until > elapsed_) {
+          tracked_profile->health > 0 && enemy_body(player->account, *tracked_profile) &&
+          !mob_underground(tracked->id) && attraction_ready(tracked->id) &&
+          value->attraction_until > elapsed_) {
         best_point = tracked->position;
         found = true;
       } else if (!found) {
@@ -633,13 +670,11 @@ void WorldInstance::update_petals(double dt) {
         double missing = missing_health(player->body, *owner_profile);
         if (missing > 0) heal_target = player->body;
         const double radius = behavior_value.param("searchRadius", 220);
-        const bool share_healing = map_->map_id() != "hel" && map_->map_id() != "rift" &&
-                                   !(flower_appearance(slot.owner_life) & 512u);
         for (const auto& [account, other] : players_.records()) {
           (void)account;
-          if (heal_target == player->body || !share_healing ||
+          if (heal_target == player->body ||
               other.phase != sim::PlayerPhase::alive || other.life == slot.owner_life ||
-              (flower_appearance(other.life) & 512u)) {
+              relation(player->account, account) != Relation::ally) {
             continue;
           }
           const auto* other_body = store_.find(other.body);
@@ -689,6 +724,33 @@ void WorldInstance::update_petals(double dt) {
       case PetalAbility::projectile:
       case PetalAbility::bouncing_projectile:
       case PetalAbility::multi_projectile: {
+        if (slot.kind == Petal::pearl) {
+          if (player->attack && slot.active_seconds + 1e-9 >= slot.activation_seconds) {
+            // This remains the equipped native type-32 petal, with the same
+            // HP and handle. Dropping it never starts a projectile TTL/reload.
+            if (slot.placed != slot.entity) {
+              slot.placed = slot.entity;
+              record("pearl-deployed", slot.entity, slot.owner_life, body->position);
+            }
+            // A deployed Pearl's far leash follows a rotating target.
+            // Jungle-2 measures radius 215 for this owner. Interpreting
+            // that as neutral + range bonuses is a numerical reconstruction;
+            // the recording does not expose the owner's talent allocation.
+            const auto follow_target = orbit_target +
+                core::Vec2{std::cos(slot.phase), std::sin(slot.phase)} *
+                (talents.reach + life_stats.attack_range_bonus);
+            body->position = advance_pearl_leash(body->position,
+                owner_profile->previous_position, follow_target, value->orbit_velocity, dt);
+          } else {
+            if (slot.placed == slot.entity) {
+              slot.placed = {};
+              record("pearl-return", slot.entity, slot.owner_life, body->position);
+            }
+            body->position =
+                advance_orbit_spring(body->position, orbit_target, value->orbit_velocity, dt);
+          }
+          break;
+        }
         const bool missile = slot.kind == Petal::missile || slot.kind == Petal::magic_missile ||
                              slot.kind == Petal::mecha_missile;
         if (missile) {
@@ -716,7 +778,7 @@ void WorldInstance::update_petals(double dt) {
           for (const auto& other : store_.snapshot()) {
             const auto* target_profile = profile(other.id);
             if (!target_profile || !other.alive || target_profile->health <= 0 ||
-                !is_hostile_mob_body(*target_profile) || mob_underground(other.id)) {
+                !enemy_body(player->account, *target_profile) || mob_underground(other.id)) {
               continue;
             }
             const auto desired = core::normalized_or(other.position - body->position, aim, 1e-9);
@@ -1031,7 +1093,8 @@ void WorldInstance::update_petals(double dt) {
               continue;
             }
             // Only Monstera shares this passive healing with nearby flowers.
-            if (slot.kind != Petal::monstera && other.life != slot.owner_life) {
+            if (other.life != slot.owner_life && (slot.kind != Petal::monstera ||
+                relation(player->account, account) != Relation::ally)) {
               continue;
             }
             const auto* other_body = store_.find(other.body);
@@ -1144,6 +1207,7 @@ void WorldInstance::update_petals(double dt) {
         double nearest = behavior_value.param("searchRadius", 220);
         for (const auto& [account, other] : players_.records()) {
           if (other.phase != sim::PlayerPhase::dead || !other.controller.valid() ||
+              relation(player->account, account) != Relation::ally ||
               unrevivable_until_[account] > elapsed_) {
             continue;
           }
@@ -1234,6 +1298,7 @@ void WorldInstance::update_petals(double dt) {
             const auto* ally_body = store_.find(ally.body);
             const auto* ally_profile = profile(ally.body);
             if (ally.phase == sim::PlayerPhase::alive && ally_body && ally_profile &&
+                relation(player->account, account) == Relation::ally &&
                 ally_profile->status.burrow_until <= elapsed_ &&
                 (ally_body->position - owner->position).length() < search_radius &&
                 ally_profile->status.shield < lowest_shield) {
@@ -1444,6 +1509,12 @@ void WorldInstance::update_petals(double dt) {
           (target->kind != EntityKind::mob && target->kind != EntityKind::player)) {
         continue;
       }
+      // Uranium retains its documented self damage and reduced other-flower
+      // damage; it must not hurt friendly summons or bypass neutral PvP gates.
+      if (target->kind == EntityKind::mob && !enemy_body(value->owner, *target)) continue;
+      if (target->kind == EntityKind::player &&
+          relation(value->owner, target->owner) != Relation::ally &&
+          !opposed(value->owner, *target)) continue;
       const double distance = (other->position - body->position).length();
       if (distance >= value->effect_radius) {
         continue;

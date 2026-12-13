@@ -198,6 +198,9 @@ void WorldInstance::resolve_body_collisions(double dt) {
   entity_index_.clear();
   auto brain = mob_brains_.cbegin();
   for (auto& [id, value] : profiles_) {
+    // Glass still participates in swept damage contacts, but its shard passes
+    // through bodies without receiving impulses or projecting out of them.
+    if (value.kind == EntityKind::petal && value.petal == Petal::glass) continue;
     const bool body_solid = solid(value);
     if (!body_solid && !(value.kind == EntityKind::petal && (value.orbit || value.web_flight)) &&
         !(value.kind == EntityKind::projectile && value.lifetime > 0 &&
@@ -328,10 +331,11 @@ void WorldInstance::resolve_body_collisions(double dt) {
       auto& b = *right.profile;
       if (left.underground != right.underground || (!left.dynamic && !right.dynamic)) continue;
       if (a.owner.valid() && a.owner == b.owner) continue;
-      // The current world is PvE. Players' summons and allied mobs pass
-      // through other friendly bodies, while two flowers still collide.
-      if ((left.allied_mob && (right.allied_mob || b.kind == EntityKind::player)) ||
-          (right.allied_mob && a.kind == EntityKind::player)) continue;
+      // Friendly summons phase through allied and protected bodies. Two
+      // ordinary flowers retain their existing non-damaging push.
+      if (((left.allied_mob && (right.allied_mob || b.kind == EntityKind::player)) ||
+           (right.allied_mob && a.kind == EntityKind::player)) &&
+          !opposed(a.owner, b)) continue;
       // Native en_US/changelog.txt, February 6th 2025: Sandstorms phase
       // through non-flower entities while retaining their contact damage.
       if ((a.mob == Mob::sandstorm && b.kind != EntityKind::player) ||
@@ -351,7 +355,9 @@ void WorldInstance::resolve_body_collisions(double dt) {
         if (effect.hostile) {
           return is_friendly_target_body(target) && target.kind != EntityKind::projectile;
         }
-        return effect.owner.valid() && is_hostile_mob_body(target);
+        return effect.owner.valid() &&
+               (enemy_body(effect.owner, target) ||
+                (is_friendly_target_body(target) && opposed(effect.owner, target)));
       };
       if ((!solid(a) || !solid(b)) && !hits(a, b) && !hits(b, a)) continue;
       if (a.projectile_source == right.body->id || b.projectile_source == left.body->id ||
@@ -451,8 +457,9 @@ std::uint32_t WorldInstance::flower_appearance(core::LifeId life) const {
   // Frozen f874 -> f633 uses component 1 +12, independently of the loadout
   // descriptors. f633's factories identify these masks (e.g. 4 -> type 17,
   // 16 -> type 43, 16384 -> type 100). See combat-projection.md.
-  if (petals_disabled(life)) return 0;
-  std::uint32_t flags = 0;
+  const auto* player = players_.find_life(life);
+  std::uint32_t flags = player && corrupted_.contains(player->account) ? 512u : 0u;
+  if (petals_disabled(life)) return flags;
   for (const auto& slot : petal_slots_) {
     if (slot.owner_life != life || !petal_enabled(slot)) {
       continue;

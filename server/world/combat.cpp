@@ -237,7 +237,7 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
         result.max_health_bonus += attribute("flower_health", 0);
         break;
       case Petal::relic:
-        result.max_health_bonus += attribute("flower_health_perc", 0) * 100.0;
+        health_multiplier *= 1 + attribute("flower_health_perc", 0);
         break;
       case Petal::faster:
         result.orbit_speed_multiplier += attribute("rotation_speed", 0);
@@ -400,7 +400,7 @@ void WorldInstance::provoke_mobs(core::EntityId source, core::AccountId owner, c
     if ((body->position - position).length() > radius) {
       continue;
     }
-    if (!brain.behavior) {
+    if (!brain.behavior || !is_hostile_mob_body(*mob)) {
       continue;
     }
     const bool gated =
@@ -638,10 +638,12 @@ void WorldInstance::update_projectiles(double dt) {
         continue;
       }
       if (const auto* owner = profile(value.projectile_source);
-          owner && owner->mob == Mob::hornet) {
+          owner && (owner->mob == Mob::hornet || owner->mob == Mob::wasp)) {
         if (value.projectile_age > 0) {
           value.projectile_offset = {-owner->radius * 47.0 / 30.0, 0};
         }
+        value.projectile_age += dt;
+      } else if (value.native_projectile_type == 7) {
         value.projectile_age += dt;
       }
       const double angle = std::atan2(source->facing.y, source->facing.x);
@@ -656,7 +658,11 @@ void WorldInstance::update_projectiles(double dt) {
     if (!value.owner_life.valid() && !value.hostile) {
       continue;  // display fixture
     }
-    if (value.native_projectile_type == 2 || value.native_projectile_type == 3) {
+    const double flight_age = value.projectile_age;
+    const bool native_launch_clock = value.native_projectile_type == 2 ||
+        value.native_projectile_type == 3 || value.native_projectile_type == 6 ||
+        value.native_projectile_type == 7;
+    if (native_launch_clock) {
       // Release is observed at this step's time; the three-second TTL starts
       // there even though the launch interval already advances its position.
       if (value.projectile_age > 0) value.lifetime -= dt;
@@ -683,7 +689,7 @@ void WorldInstance::update_projectiles(double dt) {
           continue;
         }
         const bool candidate = value.hostile ? is_friendly_target_body(*other_profile)
-                                             : is_hostile_mob_body(*other_profile);
+                                             : enemy_body(value.owner, *other_profile);
         if (!candidate) {
           continue;
         }
@@ -702,26 +708,47 @@ void WorldInstance::update_projectiles(double dt) {
     }
     body->facing = core::normalized_or(value.velocity, body->facing, 1e-9);
     value.previous_position = body->position;
-    if (value.projectile_curve_amplitude > 0 && value.projectile_heading.squared_length() > 0) {
+    const bool wasp_flight = value.native_projectile_type == 7 &&
+        value.projectile_curve_amplitude > 0 && value.projectile_cruise_speed > 0;
+    if (!wasp_flight && value.projectile_curve_amplitude > 0 &&
+        value.projectile_heading.squared_length() > 0) {
       const double angle = value.projectile_curve_amplitude *
-          std::sin(value.projectile_curve_frequency * (value.projectile_age + dt * 0.5));
+          std::sin(value.projectile_curve_frequency * (flight_age + dt * 0.5));
       const double speed = value.velocity.length();
       value.velocity = core::Vec2{
           value.projectile_heading.x * std::cos(angle) - value.projectile_heading.y * std::sin(angle),
           value.projectile_heading.x * std::sin(angle) + value.projectile_heading.y * std::cos(angle)} * speed;
-      value.projectile_age += dt;
+      if (!native_launch_clock) value.projectile_age += dt;
       body->facing = core::normalized_or(value.velocity, body->facing, 1e-9);
     }
-    if (value.projectile_speed_response > 0 && value.projectile_cruise_speed > 0) {
+    if (wasp_flight) {
+      // Jungle/Jungle-2: the curved 600-unit drive and straight 1400-unit
+      // launch boost are independent vectors. The loading clock supplies the
+      // curve phase; release itself retains the straight launch heading.
+      const double angle = flight_age == 0 ? 0 : value.projectile_curve_amplitude *
+          std::sin(value.projectile_curve_phase + value.projectile_curve_frequency * flight_age);
+      const auto heading = core::Vec2{
+          value.projectile_heading.x * std::cos(angle) - value.projectile_heading.y * std::sin(angle),
+          value.projectile_heading.x * std::sin(angle) + value.projectile_heading.y * std::cos(angle)};
+      const auto drive = heading * value.projectile_cruise_speed;
+      body->facing = core::normalized_or(drive + value.petal_projectile_inertia,
+                                         value.projectile_heading, 1e-9);
+      const double decay = std::pow(.992, dt * 1000);
+      body->position += drive * dt + value.petal_projectile_inertia * (.125 * (1 - decay));
+      value.petal_projectile_inertia = value.petal_projectile_inertia * decay;
+      value.velocity = drive + value.petal_projectile_inertia;
+    } else if (value.projectile_speed_response > 0 && value.projectile_cruise_speed > 0) {
       const double response = value.projectile_speed_response;
       const double speed = value.velocity.length();
       const auto heading = core::normalized_or(value.velocity, body->facing, 1e-9);
       const double cruise = value.projectile_cruise_speed;
-      const bool hornet = value.native_projectile_type == 2;
-      const double decay = hornet ? std::pow(0.992, dt * 1000) : std::exp(-response * dt);
-      // Garden-3 independently resolves the native .992/ms retention and
-      // 125ms travel kernel for Hornet's 1400-unit launch boost.
-      const double travel = hornet ? 0.125 * (1 - decay) : (1 - decay) / response;
+      const bool native_boost = value.native_projectile_type == 2 ||
+                                value.native_projectile_type == 6 ||
+                                value.native_projectile_type == 7;
+      const double decay = native_boost ? std::pow(0.992, dt * 1000) : std::exp(-response * dt);
+      // Garden-3 Hornet and Jungle-2 Mantis independently resolve the native
+      // .992/ms retention and 125ms kernel for their 1400-unit launch boost.
+      const double travel = native_boost ? 0.125 * (1 - decay) : (1 - decay) / response;
       body->position += heading * (cruise * dt + (speed - cruise) * travel);
       value.velocity = heading * (cruise + (speed - cruise) * decay);
     } else {
@@ -769,7 +796,7 @@ bool WorldInstance::spawn_lightning(core::EntityId source, core::AccountId owner
       }
       const bool missile = target->kind == EntityKind::projectile || target->native_projectile_type;
       const bool candidate = owner.valid()
-                                 ? is_hostile_mob_body(*target) || (missile && target->hostile)
+                                 ? enemy_body(owner, *target) || (missile && target->hostile)
                                  : (is_friendly_target_body(*target) ||
                                     (missile && target->owner.valid()));
       if (!candidate || target->health <= 0 ||
@@ -792,7 +819,7 @@ bool WorldInstance::spawn_lightning(core::EntityId source, core::AccountId owner
       if (first && first->alive && target && target->health > 0 &&
           !(target->kind == EntityKind::mob &&
             behavior(target->mob).mechanic("immuneMobEffects", 0) != 0) &&
-          (owner.valid() ? is_hostile_mob_body(*target) : is_friendly_target_body(*target))) {
+          (owner.valid() ? enemy_body(owner, *target) : is_friendly_target_body(*target))) {
         best = first_target;
       }
     }
@@ -906,7 +933,7 @@ void WorldInstance::refresh_web_slow() {
           (other->position - body->position).length() > radius + target->radius) continue;
       if (auto* head = profile(target->health_owner)) target = head;
       if (target->kind != EntityKind::mob && target->kind != EntityKind::player) continue;
-      if (web.hostile ? !is_friendly_body(*target) : !is_hostile_mob_body(*target)) continue;
+      if (web.hostile ? !is_friendly_body(*target) : !enemy_body(web.owner, *target)) continue;
       if (target->kind == EntityKind::mob) {
         const auto& rules = behavior(target->mob);
         if (rules.mechanic("immuneMobEffects", 0) != 0 || rules.defends(MobDefenseKind::immune_web))
@@ -966,7 +993,7 @@ void WorldInstance::update_ground_petals(double dt) {
       }
       if (auto* head = profile(target->health_owner)) target = head;
       if (target->kind != EntityKind::mob && target->kind != EntityKind::player) return;
-      if (value.hostile ? !is_friendly_body(*target) : !is_hostile_mob_body(*target)) return;
+      if (value.hostile ? !is_friendly_body(*target) : !enemy_body(value.owner, *target)) return;
       if (target->kind == EntityKind::mob) {
         if (behavior(target->mob).mechanic("immuneMobEffects", 0) != 0) return;
         const auto found = mob_brains_.find(other.id);
@@ -1070,9 +1097,70 @@ void WorldInstance::explode_petal(core::EntityId entity, EntityProfile& petal,
   record("petal-explode", entity, petal.owner_life, position, count, "explode");
 }
 
+void WorldInstance::refresh_allegiance() {
+  corrupted_.clear();
+  // Only active, equipped slots count. The effect is not tied to a collidable
+  // petal or cooldown. A suppressed slot in a shortcut must not cure its owner.
+  for (const auto& slot : petal_slots_) {
+    if (slot.kind != Petal::corruption || !petal_enabled(slot)) continue;
+    const auto* player = players_.find_life(slot.owner_life);
+    if (!player || player->phase != sim::PlayerPhase::alive) continue;
+    corrupted_.insert(player->account);
+    if (slot.rarity < Rarity::eternal) continue;
+    const auto* body = store_.find(player->body);
+    if (!body) continue;
+    // Native tooltip confirms Eternal aura, but no distance. This is a local
+    // tuning value, not a server measurement. Never chain the aura through peers.
+    const double radius = petal_behavior(slot.kind).param("corruptionRadius", 600);
+    for (const auto& [account, other] : players_.records()) {
+      const auto* nearby = store_.find(other.body);
+      if (nearby && other.phase == sim::PlayerPhase::alive &&
+          (nearby->position - body->position).squared_length() <= radius * radius)
+        corrupted_.insert(account);
+    }
+  }
+}
+
+WorldInstance::Relation WorldInstance::relation(core::AccountId a, core::AccountId b) const {
+  if (a == b) return Relation::ally;
+  const bool ca = corrupted_.contains(a), cb = corrupted_.contains(b);
+  // An ownerless friendly body (Digger) is part of the normal PvE side.
+  if (!a.valid() || !b.valid()) return ca || cb ? Relation::enemy : Relation::ally;
+  if (map_->map_id() == "hel" || map_->map_id() == "rift") return Relation::enemy;
+  if (!ca && !cb) return Relation::ally;
+  // A low-level bystander can neither hurt nor be hurt by a corrupted player.
+  if ((!ca && player_level(a) < 20) || (!cb && player_level(b) < 20))
+    return Relation::neutral;
+  return Relation::enemy;
+}
+
+bool WorldInstance::opposed(core::AccountId source, const EntityProfile& target) const {
+  if (!is_friendly_body(target) || relation(source, target.owner) != Relation::enemy)
+    return false;
+  // Both directions, including indirect attacks. A protected owner cannot use
+  // summons or projectiles to attack a player from inside spawn protection.
+  const auto available = [&](core::AccountId account) {
+    if (!account.valid()) return true;
+    const auto* player = players_.find_account(account);
+    const auto* flower = player ? profile(player->body) : nullptr;
+    const auto* body = player ? store_.find(player->body) : nullptr;
+    return flower && body && player->phase == sim::PlayerPhase::alive &&
+           elapsed_ + 1e-9 >= flower->status.spawn_protected_until &&
+           elapsed_ >= flower->status.burrow_until && !map_->shortcut(body->position) &&
+           !map_->petals_disabled(body->position);
+  };
+  return available(source) && available(target.owner);
+}
+
+bool WorldInstance::enemy_body(core::AccountId source, const EntityProfile& target) const {
+  return is_hostile_mob_body(target) ||
+         ((target.kind == EntityKind::player || target.kind == EntityKind::mob) &&
+          opposed(source, target));
+}
+
 bool WorldInstance::is_allied_mob_body(const EntityProfile& profile) const {
   return profile.kind == EntityKind::mob &&
-         (profile.owner.valid() ||
+         (is_friendly_body(profile) ||
           (catalog_ && profile.mob != Mob::none &&
            catalog_->mob_behavior(profile.mob).aggro == MobAggro::ally));
 }
@@ -1141,7 +1229,7 @@ void WorldInstance::resolve_contacts(double dt) {
         (first_profile->petal == Petal::missile || first_profile->petal == Petal::magic_missile ||
          first_profile->petal == Petal::mecha_missile || first_profile->petal == Petal::blueberries);
     const bool player = first_profile->kind == EntityKind::player;
-    const bool summon = first_profile->kind == EntityKind::mob && first_profile->owner.valid();
+    const bool summon = first_profile->kind == EntityKind::mob && is_friendly_body(*first_profile);
     if (!orbiting_petal && !ground_pollen && !ground_honey && !ground_uranium &&
         !projectile && !player && !summon) {
       continue;
@@ -1223,7 +1311,17 @@ void WorldInstance::resolve_contacts(double dt) {
       }
 
       bool valid_target{};
-      if (ground_pollen || ground_honey || ground_uranium) {
+      // A PvE pair (petal/summon against a wild mob) needs an explicit
+      // retaliation. In PvP each side has its OWN attacking pass. Never run
+      // the PvE rebound or multi-hit mob loop again for these pairs.
+      const bool opposing_side = !hostile_projectile && !first_profile->hostile &&
+          (first_profile->owner.valid() || summon) && is_friendly_target_body(*second_profile) &&
+          opposed(first_profile->owner, *second_profile);
+      if (opposing_side) {
+        valid_target = second_profile->health > 0 && !second_profile->native_web &&
+                       second_profile->petal != Petal::corruption &&
+                       first_profile->petal != Petal::corruption;
+      } else if (ground_pollen || ground_honey || ground_uranium) {
         valid_target = first_profile->hostile
                            ? is_friendly_target_body(*second_profile)
                            : is_hostile_mob_body(*second_profile) ||
@@ -1236,7 +1334,7 @@ void WorldInstance::resolve_contacts(double dt) {
         if (second_profile->kind == EntityKind::player) {
           valid_target = true;
         }
-      } else if (first_profile->owner.valid() || player || orbiting_petal) {
+      } else if (summon || first_profile->owner.valid() || player || orbiting_petal) {
         // Mounted seeds/missiles have their own HP, just like released shots.
         // Keeping them out of the attacking-projectile pass must not exclude
         // them from ordinary flower, petal and interceptor damage.
@@ -1245,7 +1343,7 @@ void WorldInstance::resolve_contacts(double dt) {
                         second_profile->health > 0 && !second_profile->native_web);
         if ((summon || summon_projectile) && valid_target && second_profile->mob != Mob::none) {
           const auto allegiance = catalog_->mob_behavior(second_profile->mob).aggro;
-          valid_target = allegiance != MobAggro::npc;
+          valid_target = allegiance != MobAggro::npc && !summon_excluded(second_profile->mob);
         }
       }
       if (!valid_target) {
@@ -1314,9 +1412,9 @@ void WorldInstance::resolve_contacts(double dt) {
       // Keep the private projectile exchanges; normal orbiting petals also
       // trade up to ten hits per tick, alternating recharge/remaining health.
       // Glass's explicit cooldown and ground effects stay single-hit.
-      const bool exchange = petal_projectile ||
+      const bool exchange = !opposing_side && (petal_projectile ||
           (orbiting_petal && first_profile->petal != Petal::glass &&
-           second_profile->kind == EntityKind::mob);
+           second_profile->kind == EntityKind::mob));
       hit.amount = exchange ? -damage : -contact_damage(*first_profile, damage);
       if (exchange) { hit.contact_petal = first->id; hit.contact_mob = second->id; }
       hit.kind = first_profile->petal == Petal::mjolnir || first_profile->petal == Petal::blueberries ? DamageKind::lightning : DamageKind::physical;
@@ -1378,7 +1476,7 @@ void WorldInstance::resolve_contacts(double dt) {
         lightning_hits.push_back(second->id);
       }
 
-      if (!projectile || petal_projectile) {
+      if (!opposing_side && (!projectile || petal_projectile)) {
         if (second_profile->kind == EntityKind::mob ||
             (petal_projectile && second_profile->kind == EntityKind::projectile) ||
             (ground_pollen && second_profile->damage > 0)) {
@@ -1545,6 +1643,51 @@ void WorldInstance::apply_health_changes() {
                      return left.amount < right.amount;
                    });
   std::vector<DamageEvent> followups;
+  // Relic is a link, not an indiscriminate redirect to everyone in sight.
+  // Native tabs, ordinary and Eternal wearers share a bounded, non-transitive
+  // team link. Wild termites are never on a flower's side.
+  std::set<core::LifeId> psionic_players;
+  std::vector<core::LifeId> relic_auras;
+  if (std::ranges::any_of(changes, [](const auto& change) {
+        return change.amount < 0 && !change.psionic_shared;
+      })) {
+    for (const auto& slot : petal_slots_) {
+      if (slot.kind != Petal::relic || !petal_enabled(slot) || petals_disabled(slot.owner_life))
+        continue;
+      psionic_players.insert(slot.owner_life);
+      if (slot.rarity >= Rarity::eternal) relic_auras.push_back(slot.owner_life);
+    }
+  }
+  const auto allied = [&](const EntityProfile& first, const EntityProfile& second) {
+    if (!first.owner.valid() || !second.owner.valid())
+      return !first.owner.valid() && !second.owner.valid();
+    return relation(first.owner, second.owner) == Relation::ally;
+  };
+  for (const auto aura_life : relic_auras) {
+    const auto* source = players_.find_life(aura_life);
+    const auto* source_body = source ? store_.find(source->body) : nullptr;
+    const auto* source_profile = source ? profile(source->body) : nullptr;
+    if (!source_body || !source_profile || source_profile->health <= 0) continue;
+    for (const auto& [account, player] : players_.records()) {
+      (void)account;
+      const auto* body = store_.find(player.body);
+      const auto* candidate = profile(player.body);
+      if (player.phase == sim::PlayerPhase::alive && body && candidate &&
+          candidate->health > 0 && allied(*source_profile, *candidate) &&
+          (body->position - source_body->position).squared_length() <= 2000 * 2000)
+        psionic_players.insert(player.life);
+    }
+  }
+  bool indexed_psionics = false;
+  const auto index_psionics = [&] {
+    if (!indexed_psionics) { rebuild_index(false); indexed_psionics = true; }
+  };
+  std::vector<std::size_t> psionic_candidates;
+  std::vector<core::EntityId> psionic_neighbors;
+  const auto connected = [&](const EntityProfile& candidate) {
+    return candidate.kind == EntityKind::mob ? is_psionic_mob(candidate.mob)
+         : candidate.kind == EntityKind::player && psionic_players.contains(candidate.owner_life);
+  };
   // Different poison sources in the same interval share each Lotus's finite
   // DPS budget. Cotton and Lotus are visited in active-loadout order below.
   std::map<std::tuple<core::EntityId, std::size_t, double>, double> lotus_budgets;
@@ -1618,7 +1761,9 @@ void WorldInstance::apply_health_changes() {
                  "immune-lightning", change.attacker, change.owner, change.attacker_life);
           continue;
         }
-        if (defense.defends(MobDefenseKind::damage_mitigation)) {
+        // Older catalogs modeled the termite link as flat 98% mitigation.
+        // Never stack that placeholder on top of the actual shared damage.
+        if (!is_psionic_mob(value->mob) && defense.defends(MobDefenseKind::damage_mitigation)) {
           auto& state = brain->second;
           const auto& rarity_rules = mob_definition(value->mob).rarities[value->rarity];
           const auto attribute = [&](std::string_view key, double fallback) {
@@ -1685,6 +1830,49 @@ void WorldInstance::apply_health_changes() {
         record("damage-dodged", target->id, target->life, target->position, 0, "evasion",
                change.attacker, change.owner, change.attacker_life);
         continue;
+      }
+    }
+
+    // Connection transfers damage, not the hit's debuffs or a second chain.
+    // Split before each recipient's armor, Sponge and other absorption. The
+    // explicit marker prevents cycles even when several wearers overlap.
+    if (change.amount < 0 && !change.psionic_shared && connected(*value) &&
+        change.cause != "sponge-repayment" && change.cause != "sponge-destroyed" &&
+        change.cause != "salt-reflect") {
+      const double radius = value->kind == EntityKind::mob
+          ? behavior(value->mob).mechanic("psionicRadius", 2000) : 2000;
+      psionic_neighbors.clear();
+      index_psionics();
+      entity_index_.query(core::aabb_around(target->position, radius), psionic_candidates);
+      for (const auto slot : psionic_candidates) {
+        const auto* other = store_.find_slot(slot);
+        const auto* candidate = other ? profile(other->id) : nullptr;
+        if (!other || other->id == target->id || !other->alive || !candidate ||
+            candidate->health <= 0 || !connected(*candidate) || !allied(*value, *candidate) ||
+            (other->position - target->position).squared_length() > radius * radius) continue;
+        psionic_neighbors.push_back(other->id);
+      }
+      if (!psionic_neighbors.empty()) {
+        change.amount /= static_cast<double>(psionic_neighbors.size() + 1);
+        for (const auto other : psionic_neighbors) {
+          DamageEvent split;
+          split.target = other;
+          split.attacker = change.attacker;
+          split.owner = change.owner;
+          split.attacker_life = change.attacker_life;
+          split.amount = change.amount;
+          split.kind = change.kind;
+          split.cause = change.cause;
+          split.armor_pierce = change.armor_pierce;
+          split.lifesteal = change.lifesteal;
+          split.interval_seconds = change.interval_seconds;
+          split.interval_start = change.interval_start;
+          split.projectile_attack = change.projectile_attack;
+          split.psionic_shared = true;
+          followups.push_back(split);
+        }
+        record("psionic-split", target->id, target->life, target->position, -change.amount,
+               "connection", change.attacker, change.owner, change.attacker_life);
       }
     }
 
@@ -1797,7 +1985,7 @@ void WorldInstance::apply_health_changes() {
           continue;
         }
         if (sponge_repayment || change.kind == DamageKind::poison ||
-            change.cause == "relic-split" || change.cause == "salt-reflect") continue;
+            change.cause == "salt-reflect") continue;
         const auto* rules = definition_for_rarity(slot.kind, slot.rarity);
         const double period = rules && rules->attributes.contains("period")
             ? rules->attributes.at("period") : 3.0;
@@ -1813,53 +2001,6 @@ void WorldInstance::apply_health_changes() {
         record("damage-absorbed", slot.entity, target->life, petal_body->position, absorbed,
                "absorb", change.attacker, change.owner, change.attacker_life);
         break;
-      }
-      // Relic splits part of the hit across nearby flowers.
-      if (change.cause != "relic-split") {
-        bool has_relic = false;
-        for (const auto& slot : petal_slots_) {
-          if (slot.owner_life != target->life || slot.kind != Petal::relic ||
-              !petal_enabled(slot)) {
-            continue;
-          }
-          if (slot.entity.valid() && store_.find(slot.entity)) {
-            has_relic = true;
-          }
-        }
-        if (has_relic) {
-          std::vector<const sim::Body*> nearby;
-          for (const auto& [account, other] : players_.records()) {
-            (void)account;
-            if (other.phase != sim::PlayerPhase::alive || other.body == target->id) {
-              continue;
-            }
-            const auto* other_body = store_.find(other.body);
-            if (!other_body) {
-              continue;
-            }
-            if ((other_body->position - target->position).length() > 2000) {
-              continue;
-            }
-            nearby.push_back(other_body);
-          }
-          if (!nearby.empty()) {
-            const double share = amount / static_cast<double>(nearby.size() + 1);
-            amount = share;
-            for (const auto* other : nearby) {
-              DamageEvent split;
-              split.target = other->id;
-              split.attacker = change.attacker;
-              split.owner = change.owner;
-              split.attacker_life = change.attacker_life;
-              split.amount = -share;
-              split.kind = change.kind;
-              split.cause = "relic-split";
-              followups.push_back(split);
-            }
-            record("relic-split", target->id, target->life, target->position, share, "relic",
-                   change.attacker, change.owner, change.attacker_life);
-          }
-        }
       }
       // Nazar absorbs almost all of a hit while it has charges.
       for (auto& slot : petal_slots_) {
@@ -1982,7 +2123,11 @@ void WorldInstance::apply_health_changes() {
                change.attacker, change.owner, change.attacker_life);
       }
     }
-    if (value->kind == EntityKind::mob && amount > 0 && change.owner.valid()) {
+    const auto* friendly_attacker = profile(change.attacker);
+    const bool digger_attack = friendly_attacker && friendly_attacker->mob == Mob::digger &&
+        friendly_attacker->kind == EntityKind::mob && friendly_attacker->health > 0 &&
+        store_.find(change.attacker) && store_.find(change.attacker)->alive;
+    if (value->kind == EntityKind::mob && amount > 0 && (change.owner.valid() || digger_attack)) {
       const auto found = mob_brains_.find(target->id);
       if (found != mob_brains_.end() && found->second.behavior) {
         auto& brain = found->second;
@@ -2009,7 +2154,8 @@ void WorldInstance::apply_health_changes() {
             owner_profile->health > 0;
         const bool owner_targetable = current_owner &&
             owner_profile->status.spawn_protected_until <= elapsed_ + 1e-9;
-        core::EntityId provoker = owner_targetable ? owner->body : core::EntityId{};
+        core::EntityId provoker = owner_targetable ? owner->body
+                                     : digger_attack ? change.attacker : core::EntityId{};
         if (current_owner) {
           const auto* attacker = store_.find(change.attacker);
           const auto* attacker_profile = profile(change.attacker);
@@ -2034,6 +2180,22 @@ void WorldInstance::apply_health_changes() {
               child_brain->second.provoked = true;
               child_brain->second.memory_until = elapsed_ + aggro_memory_seconds;
               child_brain->second.target = provoker;
+            }
+          }
+        }
+        if (provoker.valid() && value->mob == Mob::termite_egg) {
+          index_psionics();
+          entity_index_.query(core::aabb_around(target->position, 2000), psionic_candidates);
+          for (const auto slot : psionic_candidates) {
+            const auto* other = store_.find_slot(slot);
+            const auto* candidate = other ? profile(other->id) : nullptr;
+            if (!other || !candidate || !other->alive || candidate->health <= 0 ||
+                candidate->owner.valid() || !is_psionic_mob(candidate->mob) ||
+                (other->position - target->position).squared_length() > 2000 * 2000) continue;
+            if (const auto child = mob_brains_.find(other->id); child != mob_brains_.end()) {
+              child->second.aggro = child->second.provoked = true;
+              child->second.target = provoker;
+              child->second.memory_until = elapsed_ + aggro_memory_seconds;
             }
           }
         }
@@ -2185,6 +2347,25 @@ void WorldInstance::apply_health_changes() {
         apply_damage(heal);
       }
     }
+    if (value->kind == EntityKind::mob && !change.owner.valid() && digger_attack) {
+      auto credit = contributions_[change.attacker];
+      if (const auto source = mob_brains_.find(change.attacker); source != mob_brains_.end()) {
+        if (const auto parent = contributions_.find(source->second.summoner);
+            parent != contributions_.end()) {
+          for (const auto& [account, contribution] : parent->second)
+            credit[account] = std::max(credit[account], contribution);
+        }
+      }
+      double total = 0;
+      for (const auto& [account, contribution] : credit) {
+        (void)account;
+        total += contribution;
+      }
+      if (total > 0) {
+        for (const auto& [account, contribution] : credit)
+          contributions_[change.target][account] += -applied * contribution / total;
+      }
+    }
     if (change.lifesteal > 0 && change.attacker.valid()) {
       const double healed = -applied * change.lifesteal;
       if (healed > 0) {
@@ -2317,6 +2498,23 @@ void WorldInstance::settle_deaths() {
       }
     }
 
+    if (value->mob == Mob::digger && found != mob_brains_.end()) {
+      if (const auto parent = contributions_.find(found->second.summoner);
+          parent != contributions_.end()) {
+        for (const auto& [account, contribution] : parent->second)
+          contributions_[id][account] = std::max(contributions_[id][account], contribution);
+      }
+    }
+    if (found != mob_brains_.end()) {
+      if (const auto credit = contributions_.find(id); credit != contributions_.end()) {
+        for (const auto child : found->second.summons) {
+          if (const auto* dependent = profile(child); dependent && dependent->mob == Mob::digger) {
+            for (const auto& [account, contribution] : credit->second)
+              contributions_[child][account] = std::max(contributions_[child][account], contribution);
+          }
+        }
+      }
+    }
     const auto damage = last_damage_.find(id);
     const auto detail = damage == last_damage_.end() ? DamageEvent{} : damage->second;
     const auto* killer = detail.owner.valid() ? players_.find_account(detail.owner)

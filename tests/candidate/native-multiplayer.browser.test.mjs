@@ -12,7 +12,10 @@ import { startCandidateLocalGateway } from '../../tools/candidate/local-gateway.
 
 const assets=process.env.WORLD_CANDIDATE_ASSETS, binary=process.env.WORLD_CANDIDATE_GATEWAY_BINARY;
 const executablePath=process.env.WORLD_BROWSER;
-for (const publicAccess of [false,true]) test((publicAccess?'Public':'Invited')+
+// The test hostname stays on the reserved .localhost loopback domain. The
+// native startup compatibility is required for both IP and domain names.
+for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.localhost',true]])
+  test((publicAccess?'Public '+host:'Invited')+
     ': two isolated native clients meet and chat without replacing either save', {
   skip:!assets||!binary||!executablePath, timeout:150000,
 }, async t=>{
@@ -25,14 +28,14 @@ for (const publicAccess of [false,true]) test((publicAccess?'Public':'Invited')+
   await new Promise(resolve=>reserve.listen(0,'127.0.0.1',resolve));
   const port=reserve.address().port;
   await new Promise(resolve=>reserve.close(resolve));
-  const url='https://localhost:'+port;
+  const url='https://'+host+':'+port;
   const key=join(data,'key'), cert=join(data,'cert');
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
     '-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',key,'-out',cert],{stdio:'ignore'});
   const tls={key:await readFile(key),cert:await readFile(cert)}, code=randomBytes(24).toString('base64url');
   let gateway,edge;
   const start=async()=>{
-    gateway=await startCandidateLocalGateway({assets,binary,saveDirectory,guestDirectory,betaOrigin:url,publicAccess});
+    gateway=await startCandidateLocalGateway({assets,binary,saveDirectory,guestDirectory,betaOrigin:url,publicAccess,privateHttpsStartup:publicAccess});
     assert.equal((await (await fetch(gateway.url+'/healthz')).json()).singleGuest,false);
     edge=await createPrivateBetaEdge({origin:url,gateway:gateway.url,code:publicAccess?undefined:code,port,tls,multiplayer:true,publicAccess});
   };
@@ -40,7 +43,7 @@ for (const publicAccess of [false,true]) test((publicAccess?'Public':'Invited')+
   t.after(stop);
   await start();
   const browser=await chromium.launch({ executablePath,args:['--no-proxy-server','--disable-quic',
-    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'] });
+    '--host-resolver-rules=MAP m28.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'] });
   t.after(()=>browser.close());
   async function client(name) {
     const context=await browser.newContext({serviceWorkers:'block',locale:'en-US',ignoreHTTPSErrors:true,viewport:{width:1280,height:720},hasTouch:true,isMobile:true,deviceScaleFactor:1});
@@ -152,6 +155,18 @@ for (const publicAccess of [false,true]) test((publicAccess?'Public':'Invited')+
     return {page,visible,click,enter,errors,until};
   }
   const a=await client('Multi_A'), b=await client('Multi_B');
+  const identity=player=>player.page.evaluate(async()=>{
+    const token=localStorage.getItem('cp6_player_id');
+    if (!/^cf6-[0-9a-f]{64}$/.test(token)) return null;
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));
+    return Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+  });
+  const ids=await Promise.all([identity(a),identity(b)]);
+  assert.ok(ids.every(Boolean) && ids[0]!==ids[1],'Expected distinct guest identities');
+  if (publicAccess) {
+    const saves=await readdir(guestDirectory);
+    assert.ok(ids.every(id=>saves.includes(id)),'An anonymous login cannot occupy the owner save');
+  }
   const near=(me,other)=>me.until(({x,y})=>readFlowers().slice(1).find(p=>Math.hypot(p.x-x,p.y-y)<30),
     other,'Other player did not reach native entity table',7000);
   const own=player=>player.until(()=>readFlowers()[0],null,'Missing local flower');
@@ -181,6 +196,8 @@ for (const publicAccess of [false,true]) test((publicAccess?'Public':'Invited')+
   await stop();
   await start();
   await Promise.all([a.enter(false),b.enter(false)]);
+  const resumed=await Promise.all([identity(a),identity(b)]);
+  assert.ok(ids.every((id,i)=>id===resumed[i]),'Browser identity changed after restart');
   await near(a,await own(b));
   await near(b,await own(a));
   await send(a,b,'both saves recovered');

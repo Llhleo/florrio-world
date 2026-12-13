@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -67,8 +68,8 @@ enum class EntityKind : std::uint8_t {
 struct CombatRules {
   double orbit_speed{2.5};
   double neutral_radius{65};
-  double attack_radius{110};
-  double defend_radius{35};
+  double attack_radius{130};
+  double defend_radius{40};
   double pickup_radius{65};
   double mob_speed{65};
   double mob_aggro_radius{550};
@@ -192,6 +193,9 @@ struct EntityProfile {
   double projectile_age{};
   double projectile_curve_amplitude{};
   double projectile_curve_frequency{};
+  // Wasp's curve clock starts when the mounted missile is created.
+  double projectile_curve_phase{};
+  core::Vec2 petal_projectile_inertia;
   // Recorded mob shots approach a cruising velocity after launch. Zero keeps
   // the existing constant-velocity path for other projectile families.
   double projectile_cruise_speed{};
@@ -223,6 +227,8 @@ struct MobBrain {
   core::Vec2 storm_owner_heading;
   double storm_heading_seconds{};
   double wander_until{};
+  double idle_pulse_period{};
+  double idle_pulse_time{};
   double phase{};
   double attack_timer{};
   double dash_until{};
@@ -288,14 +294,22 @@ struct MobBrain {
 };
 
 [[nodiscard]] inline bool is_friendly_body(const EntityProfile& profile) {
-  return profile.kind == EntityKind::player || profile.owner.valid();
+  return profile.kind == EntityKind::player || profile.owner.valid() ||
+         (profile.kind == EntityKind::mob && profile.mob == Mob::digger);
+}
+[[nodiscard]] inline bool is_psionic_mob(Mob mob) {
+  return mob == Mob::termite_baby || mob == Mob::termite_worker ||
+         mob == Mob::termite_soldier || mob == Mob::termite_overmind;
+}
+[[nodiscard]] inline bool summon_excluded(Mob mob) {
+  return mob == Mob::termite_mound || mob == Mob::assembler;
 }
 [[nodiscard]] inline bool is_friendly_target_body(const EntityProfile& profile) {
   return profile.kind == EntityKind::player ||
          (profile.kind == EntityKind::petal && (profile.orbit || profile.web_flight) &&
           profile.health > 0) ||
          ((profile.kind == EntityKind::mob || profile.kind == EntityKind::projectile) &&
-          profile.owner.valid());
+          is_friendly_body(profile));
 }
 
 struct WorldEntityView {
@@ -416,6 +430,8 @@ struct DamageEvent {
   bool armor_debuff_stacks{};
   core::EntityId contact_petal;
   core::EntityId contact_mob;
+  // A split is mitigated once by the recipient, but cannot split again.
+  bool psionic_shared{};
   // Single-use projectile entities can expire before queued HP settlement.
   std::optional<AttackType> projectile_attack{};
 };
@@ -753,6 +769,14 @@ class WorldInstance {
   void provoke_mobs(core::EntityId source, core::AccountId owner, core::LifeId life, core::Vec2 pos,
                     double radius, bool force);
   void update_knockback(double dt);
+  // Neutral actors do not attack one another and cannot share heals or damage.
+  // Petals, shots and summons inherit their flower's side, never their species'.
+  enum class Relation { ally, neutral, enemy };
+  std::set<core::AccountId> corrupted_;
+  void refresh_allegiance();
+  [[nodiscard]] Relation relation(core::AccountId a, core::AccountId b) const;
+  [[nodiscard]] bool opposed(core::AccountId source, const EntityProfile& target) const;
+  [[nodiscard]] bool enemy_body(core::AccountId source, const EntityProfile& target) const;
   [[nodiscard]] bool is_allied_mob_body(const EntityProfile& profile) const;
   [[nodiscard]] bool is_hostile_mob_body(const EntityProfile& profile) const;
   void resolve_contacts(double dt);

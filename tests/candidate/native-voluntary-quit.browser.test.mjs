@@ -11,7 +11,8 @@ const inputs={assets:process.env.WORLD_CANDIDATE_ASSETS,binary:process.env.WORLD
 
 // Native client on a disposable, saved owner. No injected packets, game
 // memory writes, old-service connection or consumer credentials.
-test('native Abandon game finishes the lobby and starts a fresh Garden run', {
+for (const [label,kind] of [['Desert',2],['Hel',16]]) {
+test('native Abandon game from '+label+' finishes the lobby and starts a fresh Garden run', {
   skip:!(inputs.assets && inputs.binary && process.env.WORLD_BROWSER),timeout:65000,
 },async t=>{
   const saveDirectory=await mkdtemp(path.join(tmpdir(),'cf-voluntary-quit-'));
@@ -87,22 +88,23 @@ test('native Abandon game finishes the lobby and starts a fresh Garden run', {
   await painted('OK');
   await page.locator('input.textInput[maxlength="13"]').fill('QuitPicker');
   await click('OK');
-  for(let tries=0;tries<3&&(await state())?.map!==2;++tries) await click('Desert');
-  await until(async()=>(await state())?.map===2,'Desert was not selected');
-  const desert=await enter(2);
-  assert.ok(desert.handle);
+  for(let tries=0;tries<3&&(await state())?.map!==kind;++tries) await click(label);
+  await until(async()=>(await state())?.map===kind,label+' was not selected');
+  const source=await enter(kind);
+  assert.ok(source.handle);
   await page.mouse.move(177,23);
   await painted('Abandon game');
   await page.mouse.click(177,23,{delay:65});
   await until(async()=>{
     const s=await state();
     return s&&!s.handle&&s.map===1&&await find('Ready');
-  },'Abandon game stuck at Loading instead of clearing Desert and returning to Garden picker');
+  },'Abandon game stuck at Loading instead of clearing '+label+' and returning to Garden picker');
   const garden=await enter(1);
-  assert.notEqual(garden.handle,desert.handle);
+  assert.notEqual(garden.handle,source.handle);
   assert.equal(garden.health,255);
   await painted('QuitPicker');
   assert.equal(connections,1,'Returning to the picker should not reopen the network session');
-  t.diagnostic(JSON.stringify({desert:desert.handle,garden:garden.handle,spawn:[garden.x,garden.y]}));
+  t.diagnostic(JSON.stringify({map:label,source:source.handle,garden:garden.handle,spawn:[garden.x,garden.y]}));
   assert.deepEqual(errors,[]);
 });
+}

@@ -17,7 +17,8 @@ void check_home_picker(const std::filesystem::path& root) {
   using wire::Writer;
   using Session=candidate_test::LocalProofSession;
   candidate_test::GardenAuthority authority(root,false,true);
-  require(authority.home_map_mask()==15 && !authority.home_map(4) && !authority.home_map(7) &&
+  require(authority.home_map_mask()==31 && authority.home_map(4) && authority.home_map(4)->map_id()=="hel" &&
+          !authority.home_map(5) && !authority.home_map(7) && !authority.home_map(16) &&
           !authority.home_map(17),"native picker advertised a non-main map");
   Session session(authority,true);
   cf::Codec client;
@@ -39,7 +40,7 @@ void check_home_picker(const std::filesystem::path& root) {
   const auto pick=[](unsigned seq,unsigned row) {return Writer{}.varuint(seq).varuint(45).varuint(row);};
   const auto ready=[](unsigned seq) {return Writer{}.varuint(seq).varuint(104).u8(1);};
   open("");
-  require(send(pick(3,1),2).empty() && send(pick(3,4)).empty() && send(pick(3,7)).empty() &&
+  require(send(pick(3,1),2).empty() && send(pick(3,5)).empty() && send(pick(3,7)).empty() &&
           send(pick(3,1).varuint(4).varuint(99)).empty() &&
           send(Writer{}.varuint(3).varuint(45).u8(0x80)).empty() &&
           send(ready(5).append(pick(6,2).bytes)).empty(),
@@ -127,6 +128,24 @@ void check_home_picker(const std::filesystem::path& root) {
     require(send(ready(5)).empty() && authority.player()->life==fresh.life,
             "retransmitted Ready produced another life");
   }
+  session.close(connection);
+  connection=core::ConnectionId(connection.value()+1);
+  open("cf-test-guest");
+  require(send(pick(3,4)).size()==1 && authority.world().map().map_id()=="garden" &&
+          send(ready(5)).size()==1 && authority.world().map().map_id()=="hel" &&
+          authority.player()->alive && authority.persistent_snapshot()->loadout==gear,
+          "Hel preview must commit only on Ready and preserve the owned loadout");
+  const auto hel=authority.player().value();
+  session.close(connection);
+  connection=core::ConnectionId(connection.value()+1);
+  open("cf-test-guest");
+  require(send(ready(5)).size()==1 && authority.world().map().map_id()=="hel" &&
+          authority.player()->life==hel.life && authority.player()->position==hel.position,
+          "Hel reconnect replaced a living player");
+  require(send(Writer{}.varuint(6).varuint(76).varuint(7).varuint(56).u8(4).varuint(8).varuint(62)).size()==1 &&
+          !authority.player() && authority.world().map().map_id()=="garden" &&
+          send(ready(9)).size()==1 && authority.player()->alive &&
+          authority.persistent_snapshot()->loadout==gear, "Abandon from Hel did not safely return to Garden");
   std::cout<<"Native home picker: preview, coalesced choices, fresh life, reconnect, death and retained gear\n";
 }
 

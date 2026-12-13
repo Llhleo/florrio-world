@@ -30,3 +30,40 @@ credentials and its save store are not involved.
   enabling multiplayer in production. If rolling back, preserve but do not
   pass the guest directory to the unmodified runtime. Never restart the
   legacy service or point it at any preview database.
+
+## Public multiplayer (new service only)
+
+Set `FLORR_PUBLIC_MULTIPLAYER=1` **only** on the new service, before
+starting the launcher or paired gateway/edge wrapper. Pass the existing
+separate owner and guest directories, exact HTTPS origin and
+`--private-https-startup` (or `privateHttpsStartup:true` on the worker).
+For an embedded wrapper, set `multiplayer:true` on the edge. Both launchers
+read the environment setting; alternatively pass `publicAccess:true` to
+both functions. Keep the deployed font routes, viewport adapter and
+canonical Host/Origin mapping. Never publish the loopback worker directly.
+
+- Omit `--access-code-file` in this mode. The public edge first checks
+  the worker's local health response for `publicMultiplayer:true`. It serves
+  the native canvas directly, never issues or trusts invitation cookies,
+  and excludes login, admin and health endpoints. Guest identity still
+  uses the game's existing same-origin storage, separate on IP and DNS
+  origins. A new browser never receives the owner's slot or capabilities.
+- Public play has no configured simultaneous-player or lifetime guest-count
+  cap. It does not imply unlimited CPU, RAM, disk, or file descriptors.
+  The administrator may pause new admissions without evicting live players.
+  HTTP, pending-socket, frame, rate, idle and write-queue protections still
+  apply. New guest creation alone has 64 burst credits and recovers one
+  every two seconds; the worker retains 512 MiB of free disk. Existing
+  guest tokens do not consume registration credits. At most 16 disconnected
+  accounts remain warm; evicted guests re-open their durable SQLite files.
+- Keep private backups of both stores and the deployed runtime. To restore
+  invitation policy, unset the environment flag, supply a valid private code
+  file and restart this updated pair. All existing slots remain readable,
+  even if there are now more than 128. Do not revert to a pre-public worker
+  with more than 128 guest directories; that version refuses to start.
+
+Run `node --test --test-concurrency=1 tests/candidate/{private-beta,public-multiplayer,native-multiplayer.browser}.test.mjs`
+with the verified `WORLD_CANDIDATE_ASSETS`, `WORLD_CANDIDATE_GATEWAY_BINARY`
+and `WORLD_BROWSER` paths, Node 22.13+ and no global public-mode flag.
+The browser tests route every test hostname to loopback. Concurrent
+protocol admissions are not a benchmark of full-world combat capacity.

@@ -135,16 +135,18 @@
       "note": "W2 provisional combat rule, consumed by Host/WorldInstance::set_combat_rules. Official value/order is unknown; see docs/combat.md."
     },
     "combat.attack_radius": {
-      "value": 110,
+      "value": 130,
       "unit": "simulation-units",
-      "status": "LOCAL-CHOICE",
-      "note": "W2 provisional combat rule, consumed by Host/WorldInstance::set_combat_rules. Official value/order is unknown; see docs/combat.md."
+      "status": "MEASURED",
+      "note": "Desert inverse-spring and continuous trajectory fits use base 130, with Reach, Third Eye and per-petal offsets added separately. This is a calibrated distance, not recovered official server source.",
+      "evidence": "https://github.com/xcx0902/florrio-world/blob/b12a6b6cd3449ff65430544bfced94d20cc815b0/docs/recording/desert-physics.md"
     },
     "combat.defend_radius": {
-      "value": 35,
+      "value": 40,
       "unit": "simulation-units",
-      "status": "LOCAL-CHOICE",
-      "note": "W2 provisional combat rule, consumed by Host/WorldInstance::set_combat_rules. Official value/order is unknown; see docs/combat.md."
+      "status": "MEASURED",
+      "note": "Sewers: five-socket merged trajectories; 77,250 free-orbit samples, inverse spring radius median error 0.00265 units. See docs/recording/sewers-physics.md.",
+      "evidence": "docs/recording/evidence/sewers-physics.json"
     },
     "combat.pickup_radius": {
       "value": 65,

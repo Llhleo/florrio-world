@@ -710,6 +710,10 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
     profile_value.health = level_health(player_level(entry.account), talent.health);
     profile_value.max_health = profile_value.health;
     profile_value.damage = base.body_damage * talent.body_damage;
+    // A no-rescue marker belongs only to the preceding dead life.
+    if (const auto old = unrevivable_until_.find(entry.account);
+        old != unrevivable_until_.end() && !std::isfinite(old->second))
+      unrevivable_until_.erase(old);
     profile_value.owner = entry.account;
     profile_value.owner_life = result.life;
     if (entry.spawn != JoinSpawn::regular) {
@@ -837,6 +841,22 @@ void WorldInstance::apply_death(core::LifeId life) {
     return;
   }
   const auto* player = players_.find_life(life);
+  if (player) {
+    bool corrupted = corrupted_.contains(player->account);
+    if (auto worn = loadouts_.find(player->account); worn != loadouts_.end()) {
+      const auto active = talent_stats(player->account).slots;
+      for (std::size_t slot = 0; slot < active; ++slot) {
+        auto& item = worn->second[slot];
+        if (item.kind != Petal::corruption) continue;
+        // Private-server policy: end the effect at confirmed death, returning
+        // every worn rank to inventory, never destroying stock or touching
+        // reserve slots. The candidate has no equipment editor while dead.
+        item = {};
+        corrupted = true;
+      }
+    }
+    if (corrupted) unrevivable_until_[player->account] = std::numeric_limits<double>::infinity();
+  }
   if (player && player->controller.valid()) {
     input_queue_.erase(player->controller);
   }
@@ -918,6 +938,7 @@ bool WorldInstance::rescue_player(core::LifeId rescuer_life, core::LifeId target
       !source_body->alive || !target || target->phase != sim::PlayerPhase::dead ||
       !target->controller.valid() || !target_body || !target_profile ||
       (source_body->position - target_body->position).length() > 250 ||
+      relation(rescuer->account, target->account) != Relation::ally ||
       unrevivable_until_[target->account] > elapsed_) {
     return false;
   }
@@ -1028,6 +1049,16 @@ void WorldInstance::enqueue_loadout(core::AccountId account, const Loadout& load
     if (item.kind != Petal::none &&
         (!catalog_ || !catalog_->petal(item.kind).rarities[item.rarity])) {
       throw std::invalid_argument("Loadout item is absent from the catalog");
+    }
+  }
+  // Revalidate at the authority as well as at the command boundary. Reject
+  // the whole edit: silently retaining half of a swap could duplicate a copy.
+  if (const auto* player = players_.find_account(account);
+      player && player->phase == sim::PlayerPhase::alive) {
+    if (const auto* before = loadout(account)) {
+      const auto active = talent_stats(account).slots;
+      for (std::size_t i = 0; i < active; ++i)
+        if ((*before)[i].kind == Petal::corruption && (*before)[i] != loadout_value[i]) return;
     }
   }
   pending_loadouts_[account] = loadout_value;
@@ -1434,9 +1465,22 @@ void WorldInstance::break_petal(core::EntityId entity, std::string cause,
     const auto owner = value->owner;
     const auto life = value->owner_life;
     const auto rarity = value->rarity;
-    summoned = spawn_mob_near(ability.summon_kind, rarity, position,
-                                         summoned_mob_radius_scale(ability.summon_kind, rarity),
-                                         placement);
+    auto species = ability.summon_kind;
+    if (value->petal == Petal::beetle_egg &&
+        (corrupted_.contains(owner) || map_->map_id() == "hel")) {
+      species = Mob::beetle_hel;
+    } else if (value->petal == Petal::ant_egg && !petals_disabled(life) &&
+               std::ranges::any_of(petal_slots_, [&](const PetalSlot& equipped) {
+                 return equipped.owner_life == life && equipped.kind == Petal::relic &&
+                        petal_enabled(equipped);
+               })) {
+      species = Mob::termite_soldier;
+    }
+    // The alternate species supplies behavior, never wild HP/damage or size.
+    const auto original = ability.summon_kind;
+    const double scale = summoned_mob_radius_scale(original, rarity) *
+        mob_definition(original).simulation_radius / mob_definition(species).simulation_radius;
+    summoned = spawn_mob_near(species, rarity, position, scale, placement);
     if (summoned.valid()) {
       auto& minion = profiles_.at(summoned);
       minion.petal = value->petal;
@@ -1459,7 +1503,7 @@ void WorldInstance::break_petal(core::EntityId entity, std::string cause,
       minion.damage *= talent_stats(owner).summoner;
       minion.health = minion.max_health;
       record("petal-summon", summoned, life, position, 1,
-             std::string(mob_sid(ability.summon_kind)));
+             std::string(mob_sid(species)));
     }
   }
   if (slot != petal_slots_.end()) {
@@ -2031,6 +2075,7 @@ void WorldInstance::step(double dt) {
     apply_respawn({connection, life});
   }
   respawn_queue_.clear();
+  refresh_allegiance();
   for (auto& [entity, value] : profiles_) {
     if (const auto* body = store_.find(entity)) {
       value.previous_position = body->position;
@@ -2091,7 +2136,7 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
   core::EntityId segment_leader;
   const auto brain = mob_brains_.find(id);
   const bool underground =
-      value->status.burrow_until > elapsed_ || (player && map_->shortcut(body->position)) ||
+      value->status.burrow_until > elapsed_ ||
       (brain != mob_brains_.end() ? brain->second.underground : value->mob == Mob::worm);
   if (brain != mob_brains_.end()) {
     segment_leader = brain->second.leader;

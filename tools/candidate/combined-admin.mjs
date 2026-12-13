@@ -110,7 +110,7 @@ async function health(candidatePort) {
   if (item?.ok !== true || typeof item.singleGuest!=='boolean' ||
       !Object.entries(previewInfo).every(([field,value])=>item[field] === value))
     return {state:'mismatch',limit:null};
-  return {state:'verified',limit:item.singleGuest ? 1 : 8};
+  return {state:'verified',limit:item.singleGuest ? 1 : item.publicMultiplayer===true ? null : 8};
 }
 
 async function admissions(candidatePort, token, operation) {
@@ -131,7 +131,7 @@ async function admissions(candidatePort, token, operation) {
 const publicId = /^preview-[a-f0-9]{24}$/;
 const actionBodyLimit = 3800;
 const bulkLimit = 100;
-async function readUnlock(req) {
+async function readAction(req,control=false) {
   const declared = req.headers['content-length'];
   if (req.headersDistinct['content-length']?.length !== 1 || !/^[1-9]\d{0,3}$/.test(declared) ||
       Number(declared)>actionBodyLimit || req.headers['content-type']!=='application/json') return null;
@@ -145,7 +145,9 @@ async function readUnlock(req) {
       parts.push(part);
     }
     if (count!==Number(declared)) return null;
-    const {ids,fillTalents,...other}=JSON.parse(Buffer.concat(parts).toString('utf8'));
+    const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));
+    if(control) return validControl(data)?data:null;
+    const {ids,fillTalents,...other}=data;
     if (Object.keys(other).length || !Array.isArray(ids) || !ids.length || ids.length>bulkLimit ||
         ids.some(id=>typeof id!=='string'||!publicId.test(id)) || new Set(ids).size!==ids.length ||
         typeof fillTalents!=='boolean') return null;
@@ -153,12 +155,12 @@ async function readUnlock(req) {
   } catch { return null; }
   finally { req.setTimeout(0); }
 }
-async function playerAction(port,token,unlock) {
+async function playerAction(port,token,unlock,after) {
   const item=readJson(await requestLoopback(port,{
     path:'/internal/admin/players'+(unlock ? '/unlock' : ''),
     method:unlock?'POST':'GET', max:32768,
     headers:{authorization:'Bearer '+token,...(unlock?{'content-length':'0',
-      'x-florr-player-ids':unlock.ids.join(','),'x-florr-fill-talents':unlock.fillTalents?'1':'0'}:{})},
+      'x-florr-player-ids':unlock.ids.join(','),'x-florr-fill-talents':unlock.fillTalents?'1':'0'}:after?{'x-florr-roster-after':after}:{})},
   }));
   if (!unlock) {
     if (!Array.isArray(item?.players) || item.players.length>129) return null;
@@ -172,7 +174,10 @@ async function playerAction(port,token,unlock) {
       seen.add(p.id);
       result.push({id:p.id,name:p.name,level:p.level,online:p.online,state:p.state});
     }
-    return {players:result};
+    const next=item.next??null;
+    if (next!==null&&(!validId(next)||(after && next<=after))) return null;
+    if (result.some(p=>(after&&p.id<=after)||(next&&p.id>next))) return null;
+    return {players:result,next};
   }
   if (!Array.isArray(item?.results) || item.results.length!==unlock.ids.length) return null;
   const results=[];
@@ -181,6 +186,112 @@ async function playerAction(port,token,unlock) {
     results.push({id:row.id,state:row.state});
   }
   return {results};
+}
+
+// Project only a closed, typed command set. The new worker never sees admin
+// cookies, browser paths, old-server account numbers, or private account tokens.
+const integer=(x,min=0,max=0xffffffff)=>Number.isInteger(x)&&x>=min&&x<=max;
+const mapId=x=>typeof x==='string' && /^[a-z0-9_-]{1,64}$/i.test(x);
+const validId=x=>typeof x==='string' && publicId.test(x);
+const digest=x=>typeof x==='string' && hex64.test(x);
+const validWorld=x=>typeof x==='string' && /^[1-9]\d{0,19}$/.test(x);
+const coord=x=>Number.isFinite(x)&&Math.abs(x)<=1e7;
+const rank=x=>integer(x,0,9);
+const text=x=>typeof x==='string'&&x.length<=160&&!/[\u0000-\u001f\u007f]/u.test(x);
+function validControl(c) {
+  if(!c||Array.isArray(c)||typeof c!=='object'||typeof c.action!=='string') return false;
+  if(c.action==='catalog') return Object.keys(c).length===1;
+  if(!digest(c.epoch)) return false;
+  const fields=(...keys)=>Object.keys(c).length===keys.length+2 && keys.every(k=>Object.hasOwn(c,k));
+  switch(c.action){
+    case 'inventory': return fields('id') && validId(c.id);
+    case 'clear-slot': return fields('id','revision','slot') && validId(c.id) &&
+      digest(c.revision) && integer(c.slot,0,19);
+    case 'set-item': {
+      const item=['id','revision','type','rarity','count'];
+      return (fields(...item) || (fields(...item,'slot') && integer(c.slot,0,19))) &&
+        validId(c.id) && digest(c.revision) && integer(c.type,1,119) && rank(c.rarity) && integer(c.count,0,2097151);
+    }
+    case 'set-talent-limit': return fields('value','expected') && integer(c.value,399,993) && integer(c.expected,399,993);
+    case 'set-drop-multiplier': return fields('value','expected') && integer(c.value,1,2097151) && integer(c.expected,1,2097151);
+    case 'broadcast-notice':
+      return fields('message','color') && typeof c.color==='string' && /^#[0-9a-f]{6}$/i.test(c.color) &&
+        typeof c.message==='string' && c.message.trim().length>0 && Buffer.byteLength(c.message)<=240 &&
+        !/[\p{Cc}\p{Cs}\u2028-\u202e\u2066-\u2069]/u.test(c.message);
+    case 'list-mobs': return fields('map') && mapId(c.map);
+    case 'spawn-mob':
+      return (fields('map','type','rarity') || (fields('map','type','rarity','x','y') && coord(c.x) && coord(c.y))) &&
+        mapId(c.map) && integer(c.type,1,65535) && rank(c.rarity);
+    case 'remove-mobs':
+      return fields('map','world','mobs') && mapId(c.map) && validWorld(c.world) &&
+        Array.isArray(c.mobs) && c.mobs.length>0 && c.mobs.length<=100 &&
+        c.mobs.every(pair=>Array.isArray(pair)&&pair.length===2&&integer(pair[0])&&integer(pair[1],1)) &&
+        new Set(c.mobs.map(pair=>pair.join(':'))).size===c.mobs.length;
+    default: return false;
+  }
+}
+
+function controlResponse(c,raw) {
+  if(!raw || typeof raw!=='object') return null;
+  if(['stale','cooldown','invalid','unavailable','occupied','online','queued','notFound','ownership','locked'].includes(raw.error))
+    return {error:raw.error};
+  const check=ok=>{if(!ok) throw Error('Invalid candidate response');};
+  const definition=({id,name,sid,rarities})=>{
+    check(integer(id,1,65535) && text(name) && text(sid) && Array.isArray(rarities) &&
+       rarities.length<=10 && rarities.every(rank));
+    return {id,name,sid,rarities};
+  };
+  const mob=({slot,generation,type,rarity,x,y,source,sid,name,area,bx,by})=>{
+    check(integer(slot) && integer(generation,1) && integer(type,0,65535) && rank(rarity) && coord(x) && coord(y) &&
+      ['admin','natural','other'].includes(source) && text(sid) && text(name) && text(area) && coord(bx) && coord(by));
+    return {slot,generation,type,rarity,x,y,source,sid,name,area,bx,by};
+  };
+  try{
+    switch(c.action){
+      case 'catalog': {
+        const {epoch,drop,tp,maps,worlds,rarities,mobs,petals}=raw;
+        check(digest(epoch)&&integer(drop,1,2097151)&&integer(tp,399,993)&&
+          Array.isArray(maps)&&maps.length<=256&&maps.every(mapId)&&
+          Array.isArray(worlds)&&worlds.length<=maps.length&&
+          Array.isArray(rarities)&&rarities.length<=10&&rarities.every(text) &&
+          Array.isArray(mobs)&&mobs.length<=500&&Array.isArray(petals)&&petals.length<=500);
+        return {epoch,drop,tp,maps,rarities,mobs:mobs.map(definition),petals:petals.map(definition),
+          worlds:worlds.map(w=>{
+            check(maps.includes(w.map)&&integer(w.super)&&integer(w.entities)&&Number.isSafeInteger(w.tick)&&w.tick>=0);
+            return {map:w.map,super:w.super,tick:w.tick,entities:w.entities};
+          })};
+      }
+      case 'inventory': {
+        const {id,revision,online,slots,equipped,items}=raw;
+        check(id===c.id&&digest(revision)&&typeof online==='boolean'&&integer(slots,1,10)&&
+          Array.isArray(equipped)&&equipped.length<=20&&Array.isArray(items)&&items.length<=1200);
+        check(equipped.every(t=>Array.isArray(t)&&t.length===3&&integer(t[0],0,19)&&integer(t[1],1,119)&&rank(t[2])));
+        check(items.every(t=>Array.isArray(t)&&t.length===3&&integer(t[0],1,119)&&rank(t[1])&&integer(t[2],1,2097151)));
+        return {id,revision,online,slots,equipped,items};
+      }
+      case 'set-item':
+      case 'clear-slot': return raw.ok===true ? {ok:true} : null;
+      case 'set-drop-multiplier':
+      case 'set-talent-limit': return raw.value===c.value ? {value:c.value} : null;
+      case 'list-mobs':
+        check((raw.world===null||validWorld(raw.world))&&Array.isArray(raw.mobs)&&raw.mobs.length<=20000);
+        return {world:raw.world,mobs:raw.mobs.map(mob)};
+      case 'spawn-mob': return {mob:mob(raw.mob)};
+      case 'remove-mobs': return integer(raw.removed,0,c.mobs.length) ? {removed:raw.removed} : null;
+      case 'broadcast-notice': return integer(raw.recipients) ? {recipients:raw.recipients} : null;
+    }
+  }catch{return null;}
+  return null;
+}
+async function controlAction(port,token,c) {
+  // The worker accepts empty bodies only; escape Unicode into bounded ASCII
+  // JSON rather than copying arbitrary text to a loopback request header.
+  const payload=JSON.stringify(c).replace(/[^\x20-\x7e]/g,ch=>'\\u'+ch.charCodeAt(0).toString(16).padStart(4,'0'));
+  if(payload.length>3400) return {error:'invalid'};
+  return controlResponse(c,readJson(await requestLoopback(port,{
+    method:'POST',path:'/internal/admin/control',max:c.action==='list-mobs'?6*1024*1024:128*1024,
+    headers:{authorization:'Bearer '+token,'content-length':'0','x-florr-control':payload},
+  })));
 }
 
 function decorate(raw, section) {
@@ -242,10 +353,11 @@ export async function startCombinedAdmin({ origin, legacyPort, candidatePort, ad
     const status = req.method === 'GET' && req.url === prefix + 'status';
     const roster=req.method==='GET' && req.url===prefix+'players';
     const unlock=req.method==='POST' && req.url===prefix+'players/unlock';
-    const mutate=req.method==='POST' && (actions.has(req.url)||unlock);
+    const control=req.method==='POST' && req.url===prefix+'control';
+    const mutate=req.method==='POST' && (actions.has(req.url)||unlock||control);
     if (!(status || roster || mutate)) return send(404);
     if (req.headers['transfer-encoding'] ||
-        (!unlock && req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0'))
+        (!unlock && !control && req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0'))
       return send(400);
     const cookie = cookieFrom(req.headers.cookie);
     if (!cookie) return json(401,{state:'denied'});
@@ -255,14 +367,24 @@ export async function startCombinedAdmin({ origin, legacyPort, candidatePort, ad
     if (authorized !== 'verified') return json(authorized === 'denied' ? 401 : 503,{state:authorized});
     if (roster || unlock) {
       if (!adminToken) return json(503,{state:'unavailable'});
-      const selection=unlock ? await readUnlock(req) : undefined;
+      const after=roster ? req.headers['x-florr-roster-after'] : undefined;
+      if (after!==undefined && !validId(after)) return json(400,{state:'invalid'});
+      const selection=unlock ? await readAction(req) : undefined;
       if (unlock && !selection) return json(400,{state:'invalid'});
-      const data=await playerAction(candidatePort,adminToken,selection);
+      const data=await playerAction(candidatePort,adminToken,selection,after);
       return data ? json(200,roster ? {...data,csrf:csrf(cookie)} : data) : json(503,{state:'unavailable'});
     }
     const {state:live,limit} = await health(candidatePort);
     if (mutate) {
       if (live !== 'verified' || !adminToken) return json(503,{state:'unavailable'});
+      if (control) {
+        const command=await readAction(req,true);
+        if(!command) return json(400,{error:'invalid'});
+        const result=await controlAction(candidatePort,adminToken,command);
+        if(!result) return json(503,{error:'unavailable'});
+        return json(!result.error?200:result.error==='invalid'?400:result.error==='cooldown'?429:
+          result.error==='unavailable'?503:409,result);
+      }
       const open = await admissions(candidatePort,adminToken,actions.get(req.url));
       return open === null ? json(503,{state:'unavailable'}) : json(200,{state:'available',open});
     }

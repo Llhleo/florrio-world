@@ -41,3 +41,39 @@ html[data-admin-instance=preview] body > main { display:none !important; }
 .preview-player-row { border: 1px solid var(--line, #41464d); border-radius: .45rem; }
 .preview-player-row input, .preview-player-fill input { width: auto; flex: 0 0 auto; }
 .preview-player-row small, .preview-player-row strong { display: block; overflow-wrap: anywhere; }
+#admin-preview-workspace { --leaf:#bee6ee; --ink:#142227; overflow-wrap:anywhere; }
+#admin-preview-workspace fieldset { margin:0; padding:0; min-width:0; border:0; }
+#admin-preview-workspace legend { margin-block:15px 0; padding:0; }
+#admin-preview-workspace .inset { margin-top:10px; min-width:0; }
+#admin-preview-workspace .actions { margin-block:10px; }
+#admin-preview-workspace :is(input,select) { max-width:100%; min-width:0; }
+#admin-preview-workspace .preview-census { grid-template-columns:repeat(4,minmax(0,1fr)); }
+#admin-preview-workspace .preview-census dd { font-size:1.45rem; }
+#admin-preview-locked-link { min-height:36px; font-size:.78rem; padding:3px 8px; }
+.preview-worlds { display:grid; gap:6px; grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); }
+.preview-worlds button { text-align:left; background:var(--well); border-color:var(--line); }
+.preview-worlds b { color:#f9d783; float:right; }
+#admin-preview-result {
+  position:sticky; top:6px; z-index:3; background:#183332; color:var(--leaf); border-radius:9px;
+  padding:8px 10px; margin-block:6px; font-size:.88rem; box-shadow:0 3px 6px #0003;
+}
+#admin-preview-result:empty { display:none; }
+#admin-preview-result[data-error="true"] { color:var(--danger); background:#452c29; }
+.preview-player-grid { grid-template-columns:repeat(auto-fill,minmax(min(225px,100%),1fr)); }
+.preview-player-entry { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px; }
+.preview-player-grid .preview-player-row { margin:0; height:100%; }
+.preview-player-entry .preview-player-row:has(:checked) { border-color:#96bfce; background:#27454c; }
+.preview-player-entry button { padding-inline:7px; font-size:.78rem; }
+#admin-preview-color { min-width:5rem; padding:4px; }
+#admin-preview-message-preview { background:var(--well); padding:9px 11px; margin-block:8px; border-radius:9px; }
+#admin-preview-workspace .row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+#admin-preview-workspace .split + .split { margin-top:12px; border-top:1px solid var(--line); padding-top:12px; }
+#admin-preview-mob-list { grid-template-columns:repeat(auto-fill,minmax(min(255px,100%),1fr)); }
+#admin-preview-mob-list button[aria-pressed=true] { border-color:#96bfce; background:#27454c; box-shadow:inset 3px 0 var(--leaf); }
+@media (max-width:690px) {
+  #admin-preview-workspace .preview-census { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .preview-worlds { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:480px) {
+  #admin-preview-workspace .row, #admin-preview-workspace .split { grid-template-columns:minmax(0,1fr); gap:2px; }
+}

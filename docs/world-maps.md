@@ -11,9 +11,15 @@ python3 tests/tiled_import_test.py
 
 `data/maps/index.json` 为 `world.map-index/1`，包含转换器身份、输入 Wasm/manifest 身份、29 图的依赖摘要、对象计数、五项独立状态、路由组和有向静态边；`report.json` 同时记录每图结果及错误。缺依赖、原件身份不符、非法编码、无效必需字段、未解析的非动态传送目标使构建失败，上一份成功 index 保留。每图运行数据位于 `world/<mapId>.compiled.json`，摘要在 index 内校验。相同输入重复编译的所有 JSON 字节相同。
 
-`present`、`routeConfigured`、`clientNamePresent`、`liveObserved`、`implemented` 分别表示资源存在、m28n 配置存在、英文名称存在、原服运行观察、当前本地运行接入。前面三项是独立静态事实；`liveObserved` 当前全部为 false，本地浏览器夹具不冒充原服采集。W3 启用 Training Grounds、Garden、Desert、Ocean、Jungle、Ant Hell、Sewers、Factory 共八图。Crystal Room 的资源和 map-0 路由均保留，独立实例资格/结算仍由 W7 恢复；Hel/Rift/历史 PvP 和附属实例资源不进入 W3 公开选图。endpoint 不是 WorldInstanceId，map-0 的三个配置名称分别保留。
+`present`、`routeConfigured`、`clientNamePresent`、`liveObserved`、`implemented` 分别表示资源存在、m28n 配置存在、英文名称存在、原服运行观察、当前本地运行接入。前面三项是独立静态事实；`liveObserved` 当前全部为 false，本地浏览器夹具不冒充原服采集。W3 启用 Training Grounds、Garden、Desert、Ocean、Jungle、Hel、Ant Hell、Sewers、Factory 共九图。Crystal Room 的资源和 map-0 路由均保留，独立实例资格/结算仍由 W7 恢复；Rift/历史 PvP 和附属实例资源不进入 W3 公开选图。endpoint 不是 WorldInstanceId，map-0 的三个配置名称分别保留。
 
 Pyramid 和 `br/pyramid` 均显式登记为 `dynamic-map-unresolved`，不拿其他地下城替代。41 条有向 warp 中，39 条指向嵌入图中的唯一同名对象，2 条指向动态 Pyramid；21 条连接 W3 已启用地图。`Garden → Crystal Room` 虽可静态解析，W3 仍不开放。Training Grounds → Garden 只有单向声明，不凭邻接关系生成反向边。
+
+## Hel 入口与边界
+
+快速开局的第五项为 `hel`：选图行 4，原生资源 16，发现分组 `map-5`。这三个值不能互换。它不等于 `ant_hell`（资源 7）或未开放的 `br/hel`（资源 25）。保留单一连接和现有地图名；不需要改写角色存档或新增传送门。
+
+该地图有一个重生区、七个专属野怪区和七个 Gambler 区。客户端的 `minimap=false` 表示不显示小地图标题；回归测试使用资源号、人物绘制和红色地形验证进图。主动退出后，未另行选图时 Ready 返回 Garden。启用地图本身不证明暗印、积分排行、死亡奖励或定时血祭已与正式服一致。
 
 ## 几何与对象
 
@@ -29,7 +35,7 @@ Pyramid 和 `br/pyramid` 均显式登记为 `dynamic-map-unresolved`，不拿其
 
 `world_maps_test.py` 七项测试比对全量原对象/属性与静态边，检查启用/历史分离、旧 Garden 几何一致、点生成及 rarity，重复编译检查逐字节确定性。损坏原 TMJ 和删除真实 SVG 依赖均使转换失败，上一份成功 index 与运行产物保留。`tiled_import_test.py` 四项合成测试另外覆盖八种 GID 翻转、图层嵌套、旋转/椭圆/折线、负坐标 chunk、gzip/zlib、引用与损坏输入。开发 overlay 输出碰撞多边形与 warp 位置，正式游戏仍只由原客户端绘制。
 
-`world_transfer_test` 原生测试对八张启用图执行安全出生，并以独立 winding-number/穷举碰撞算法核对空间索引的随机点与多种半径；逐一执行 21 条具名传送与 21 个源 warp 的真实触发。测试同时覆盖到达去抖、重复操作、目标占用/不可用、旧生命输入和重连后的唯一控制权。开发用 `position_at_warp` 仅为隔离入口附近怪物战斗而沿用出生保护时长；它仍由正常 router step 触发传送，不改正式游戏的移动/战斗顺序。
+`world_transfer_test` 原生测试对九张启用图执行安全出生，并以独立 winding-number/穷举碰撞算法核对空间索引的随机点与多种半径；逐一执行 21 条具名传送与 21 个源 warp 的真实触发。测试同时覆盖到达去抖、重复操作、目标占用/不可用、旧生命输入和重连后的唯一控制权。开发用 `position_at_warp` 仅为隔离入口附近怪物战斗而沿用出生保护时长；它仍由正常 router step 触发传送，不改正式游戏的移动/战斗顺序。
 
 ```sh
 cmake --build build/world/native --target world_transfer_test
@@ -64,7 +70,7 @@ build/world/native/world_transfer_test
 | `desert`           | map-1  | 是   | 是     | 66   | 2064       | 35    | 17         | 4          |
 | `factory`          | map-7  | 是   | 是     | 20   | 2936       | 16    | 1          | 1          |
 | `garden`           | map-0  | 是   | 是     | 82   | 3345       | 41    | 20         | 8          |
-| `hel`              | map-5  | 是   | 否     | 16   | 422        | 14    | 0          | 0          |
+| `hel`              | map-5  | 是   | 是     | 16   | 422        | 14    | 0          | 0          |
 | `jungle`           | map-3  | 是   | 是     | 68   | 3142       | 38    | 24         | 4          |
 | `ocean`            | map-2  | 是   | 是     | 67   | 3690       | 38    | 22         | 2          |
 | `pvp1`             | —      | 否   | 否     | 1    | 348        | 1     | 0          | 0          |
