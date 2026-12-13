@@ -8,3 +8,5 @@ The Jungle screenshot is a visual target, not a source of official density measu
 - **New server only:** the gateway attempts a timed Super every 30 minutes. There is at most one living scheduled Super at once; ordinary natural Super rules remain separate. No scheduled birth is forced when all eligible maps are idle or have no safe site. The pending attempt retries at most once per minute.
 
 The legacy patch in this release is incremental from the previous d4607c1 dual-server package; its input already contains the previous d78aca8 Hel/combat patch. Keep the older and m28 stores separate.
+
+The new gateway now schedules fixed 50 ms simulation frames from monotonic deadlines rather than waiting 50 ms after work. A short stall can recover one frame; long stalls reset the schedule rather than bursting through queued frames. The advertised petal angular rate is not arbitrarily lowered. Revived players also receive a fresh native life/petal projection and can immediately regain movement controls.

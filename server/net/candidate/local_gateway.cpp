@@ -647,9 +647,9 @@ class Peer : public std::enable_shared_from_this<Peer> {
                         });
   }
 
-  void arm_tick() {
+  void arm_tick(std::chrono::steady_clock::time_point previous = std::chrono::steady_clock::now()) {
     if (closed_) return;
-    tick_.expires_after(50ms);
+    tick_.expires_at(limits::next_tick(previous, std::chrono::steady_clock::now()));
     tick_.async_wait([self=shared_from_this()](beast::error_code ec){
       if (ec || self->closed_) return;
       try {
@@ -658,7 +658,7 @@ class Peer : public std::enable_shared_from_this<Peer> {
           return self->stop();
         if (self->exchanged_hello_ && !self->send_frames(self->gateway_.session(self->connection_)->advance(
             self->gateway_.advances_shared_world(self->connection_)))) return;
-        self->arm_tick();
+        self->arm_tick(self->tick_.expiry());
       } catch (const std::exception&) {self->stop();}
     });
   }

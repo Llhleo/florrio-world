@@ -1,6 +1,8 @@
 #include "candidate_garden_interest.hpp"
 
+#include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <iostream>
 #include <stdexcept>
 
@@ -245,10 +247,85 @@ void functional_petals(const std::filesystem::path& root) {
         "Removing Golden Leaf changed prior progress rather than restoring the rate");
 }
 
+
+// Track one physical Basic through wrap-around, row edits, Q/E and reverse.
+// Comparing the phase accumulator to a second call of the same speed formula
+// would miss a clock or motion bug. Read tag 21 and both actual XY transforms.
+void orbit_motion(const std::filesystem::path& root) {
+  using namespace florr;
+  using world::Petal;
+  using world::Rarity;
+  const core::ConnectionId connection(10);
+  candidate_test::GardenAuthority garden(root);
+  const auto owner=garden.join(connection);
+  auto& map=garden.world();
+  world::Loadout row{};
+  row[0]={Petal::basic,Rarity::common};
+  map.enqueue_loadout(owner.owner,row);
+  unsigned sequence=0;
+  const auto measure=[&](std::uint8_t buttons,std::uint8_t dial,double expected) {
+    check(garden.accept(connection,{++sequence,buttons,0,0,dial,1}),"Rejected rotation input");
+    for (int i=0;i<100;++i) garden.tick();  // Let row reloads and the orbit spring settle.
+    const auto tracked=map.petal_states().front().entity;
+    const auto basic=map.view(tracked);
+    check(basic && basic->petal==Petal::basic,"Missing physical Basic");
+    double previous{},travel{};
+    const double start=map.elapsed();
+    for (int i=0;i<=80;++i) {
+      if (i) garden.tick();
+      constexpr std::uint32_t body=32769,petal=32784;
+      const auto packet=cf::WorldProjection(1,3+i,6)
+        .move(body,*garden.player()).move(petal,map.view(tracked).value()).packet();
+      wire::Reader envelope(packet);
+      check(envelope.u8()==1 && envelope.varuint()==1 && envelope.varuint()==3u+i &&
+            envelope.varuint()==6,"Wrong orbit frame");
+      const auto size=envelope.varuint();
+      wire::Reader frame(envelope.take(size));
+      check(frame.u32()==0,"Unexpected deletion");
+      const auto xy=[&](std::uint32_t handle) {
+        check(frame.u32()==handle && frame.u8()==156 && frame.varuint()==1 &&
+              frame.varuint()==2,"Missing orbit transform");
+        (void)frame.u16();
+        check(frame.varuint()==3,"Missing orbit Y");
+        const auto y=frame.f32();
+        check(frame.varuint()==0,"Missing orbit X");
+        return core::Vec2{frame.f32(),y};
+      };
+      const auto center=xy(body);
+      check(frame.varuint()==4,"Missing flower appearance");
+      (void)frame.varuint();
+      check(frame.varuint()==0,"Missing facing");
+      (void)frame.u8();
+      check(frame.varuint()==8 && std::abs(frame.f32()-expected)<.0001 &&
+            frame.varuint()==1,"Native signed dial lost its rotation rate");
+      const auto delta=xy(petal)-center;
+      const auto angle=std::atan2(delta.y,delta.x);
+      if (i) travel+=std::remainder(angle-previous,2*std::numbers::pi);
+      previous=angle;
+    }
+    check(std::abs(travel/(map.elapsed()-start)-expected)<.01,
+          "Actual petal transform rate differs from the native dial");
+  };
+  measure(0,255,2.5);
+  measure(sim::input_defend_bit,0,.75);
+  map.enqueue_talents(owner.owner,{52,53,54,55,56});
+  row[1]={Petal::faster,Rarity::common};
+  row[2]={Petal::faster,Rarity::eternal};
+  map.enqueue_loadout(owner.owner,row);
+  measure(sim::input_attack_bit,255,8.1);
+  row[3]={Petal::yin_yang,Rarity::rare};
+  map.enqueue_loadout(owner.owner,row);
+  measure(0,128,-8.1*(.3+.7*128/255));
+  std::swap(row[2],row[12]);
+  map.enqueue_loadout(owner.owner,row);
+  measure(sim::input_defend_bit,255,-6.);
+}
+
 int main(int argc,char** argv) {
   using namespace florr;
   namespace cf=wire::candidate::cf6185d2;
   if (argc!=2) return 2;
+  orbit_motion(argv[1]);
   feedback(argv[1]);
   sustained_interest(argv[1]);
   functional_petals(argv[1]);

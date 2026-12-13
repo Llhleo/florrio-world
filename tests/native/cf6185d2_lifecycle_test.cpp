@@ -163,18 +163,6 @@ void check_spawn_guard(const std::filesystem::path& root) {
   debuff();
   check(body->status.poisoned(map.elapsed()) && body->status.armor_debuff==3,
         "ordinary damage payloads did not return after the deadline");
-
-  candidate_test::GardenAuthority peer(game.shared_world(),core::AccountId(2));
-  const auto ally=peer.join(core::ConnectionId(3));
-  map.bodies().find(ally.id)->position=game.player()->position+core::Vec2{110,0};
-  map.enqueue_kill(ally.life);
-  game.tick();
-  map.enqueue_rescue(reconnect,fresh.life,ally.life);
-  game.tick();
-  const auto rescued=peer.player().value();
-  check(rescued.alive && rescued.life!=ally.life && rescued.invulnerable &&
-        std::abs(map.profile(rescued.id)->status.spawn_protected_until-map.elapsed()-5)<1e-9,
-        "teammate rescue created a targetable new life");
 }
 void check_transfer_camera_input(const std::filesystem::path& root) {
   namespace wirecf=wire::candidate::cf6185d2;
@@ -381,6 +369,47 @@ void check_death_projection(const std::filesystem::path& root,bool suffix) {
   check(next.u32()==core::WireHandle::from_parts(1,2).value(),"new native actor reused stale handle");
   check(authority.player()->alive && authority.player()->life!=before.life &&
             authority.world().map().map_id()=="garden","respawn lost the authoritative life or region");
+
+  // Verify both a rescue on the death overlay and one after Continue.
+  candidate_test::GardenAuthority teammate(authority.shared_world(),core::AccountId(2));
+  const core::ConnectionId peer(2);
+  const auto helper=teammate.join(peer);
+  const auto previous=authority.player().value();
+  auto& map=authority.world();
+  map.bodies().find(helper.id)->position=previous.position+core::Vec2{0,115};
+  map.enqueue_kill(previous.life);
+  const auto death2=session.advance();
+  check(death2.size()==1 && !authority.player()->alive,"second death could not be observed");
+  (void)client.decode_server(death2.front());
+  if (suffix) {
+    const auto lobby2=transact(wire::Writer{}.varuint(85).varuint(76)
+       .varuint(86).varuint(56).u8(2).varuint(87).varuint(62));
+    check(lobby2.size()==1,"second death missing lobby");
+    (void)client.decode_server(lobby2.front());
+  }
+  map.enqueue_rescue(peer,helper.life,previous.life);
+  const auto frames=session.advance();
+  check(frames.size()==1,"teammate rescue did not publish a fresh actor");
+  const auto revived=client.decode_server(frames.front());
+  wire::Reader packet2(revived);
+  check(packet2.u8()==1 && packet2.varuint()==1,"missing rescue state envelope");
+  (void)packet2.varuint(); (void)packet2.varuint(); (void)packet2.varuint();
+  const auto removals=packet2.varuint();
+  (void)packet2.u16();
+  bool removed=false;
+  for (std::uint32_t i=0;i<removals;++i) removed|=packet2.u32()==core::WireHandle::from_parts(1,2).value();
+  (void)packet2.u8();
+  check(removed!=suffix && packet2.u32()==core::WireHandle::from_parts(1,3).value(),
+        "rescue must retire the corpse exactly once and use a fresh native handle");
+  const auto rescued=authority.player().value();
+  check(rescued.alive && rescued.life!=previous.life && rescued.invulnerable &&
+        std::abs(map.profile(rescued.id)->status.spawn_protected_until-map.elapsed()-5)<1e-9,
+        "teammate rescue created a targetable new life");
+  const auto input=transact(motion(suffix?88:85));
+  const auto update=session.advance();
+  check(input.empty() && update.size()==1 && authority.player()->attack &&
+        (authority.player()->position-rescued.position).length()>0.5,
+        "rescued player stuck on death screen or unable to move");
 }
 
 }

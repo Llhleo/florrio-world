@@ -17,6 +17,23 @@ static_assert(pending_idle == 25s && game_idle == 60s);
 static_assert(!age_expired(false, 30min - 1ms) && age_expired(false, 30min));
 static_assert(!age_expired(true, 30min) && !age_expired(true, 2h));
 
+void orbit_wall_clock() {
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::time_point{};
+  auto due = next_tick(start, start);
+  for (unsigned i = 1; i <= 200; ++i) {
+    check(due == start + i * 50ms, "world processing cost slowed the petal orbit clock");
+    const auto finish = due + (i % 3 == 0 ? 16ms : 8ms);
+    due = next_tick(due, finish);
+  }
+  const auto late = next_tick(due, due + 75ms);
+  check(late == due + 50ms && next_tick(late, due + 79ms) == due + 100ms,
+        "one short stall permanently displaced the simulation clock");
+  const auto resumed = next_tick(due, due + 3s);
+  check(resumed == due + 3050ms && next_tick(resumed, resumed + 12ms) == due + 3100ms,
+        "stale tick backlog after a long pause");
+}
+
 void ordered_stall() {
   Codec encoder, decoder;
   Outbox queue;
@@ -50,6 +67,7 @@ void hard_bounds() {
 }  // namespace
 
 int main() {
+  orbit_wall_clock();
   ordered_stall();
   hard_bounds();
   std::cout << "Candidate game/latency age, idle, lossless stall and queue limits passed\n";

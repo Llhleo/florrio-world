@@ -487,21 +487,24 @@ class LocalProofSession {
     ++tick_;
     const auto actor=garden_.player();
     if (!actor) return {};
-    if (phase_==Phase::respawn_lobby) return {};
-    if (phase_==Phase::respawn_pending) {
+    if (phase_==Phase::respawn_lobby && !actor->alive) return {};
+    if (phase_==Phase::respawn_pending || (death_published_ && actor->alive)) {
       // A non-clock-owning socket can publish before the shared map has
       // processed Ready. Do not mistake that old corpse for a failed spawn.
-      if (garden_.world().tick()==respawn_queued_tick_) return {};
+      if (phase_==Phase::respawn_pending && garden_.world().tick()==respawn_queued_tick_) return {};
       if (!actor->alive) {
         phase_=Phase::respawn_lobby;
         return {codec_.encode_server(WorldProjection(1,tick_,latest_accepted_)
           .view(fixture_view,0,actor->position,1,true).packet())};
       }
-      ++player_generation_;
-      death_published_=false;
-      phase_=Phase::active;
+      // A teammate can rescue this life before Continue or while picking
+      // a map. Project replacement against the previous native scene first.
       destination_tick_=tick_;
-      return publish(*actor,true);
+      auto frames=publish(*actor,true);
+      death_published_=dead_controls_pending_=false;
+      home_choice_.reset();
+      phase_=Phase::active;
+      return frames;
     }
     if (!actor->alive) {
       if (!fixed_clock_updates_) return {};
@@ -922,6 +925,22 @@ class LocalProofSession {
     const auto handle=[&](unsigned slot) {
       return core::WireHandle::from_parts(slot,scene_generation_).value();
     };
+    if (spawn && actor.alive && death_published_) {
+      if (phase_==Phase::active) {
+        // Continue normally removes these. A rescue can precede it.
+        interest_.clear(out);
+        clear_native_slots(out);
+        out.erase(player_handle());
+      } else if (phase_==Phase::respawn_lobby && home_choice_) {
+        const auto* preview=garden_.home_map(*home_choice_);
+        if (preview && preview->map_id()!=current.map().map_id()) {
+          out.erase(handle(3));
+          ++scene_generation_;
+          out.region(handle(3),current.map().map_id());
+        }
+      }
+      ++player_generation_;
+    }
     if (projected_world_!=&current) {
       camera_tick_=tick_;
       camera_shift_={previous_position_.x-actor.position.x,previous_position_.y-actor.position.y};
