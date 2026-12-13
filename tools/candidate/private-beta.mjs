@@ -24,7 +24,7 @@ label,input,button{display:block}input,button{font:inherit;box-sizing:border-box
 const noCache={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
 const equal=(a,b)=> typeof a==='string' && secretPattern.test(a) && timingSafeEqual(Buffer.from(a),Buffer.from(b));
 
-export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls}={}) {
+export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls,multiplayer=false}={}) {
   const outside=new URL(origin), upstream=new URL(gateway);
   if (outside.protocol!=='https:' || outside.origin!==origin || !secretPattern.test(code) ||
       upstream.protocol!=='http:' || upstream.hostname!=='localhost' || upstream.origin!==gateway || !upstream.port)
@@ -32,15 +32,20 @@ export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls}={})
   const maxAge=2*60*60;
   const sameHost=req=>req.headersDistinct.host?.length===1 && req.headers.host===outside.host;
   const sameOrigin=req=>req.headersDistinct.origin?.length===1 && req.headers.origin===origin;
-  let session=null;
-  const connectionSet=new Set(), activeSockets=new Set();
+  const sessions=new Map(), connectionSet=new Set(), activeSockets=new Set();
+  const revoke=session=>{
+    sessions.delete(session.token);
+    for (const socket of session.sockets) socket.destroy();
+  };
   const authenticated=req=>{
-    if (!session || Date.now()>=session.expires) return false;
     const matches=(req.headers.cookie||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith(cookieName+'='));
-    return matches.length===1 && equal(matches[0].slice(cookieName.length+1),session.token);
+    if (matches.length!==1) return;
+    const session=sessions.get(matches[0].slice(cookieName.length+1));
+    if (!session) return;
+    if (Date.now()>=session.expires) { revoke(session); return; }
+    return session;
   };
   const reply=(res,status,headers={},body='')=>res.writeHead(status,{...noCache,...headers}).end(body);
-  const forceClose=()=>{ for (const socket of activeSockets) socket.destroy(); };
   const onRequest=async(req,res)=>{
     if (!sameHost(req) || (req.headersDistinct.origin && !sameOrigin(req))) return reply(res,403);
     if (req.url==='/beta/login' && req.method==='POST') {
@@ -53,8 +58,14 @@ export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls}={})
         }
         if (!/^code=[A-Za-z0-9_-]{32}$/.test(payload) || !equal(payload.slice(5),code)) return reply(res,403);
       } catch { req.destroy(); return; }
-      forceClose();
-      session={token:randomBytes(24).toString('base64url'),expires:Date.now()+maxAge*1000};
+      for (const existing of sessions.values()) {
+        if (!multiplayer || Date.now()>=existing.expires) revoke(existing);
+      }
+      const prior=authenticated(req);
+      if (prior) revoke(prior);
+      if (sessions.size>=16) return reply(res,503);
+      const session={token:randomBytes(24).toString('base64url'),expires:Date.now()+maxAge*1000,sockets:new Set()};
+      sessions.set(session.token,session);
       return reply(res,303,{Location:'/', 'Set-Cookie':cookieName+'='+session.token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+maxAge});
     }
     if (!['GET','HEAD'].includes(req.method)) return reply(res,405);
@@ -93,13 +104,14 @@ export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls}={})
   });
   server.on('upgrade',(req,client,head)=>{
     const deny=(status='403 Forbidden')=>client.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-    const key=req.headers['sec-websocket-key'];
-    if (req.method!=='GET' || !sameOrigin(req) || !sameHost(req) || !authenticated(req) ||
+    const key=req.headers['sec-websocket-key'], session=authenticated(req);
+    if (req.method!=='GET' || !sameOrigin(req) || !sameHost(req) || !session ||
         !sockets.has(req.url) || req.headers.upgrade?.toLowerCase()!=='websocket' || head.length ||
         req.headersDistinct['sec-websocket-protocol'] || req.headers['sec-websocket-version']!=='13' ||
         req.headersDistinct['sec-websocket-key']?.length!==1 || !/^[A-Za-z0-9+/]{22}==$/.test(key)) return deny();
-    if(activeSockets.size>=8) return deny('503 Service Unavailable');
+    if (activeSockets.size>=(multiplayer?32:8) || session.sockets.size>=8) return deny('503 Service Unavailable');
     activeSockets.add(client);
+    session.sockets.add(client);
     const remaining=session.expires-Date.now();
     const expiry=setTimeout(()=>client.destroy(),remaining);
     client.setTimeout(0);
@@ -109,7 +121,7 @@ export async function createPrivateBetaEdge({origin,code,gateway,port=0,tls}={})
     }});
     let remoteSocket;
     client.on('error',()=>client.destroy());
-    client.once('close',()=>{ clearTimeout(expiry); activeSockets.delete(client); proxy.destroy(); remoteSocket?.destroy(); });
+    client.once('close',()=>{ clearTimeout(expiry); activeSockets.delete(client); session.sockets.delete(client); proxy.destroy(); remoteSocket?.destroy(); });
     proxy.setTimeout(5000,()=>proxy.destroy());
     proxy.on('error',()=>{if (!client.destroyed) deny('502 Bad Gateway');});
     proxy.on('response',response=>{
@@ -148,7 +160,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
   try {
     const {values:v}=parseArgs({options:{
       origin:{type:'string'},'access-code-file':{type:'string'}, assets:{type:'string'},binary:{type:'string'},
-      'save-dir':{type:'string'}, port:{type:'string'}, 'gateway-port':{type:'string'}, 'loopback-tls-tunnel':{type:'boolean'}, 'private-https-startup':{type:'boolean'},
+      'save-dir':{type:'string'}, 'guest-dir':{type:'string'}, port:{type:'string'}, 'gateway-port':{type:'string'}, 'loopback-tls-tunnel':{type:'boolean'}, 'private-https-startup':{type:'boolean'},
     }});
     if (!v['loopback-tls-tunnel'] || !v['save-dir'] || !/^\d{1,5}$/.test(v.port) || +v.port<1024 || +v.port>65535)
       throw new Error('Beta requires a dedicated save directory, high port and explicit HTTPS tunnel flag');
@@ -164,10 +176,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
       throw new Error('Access-code file must be private and regular');
     const code=(await readFile(v['access-code-file'],'utf8')).trim();
     worker=await startCandidateLocalGateway({
-      assets:v.assets,binary:v.binary,saveDirectory:v['save-dir'],betaOrigin:v.origin,port:gatewayPort,
+      assets:v.assets,binary:v.binary,saveDirectory:v['save-dir'],guestDirectory:v['guest-dir'],betaOrigin:v.origin,port:gatewayPort,
       adminToken:gatewayPort ? process.env.FLORR_CANDIDATE_ADMIN_TOKEN || undefined : undefined,
       privateHttpsStartup:v['private-https-startup']===true});
-    edge=await createPrivateBetaEdge({origin:v.origin,code,gateway:worker.url,port:+v.port});
+    edge=await createPrivateBetaEdge({origin:v.origin,code,gateway:worker.url,port:+v.port,multiplayer:Boolean(v['guest-dir'])});
     console.log('Private beta edge listening on 127.0.0.1:'+edge.port);
     const close=async()=>{ await edge.close(); await worker.close(); };
     process.once('SIGTERM',close);

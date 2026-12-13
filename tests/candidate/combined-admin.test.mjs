@@ -43,7 +43,7 @@ function response(res,data, code = 200) {
   res.writeHead(code,{'content-type':'application/json'});
   res.end(JSON.stringify(data));
 }
-async function fixtures(t) {
+async function fixtures(t, multiplayer=false) {
   const legacy = [], preview = [];
   let open = true, bypassBuild = false;
   const legacyPort = await listener(t,(req,res) => {
@@ -65,7 +65,7 @@ async function fixtures(t) {
   });
   const candidatePort = await listener(t,(req,res)=>{
     preview.push({path:req.url,method:req.method,headers:req.headers});
-    if (req.url === '/healthz') return response(res,bypassBuild ? {...health,build:'legacy'} : health);
+    if (req.url === '/healthz') return response(res,bypassBuild ? {...health,build:'legacy'} : {...health,singleGuest:!multiplayer});
     if (req.headers.authorization !== 'Bearer ' + token) return response(res,{},401);
     if (req.url === '/internal/admin/admissions' && req.method === 'GET') return response(res,{ok:true,admissionsOpen:open});
     if (req.method !== 'POST' || !/^\/internal\/admin\/admissions\/(?:open|close)$/.test(req.url))
@@ -165,6 +165,17 @@ test('new controls stay locked if this installation has no separate credential',
   assert.equal(JSON.parse((await raw(byPort,here+'status',{headers:{cookie:good}})).body).url,
     'https://admin.example.test:19447/');
   await assert.rejects(()=>companion(t,pair,{origin:'http://public.example.test'}),/public HTTPS admin origin/);
+});
+
+test('verified multiplayer health exposes its independent capacity without touching old operations', async t=>{
+  const pair=await fixtures(t,true);
+  const port=await companion(t,pair);
+  const status=JSON.parse((await raw(port,here+'status',{headers:{cookie:good}})).body);
+  assert.equal(status.state,'verified');
+  assert.equal(status.limit,8);
+  assert.equal(status.admission.state,'available');
+  assert.equal(pair.legacy.length,1);
+  assert.equal(pair.legacy[0].body,'{"action":"catalog"}');
 });
 
 // Candidate runtime, native legacy auth/old panel and public URL split are all

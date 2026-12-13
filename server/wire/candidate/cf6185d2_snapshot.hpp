@@ -54,6 +54,12 @@ struct CandidateDummyObservation {
   std::optional<std::uint8_t> damage, armor, attack, body;
 };
 
+struct CandidateChat {
+  std::string text;
+  std::uint32_t channel{};
+  std::string target;
+};
+
 struct BootstrapObservation {
   enum class Kind { receipt, initial_request, following_request, ready_request, stationary_input, moved_input, replace_source, equip_request, death_continue, exit_status, leave_run, stale_camera, home_map, home_metadata, nickname, renderer_report, ready_cancel, talent_request, dummy_request, swap_request, settings_request };
   Kind kind;
@@ -68,6 +74,7 @@ struct BootstrapObservation {
   std::optional<CandidateSwapObservation> swap{};
   std::optional<SettingsPreferences> settings{};
   TalentPresetSettings talent_presets{};
+  std::optional<CandidateChat> chat{};
 };
 
 struct CandidateObservations {
@@ -190,14 +197,9 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
         }
         case 82: { // Native chat: text, channel selector and target.
           if (!observe_home && !observe_lifecycle) return result;
-          (void)command.cstring(1024);
-          (void)command.varuint();
-          (void)command.cstring(128);
-          // This single-owner preview has no chat service. Consume only
-          // this known layout, never retain, echo or relay the text, and
-          // don't strand subsequent controls in the reliable queue.
-          // Route this through the same side-effect-free ACK as renderer telemetry.
-          result.records.push_back({Kind::renderer_report,epoch,sequence});
+          BootstrapObservation event{Kind::renderer_report,epoch,sequence};
+          event.chat=CandidateChat{command.cstring(1024),command.varuint(),command.cstring(128)};
+          result.records.push_back(std::move(event));
           break;
         }
         case 91: { // Native permanent nickname: a single NUL-terminated string.

@@ -114,10 +114,11 @@ class LocalPreviewSave {
     exec("COMMIT");  // Exclusive mode retains SQLite's lock until close.
   }
 
-  [[nodiscard]] Admission authorize(std::string_view requested_token) {
+  [[nodiscard]] Admission authorize(std::string_view requested_token, std::string_view allocated_token={}) {
     if (requested_token.empty()) {
       if (!digest_.empty()) throw std::invalid_argument("Candidate guest identity required");
-      const auto token=make_token();
+      const auto token=allocated_token.empty() ? make_token() : std::string(allocated_token);
+      if (!valid_guest_token(token)) throw std::invalid_argument("Invalid allocated candidate identity");
       const auto digest=core::sha256_hex(token);
       auto row=statement("INSERT INTO cf_preview_guest(slot,digest) VALUES(1,?1)");
       check(sqlite3_bind_text(row.get(),1,digest.data(),static_cast<int>(digest.size()),SQLITE_TRANSIENT));
@@ -126,15 +127,22 @@ class LocalPreviewSave {
       authorized_=true;
       return profile(token);
     }
-    if (digest_.empty() || !requested_token.starts_with(token_prefix) ||
-        !hexadecimal(requested_token.substr(token_prefix.size()),64))
-      throw std::invalid_argument("Invalid candidate guest identity");
-    const auto expected=core::sha256_hex(requested_token);
-    if (CRYPTO_memcmp(expected.data(),digest_.data(),digest_.size())!=0)
+    if (!matches_token(requested_token))
       throw std::invalid_argument("Invalid candidate guest identity");
     authorized_=true;
     return profile(requested_token);
   }
+
+  [[nodiscard]] bool has_identity() const { return !digest_.empty(); }
+  [[nodiscard]] static bool valid_guest_token(std::string_view token) {
+    return token.starts_with(token_prefix) && hexadecimal(token.substr(token_prefix.size()),64);
+  }
+  [[nodiscard]] bool matches_token(std::string_view token) const {
+    if (!has_identity() || !valid_guest_token(token)) return false;
+    const auto expected=core::sha256_hex(token);
+    return CRYPTO_memcmp(expected.data(),digest_.data(),digest_.size())==0;
+  }
+  [[nodiscard]] static std::string allocate_guest_token() { return make_token(); }
 
   [[nodiscard]] bool needs_nickname() const { return nickname_.empty(); }
 

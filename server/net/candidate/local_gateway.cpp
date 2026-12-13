@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <set>
 
 namespace {
 namespace asio = boost::asio;
@@ -45,8 +46,9 @@ struct Asset {
 class Gateway : public std::enable_shared_from_this<Gateway> {
  public:
   Gateway(asio::io_context& io, std::filesystem::path root, const std::filesystem::path& stage,
-          unsigned short port,const std::filesystem::path& save_directory)
-      : listener(io, {asio::ip::address_v4::loopback(), port}), root_(std::move(root)) {
+          unsigned short port,const std::filesystem::path& save_directory,
+          const std::filesystem::path& guest_directory)
+      : listener(io, {asio::ip::address_v4::loopback(), port}), root_(std::move(root)),guest_directory_(guest_directory) {
     const auto p = std::to_string(listener.local_endpoint().port());
     host = "localhost:" + p;
     origin = "http://" + host;
@@ -66,56 +68,77 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
                  "map-" + n + ".json", "application/json", 16384);
     }
     assets.emplace("/healthz", Asset{"application/json",
-      "{\"ok\":true,\"build\":\"cf6185d2\",\"scope\":\"loopback\","
-      "\"singleGuest\":true,\"productionReady\":false}"});
+      std::string("{\"ok\":true,\"build\":\"cf6185d2\",\"scope\":\"loopback\",\"singleGuest\":")
+      +(multiplayer()?"false":"true")+",\"productionReady\":false}"});
     if (const char* raw = std::getenv("FLORR_CANDIDATE_ADMIN_TOKEN"); raw && *raw) {
       const std::string_view token(raw);
       if (token.size() != 64 || token.find_first_not_of("0123456789abcdef") != token.npos)
         throw std::invalid_argument("Invalid candidate admin token format");
       admin_bearer_ = "Bearer " + std::string(token);
     }
-    // Test data only. Fail at startup rather than take a WebSocket that cannot play.
-    garden_ = std::make_unique<GardenAuthority>(root_,true,true,stage);
-    if (save_directory.empty()) session_=std::make_unique<LocalProofSession>(*garden_,true,
-        LocalProofSession::AdmitGuest{},LocalProofSession::SaveActor{},LocalProofSession::Journal::Commit{},
-        LocalProofSession::ChooseName{},LocalProofSession::SaveActor{},true);
-    else {
-      save_=std::make_unique<LocalPreviewSave>(save_directory);
-      session_=std::make_unique<LocalProofSession>(*garden_,true,
-        [this](std::string_view guest) {
-          auto admission=save_->authorize(guest);
-          if (!garden_->player()) {
-            if (const auto& actor=save_->actor())
-              garden_->prepare_persistent_resume(actor->map,actor->map_hash,actor->player);
-            else garden_->prepare_persistent_name(admission.display_name);
-          }
-          return LocalProofSession::GuestProfile{std::move(admission.token),std::move(admission.public_id),
-                                                  std::move(admission.display_name),
-                                                  save_->progress(*garden_->world().catalog()),
-                                                  save_->needs_nickname(),save_->full_owner_unlock(),save_->preferences(),save_->talent_presets()};
-        },
-        [this](const auto& world,const auto& actor){save_->record(world,actor);},
-        [this](const auto& progress){save_->record_progress(progress);},
-        [this](const auto& name){return save_->choose_nickname(name);},
-        [this](const auto& world,const auto& actor){save_->record_death(world,actor);},true,
-        [this](const auto& options){save_->record_preferences(options);},
-        [this](const auto& presets){save_->record_talent_presets(presets);});
+    if (multiplayer()) {
+      namespace fs=std::filesystem;
+      const auto status=fs::symlink_status(guest_directory_);
+      if (save_directory.empty() || !fs::is_directory(status) ||
+          (status.permissions() & (fs::perms::group_all | fs::perms::others_all)) != fs::perms::none ||
+          fs::equivalent(save_directory,guest_directory_))
+        throw std::invalid_argument("Multiplayer requires a dedicated private guest directory");
+      for (const auto& entry:fs::directory_iterator(guest_directory_)) {
+        const auto name=entry.path().filename().string();
+        if (name.size()!=64 || name.find_first_not_of("0123456789abcdef")!=name.npos ||
+            !fs::is_directory(entry.symlink_status()) || ++guest_count_>guest_budget)
+          throw std::invalid_argument("Unsafe or over-capacity candidate guest directory");
+      }
     }
+    owner_.garden=std::make_unique<GardenAuthority>(root_,true,true,stage,multiplayer());
+    if (!save_directory.empty()) owner_.save=std::make_unique<LocalPreviewSave>(save_directory);
+    make_session(owner_);
   }
 
   void listen();
-
-  void release(ConnectionId connection) {
-    if (connection != game) return;
-    session_->close(connection);
-    game = {};
+  bool multiplayer() const { return !guest_directory_.empty(); }
+  bool claimed(ConnectionId connection) const { return games_.contains(connection); }
+  LocalProofSession* session(ConnectionId connection) {
+    const auto it=games_.find(connection);
+    return it==games_.end() || !it->second ? nullptr : it->second->session.get();
   }
-  LocalProofSession& session() { return *session_; }
+  LocalProofSession::Frames open(ConnectionId connection,std::span<const std::uint8_t> hello) {
+    namespace cf=florr::wire::candidate::cf6185d2;
+    auto& seat=games_.at(connection);
+    if (seat) throw std::logic_error("Candidate connection already bound");
+    auto* slot=&owner_;
+    if (multiplayer()) {
+      const auto token=cf::parse_guest_hello(hello).player_id;
+      if (!(token.empty() && !owner_.save->has_identity()) && !owner_.save->matches_token(token))
+        slot=&guest(token);
+    }
+    if (slot->connection.valid()) throw std::invalid_argument("Candidate account is already connected");
+    auto frames=slot->session->open(connection,hello);
+    seat=slot;
+    slot->connection=connection;
+    return frames;
+  }
+  void release(ConnectionId connection) {
+    const auto it=games_.find(connection);
+    if (it==games_.end()) return;
+    auto* slot=it->second;
+    // Do not leave a reconnectable half-closed save when a commit throws.
+    if (slot) {
+      slot->session->close(connection);
+      slot->connection={};
+    }
+    games_.erase(it);
+  }
   ConnectionId claim() {
-    if (!admissions_open_ || game.valid() || next_connection == std::numeric_limits<std::uint32_t>::max())
-      return {};
-    game = ConnectionId(++next_connection);
-    return game;
+    if (!admissions_open_ || games_.size()>=(multiplayer()?8u:1u) ||
+        next_connection == std::numeric_limits<std::uint32_t>::max()) return {};
+    const auto connection=ConnectionId(++next_connection);
+    games_.emplace(connection,nullptr);
+    return connection;
+  }
+  bool advances_shared_world(ConnectionId connection) const {
+    for (const auto& [id,slot]:games_) if (slot) return id==connection;
+    return false;
   }
 
   bool admissions_enabled() const { return !admin_bearer_.empty(); }
@@ -130,8 +153,85 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
   std::map<std::string, Asset, std::less<>> assets;
   std::string host, origin, csp;
   std::size_t connected{};
-  ConnectionId game;
  private:
+  struct Member {
+    std::unique_ptr<GardenAuthority> garden;
+    std::unique_ptr<LocalPreviewSave> save;
+    std::unique_ptr<LocalProofSession> session;
+    ConnectionId connection;
+    std::string new_token;
+  };
+  void make_session(Member& member) {
+    if (!member.save) {
+      member.session=std::make_unique<LocalProofSession>(*member.garden,true,
+        LocalProofSession::AdmitGuest{},LocalProofSession::SaveActor{},LocalProofSession::Journal::Commit{},
+        LocalProofSession::ChooseName{},LocalProofSession::SaveActor{},true);
+      return;
+    }
+    member.session=std::make_unique<LocalProofSession>(*member.garden,true,
+      [&member](std::string_view token) {
+        auto admission=member.save->authorize(token,member.new_token);
+        member.new_token.clear();
+        if (!member.garden->player()) {
+          if (const auto& actor=member.save->actor())
+            member.garden->prepare_persistent_resume(actor->map,actor->map_hash,actor->player);
+          else member.garden->prepare_persistent_name(admission.display_name);
+        }
+        return LocalProofSession::GuestProfile{std::move(admission.token),std::move(admission.public_id),
+          std::move(admission.display_name),member.save->progress(*member.garden->world().catalog()),
+          member.save->needs_nickname(),member.save->full_owner_unlock(),member.save->preferences(),
+          member.save->talent_presets()};
+      },
+      [&member](const auto& world,const auto& actor){member.save->record(world,actor);},
+      [&member](const auto& progress){member.save->record_progress(progress);},
+      [&member](const auto& name){return member.save->choose_nickname(name);},
+      [&member](const auto& world,const auto& actor){member.save->record_death(world,actor);},true,
+      [&member](const auto& options){member.save->record_preferences(options);},
+      [&member](const auto& presets){member.save->record_talent_presets(presets);});
+    if (multiplayer()) member.session->enable_team_play(
+      [this,&member](const auto& chat) { relay_chat(member,chat); });
+  }
+  Member& guest(std::string_view token) {
+    namespace fs=std::filesystem;
+    if (token.empty() && guest_count_>=guest_budget) throw std::invalid_argument("Candidate guest limit reached");
+    if (!token.empty() && !LocalPreviewSave::valid_guest_token(token))
+      throw std::invalid_argument("Unknown candidate guest");
+    const auto generated=token.empty() ? LocalPreviewSave::allocate_guest_token() : std::string{};
+    const auto digest=florr::core::sha256_hex(token.empty() ? std::string_view(generated) : token);
+    if (const auto cached=guests_.find(digest); cached!=guests_.end()) return *cached->second;
+    const auto directory=guest_directory_/digest;
+    if (token.empty()) {
+      if (!fs::create_directory(directory)) throw std::runtime_error("Candidate guest slot already used");
+      fs::permissions(directory,fs::perms::owner_all,fs::perm_options::replace);
+      ++guest_count_;
+    } else if (!fs::is_directory(fs::symlink_status(directory)) ||
+               !fs::is_regular_file(fs::symlink_status(directory/LocalPreviewSave::database_filename))) {
+      throw std::invalid_argument("Unknown candidate guest");
+    }
+    auto account=std::make_unique<Member>();
+    account->new_token=generated;
+    account->save=std::make_unique<LocalPreviewSave>(directory);
+    if (!token.empty() && !account->save->matches_token(token)) throw std::invalid_argument("Unknown candidate guest");
+    account->garden=std::make_unique<GardenAuthority>(owner_.garden->shared_world(),
+        florr::core::AccountId(2+guests_.size()));
+    make_session(*account);
+    return *guests_.emplace(digest,std::move(account)).first->second;
+  }
+  void relay_chat(Member& member,const florr::wire::candidate::cf6185d2::CandidateChat& chat) {
+    const auto sender=member.garden->player();
+    if (!sender || !sender->alive || (chat.channel!=0 && chat.channel!=4) || !chat.target.empty()) return;
+    const auto line=std::string(chat.channel==4 ? "[Map] " : "")+sender->name+
+      " (#"+member.session->public_chat_tag()+"): "+chat.text;
+    for (const auto& [connection,peer]:games_) {
+      if (!peer || &peer->garden->world()!=&member.garden->world() || !peer->session->active() ||
+          (peer!=&member && !peer->session->receives_room_chat())) continue;
+      const auto receiver=peer->garden->player();
+      if (!receiver || !receiver->alive || (chat.channel==0 &&
+          (sender->position-receiver->position).squared_length()>1800.*1800.)) continue;
+      peer->session->inbox_chat(line);
+    }
+  }
+
   void load_asset(const std::filesystem::path& stage, std::string route, std::string_view name,
                   std::string type, std::size_t limit) {
     const auto path = stage / name;
@@ -145,9 +245,12 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
     assets.emplace(std::move(route), Asset{std::move(type), std::move(content)});
   }
   std::filesystem::path root_;
-  std::unique_ptr<GardenAuthority> garden_;
-  std::unique_ptr<LocalPreviewSave> save_;
-  std::unique_ptr<LocalProofSession> session_;
+  std::filesystem::path guest_directory_;
+  static constexpr std::size_t guest_budget=128;
+  std::size_t guest_count_{};
+  Member owner_;
+  std::map<std::string,std::unique_ptr<Member>,std::less<>> guests_;
+  std::map<ConnectionId,Member*> games_;
   std::uint32_t next_connection{};
   std::string admin_bearer_;
   bool admissions_open_{true};
@@ -275,7 +378,7 @@ class Peer : public std::enable_shared_from_this<Peer> {
   void frame() {
     // A read completion may already be queued when a write or timer closes
     // this peer. Never let it open or feed the replacement guest's session.
-    if (closed_ || (!latency_ && connection_ != gateway_.game)) return stop();
+    if (closed_ || (!latency_ && !gateway_.claimed(connection_))) return stop();
     try {
       if (!socket_.got_binary() || read_.size() < 1 || read_.size() > frame_budget)
         return stop();
@@ -293,13 +396,13 @@ class Peer : public std::enable_shared_from_this<Peer> {
         if (frame.size() != 1 || frame[0] != 0) return stop();
         frames = {{0}};
       } else if (!exchanged_hello_) {
-        frames = gateway_.session().open(connection_, frame);
+        frames = gateway_.open(connection_, frame);
         // Give mobile handoffs one ping interval of grace. Silent clients
         // still release the slot; latency sockets never reach this branch.
         socket_.set_option(ws::stream_base::timeout{5s, limits::game_idle, true});
         exchanged_hello_ = true;
       } else {
-        frames = gateway_.session().receive(connection_, frame);
+        frames = gateway_.session(connection_)->receive(connection_, frame);
       }
       read_.consume(read_.size());
       if (send_frames(std::move(frames))) read_frame();
@@ -337,10 +440,11 @@ class Peer : public std::enable_shared_from_this<Peer> {
     tick_.async_wait([self=shared_from_this()](beast::error_code ec){
       if (ec || self->closed_) return;
       try {
-        if (self->gateway_.game!=self->connection_ ||
+        if (!self->gateway_.claimed(self->connection_) ||
             limits::age_expired(self->exchanged_hello_, std::chrono::steady_clock::now()-self->created_))
           return self->stop();
-        if (self->exchanged_hello_ && !self->send_frames(self->gateway_.session().advance())) return;
+        if (self->exchanged_hello_ && !self->send_frames(self->gateway_.session(self->connection_)->advance(
+            self->gateway_.advances_shared_world(self->connection_)))) return;
         self->arm_tick();
       } catch (const std::exception&) {self->stop();}
     });
@@ -397,17 +501,17 @@ unsigned short port_from(std::string_view text) {
 
 int main(int argc, char** argv) {
   constexpr std::string_view help =
-      "usage: world_cf6185d2_local_gateway REPO_ROOT GENERATED_ASSETS PORT [PRIVATE_SAVE_DIRECTORY]\n"
+      "usage: world_cf6185d2_local_gateway REPO_ROOT GENERATED_ASSETS PORT [PRIVATE_SAVE_DIRECTORY [PRIVATE_GUEST_DIRECTORY]]\n"
       "Development only; listen on 127.0.0.1. PORT=0 chooses a free port.\n"
       "Start using tools/candidate/local-gateway.mjs to verify browser assets.\n";
   if (argc == 2 && std::string_view(argv[1]) == "--help") {
     std::cout << help;
     return 0;
   }
-  if (argc != 4 && argc != 5) { std::cerr << help; return 2; }
+  if (argc < 4 || argc > 6) { std::cerr << help; return 2; }
   try {
     asio::io_context context(1);
-    auto gateway = std::make_shared<Gateway>(context, argv[1], argv[2], port_from(argv[3]), argc==5 ? argv[4] : "");
+    auto gateway = std::make_shared<Gateway>(context, argv[1], argv[2], port_from(argv[3]), argc>=5 ? argv[4] : "", argc==6 ? argv[5] : "");
     gateway->listen();
     // All callbacks run on the one world thread. No proxy and no external connections.
     std::cout << gateway->origin << std::endl;

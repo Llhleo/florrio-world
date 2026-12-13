@@ -82,6 +82,7 @@ struct CombatRules {
   MatchupMultipliers matchups{};
   bool experimental_petal_hitboxes{};
   bool typed_petal_projectiles{};
+  bool personal_drops{};
 };
 
 struct SpongeDamage {

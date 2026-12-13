@@ -4,6 +4,7 @@
 #include "app/candidate/cf6185d2_lifecycle.hpp"
 #include "app/candidate/cf6185d2_local_catalog.hpp"
 #include "app/candidate/cf6185d2_mechanics.hpp"
+#include "app/candidate/cf6185d2_progress.hpp"
 #include "world/world_instance.hpp"
 
 #include <array>
@@ -18,30 +19,65 @@ namespace florr::candidate_test {
 // This has no sockets, filesystem writes or account/client token persistence.
 class GardenAuthority {
  public:
+  struct SharedWorld {
+    std::shared_ptr<const world::WorldCatalog> catalog;
+    world::WorldInstance primary;
+    std::unique_ptr<app::WorldRouter> router;
+    std::map<core::AccountId,std::weak_ptr<app::candidate::PreviewJournal>> journals;
+    SharedWorld(const std::filesystem::path& root, bool natural_ecology, bool map_transfers,
+                const std::optional<std::filesystem::path>& stage, bool multiplayer)
+        : catalog(std::make_shared<const world::WorldCatalog>(
+              stage ? app::candidate::cf6185d2::load_staged_catalog(root,*stage)
+                    : world::WorldCatalog::load(root / "data/catalog/catalog.json"))),
+          primary(core::WorldInstanceId(1),
+                  world::GardenMap::load((root / "data/maps/world/garden.compiled.json").string()),
+                  42,catalog) {
+      const auto initialize = [natural_ecology,multiplayer](world::WorldInstance& instance) {
+        namespace cf = app::candidate::cf6185d2;
+        auto rules=cf::local_mechanic_rules(instance.combat_rules(),cf::LocalContactGeometry::diagram_preview);
+        rules.personal_drops=multiplayer;
+        instance.set_combat_rules(rules);
+        if (!natural_ecology) instance.enqueue_fixture("empty");
+      };
+      initialize(primary);
+      if (map_transfers) {
+        router=std::make_unique<app::WorldRouter>(primary,catalog);
+        router->set_initializer(initialize);
+        router->load_maps(root / "data/maps/index.json");
+      }
+    }
+  };
+
   explicit GardenAuthority(const std::filesystem::path& root, bool natural_ecology=false,
                            bool map_transfers=false,
-                           const std::optional<std::filesystem::path>& stage=std::nullopt)
-      : catalog_(std::make_shared<const world::WorldCatalog>(
-            stage ? app::candidate::cf6185d2::load_staged_catalog(root, *stage)
-                  : world::WorldCatalog::load(root / "data/catalog/catalog.json"))),
-        primary_(core::WorldInstanceId(1),
-                 world::GardenMap::load((root / "data/maps/world/garden.compiled.json").string()),
-                 42, catalog_) {
-    // The router initializes only lazily created worlds. Configure Garden
-    // through the same path, so neither transfers nor a resume change rules.
-    const auto initialize = [natural_ecology](world::WorldInstance& instance) {
-      namespace cf = app::candidate::cf6185d2;
-      instance.set_combat_rules(cf::local_mechanic_rules(
-          instance.combat_rules(), cf::LocalContactGeometry::diagram_preview));
-      if (!natural_ecology) instance.enqueue_fixture("empty");
-    };
-    initialize(primary_);
-    if (map_transfers) {
-      router_ = std::make_unique<app::WorldRouter>(primary_,catalog_);
-      router_->set_initializer(initialize);
-      router_->load_maps(root / "data/maps/index.json");
-    }
-    primary_.enqueue_name(account_, "CfGarden");
+                           const std::optional<std::filesystem::path>& stage=std::nullopt,bool multiplayer=false)
+      : GardenAuthority(std::make_shared<SharedWorld>(root,natural_ecology,map_transfers,stage,multiplayer),
+                        core::AccountId(1)) {}
+
+  GardenAuthority(std::shared_ptr<SharedWorld> shared,core::AccountId account)
+      : shared_(std::move(shared)),account_(account) {
+    if (!shared_ || !account_.valid()) throw std::invalid_argument("Missing candidate world or account");
+    world().enqueue_name(account_,"CfGarden");
+  }
+  [[nodiscard]] const std::shared_ptr<SharedWorld>& shared_world() const { return shared_; }
+
+  void bind_journal(const std::shared_ptr<app::candidate::PreviewJournal>& journal) {
+    shared_->journals[account_]=journal;
+    auto weak=std::weak_ptr<SharedWorld>(shared_);
+    world().set_pickup_handler([weak](core::AccountId owner,const world::DroppedItem& item) {
+      const auto shared=weak.lock();
+      if (!shared) return false;
+      const auto entry=shared->journals.find(owner);
+      const auto journal=entry==shared->journals.end() ? nullptr : entry->second.lock();
+      return journal && journal->pickup(item);
+    });
+    world().set_mob_defeat_handler([weak](const world::MobDefeat& event) {
+      const auto shared=weak.lock();
+      if (!shared) return false;
+      const auto entry=shared->journals.find(event.account);
+      const auto journal=entry==shared->journals.end() ? nullptr : entry->second.lock();
+      return journal && journal->defeat(event);
+    });
   }
 
   // Home row IDs in this native build are not region resource kinds or
@@ -49,14 +85,14 @@ class GardenAuthority {
   static constexpr std::array<std::string_view,4> home_maps{"garden","desert","ocean","jungle"};
   [[nodiscard]] std::uint16_t home_map_mask() const {
     std::uint16_t mask{};
-    if (router_) for (std::size_t i=0;i<home_maps.size();++i)
-      if (router_->maps().contains(std::string(home_maps[i]))) mask |= 1u << i;
+    if (shared_->router) for (std::size_t i=0;i<home_maps.size();++i)
+      if (shared_->router->maps().contains(std::string(home_maps[i]))) mask |= 1u << i;
     return mask;
   }
 
   [[nodiscard]] const world::GardenMap* home_map(unsigned row) const {
     if (row>=home_maps.size() || !(home_map_mask() & (1u<<row))) return nullptr;
-    return router_->maps().at(std::string(home_maps[row])).get();
+    return shared_->router->maps().at(std::string(home_maps[row])).get();
   }
 
   // A lobby preview does not migrate the owner. Commit a different selection
@@ -74,7 +110,7 @@ class GardenAuthority {
     const auto* worn=pending_resume_ ? &pending_resume_->loadout : world().loadout(account_);
     const auto gear=worn ? std::optional{*worn} : std::nullopt;
     const auto name=pending_resume_ ? pending_resume_->name : entry_name_;
-    if (!router_->select_start_map(account_,target->map_id()))
+    if (!shared_->router->select_start_map(account_,target->map_id()))
       throw std::runtime_error("Unavailable candidate home map");
     world().enqueue_name(account_,name);
     world().enqueue_level(account_,level);
@@ -172,14 +208,14 @@ class GardenAuthority {
     return world().view(current->body);
   }
   void tick() {
-    if (router_) router_->step(.05,true);
-    else primary_.step(.05);
+    if (shared_->router) shared_->router->step(.05,true);
+    else shared_->primary.step(.05);
   }
   [[nodiscard]] world::WorldInstance& world() {
-    return router_ ? *router_->world_for(account_) : primary_;
+    return shared_->router ? *shared_->router->world_for(account_) : shared_->primary;
   }
   [[nodiscard]] const world::WorldInstance& world() const {
-    return router_ ? std::as_const(*router_->world_for(account_)) : primary_;
+    return shared_->router ? std::as_const(*shared_->router->world_for(account_)) : shared_->primary;
   }
   void prepare_persistent_name(std::string name) {
     if (connection_.valid()) throw std::logic_error("Preview player is already bound");
@@ -196,7 +232,7 @@ class GardenAuthority {
   void prepare_persistent_resume(const std::string& map_id,std::string_view map_hash,
                                  const world::TransferPlayer& saved) {
     if (connection_.valid() || player()) throw std::logic_error("Preview player is already present");
-    if ((router_ && !router_->restore_map(account_,map_id)) || world().map().map_id()!=map_id ||
+    if ((shared_->router && !shared_->router->restore_map(account_,map_id)) || world().map().map_id()!=map_id ||
         world().map().source_sha256()!=map_hash ||
         (saved.health!=0 && !world().can_receive_transfer(account_,saved.position)))
       throw std::invalid_argument("Saved candidate map or location no longer matches");
@@ -215,14 +251,12 @@ class GardenAuthority {
   }
 
   void acknowledge_destination() {
-    if (router_) router_->confirm_projection(account_,world());
+    if (shared_->router) shared_->router->confirm_projection(account_,world());
   }
 
  private:
-  std::shared_ptr<const world::WorldCatalog> catalog_;
-  world::WorldInstance primary_;
-  std::unique_ptr<app::WorldRouter> router_;
-  const core::AccountId account_{1};
+  std::shared_ptr<SharedWorld> shared_;
+  const core::AccountId account_;
   core::ConnectionId connection_;
   std::uint32_t last_sequence_{};
   std::optional<world::TransferPlayer> pending_resume_;

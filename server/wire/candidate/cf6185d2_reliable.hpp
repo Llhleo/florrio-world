@@ -13,6 +13,9 @@ namespace florr::wire::candidate::cf6185d2 {
 inline constexpr std::uint8_t reliable_opcode = 5;
 inline constexpr std::uint32_t identity_command = 55;
 inline constexpr std::uint32_t profile_command = 27;
+// This build's f2010 command 26 reads a UTF-8 C string and three RGB bytes.
+// Command 46 is an account-status dialog in cf6185d2, not a chat field.
+inline constexpr std::uint32_t native_notice_command = 26;
 inline constexpr std::size_t inventory_entry_count = 1200;
 inline constexpr std::size_t progress_byte_count = 142;
 inline constexpr std::size_t gallery_species = 85;
@@ -46,7 +49,7 @@ inline void transform_reliable_payload(std::span<std::uint8_t> body) {
 inline Codec::Bytes reliable_packet(std::uint32_t epoch, std::uint32_t sequence,
                                     std::uint32_t command, std::span<const std::uint8_t> data) {
   if (!epoch || !sequence || (command != identity_command && command != profile_command &&
-      command != full_settings_command && command != settings_delta_command) ||
+      command != full_settings_command && command != settings_delta_command && command != native_notice_command) ||
       data.empty() || data.size() > 8192)
     throw std::invalid_argument("Invalid cf6185d2 guest bootstrap packet");
   Writer body;

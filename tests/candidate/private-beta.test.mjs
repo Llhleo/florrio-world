@@ -122,3 +122,28 @@ test('private beta launches its optional admin-enabled child on a separate loopb
   assert.equal((await fetch(target+'/close',{method:'POST',headers})).status,200);
   assert.deepEqual(await state(),{ok:true,admissionsOpen:false});
 });
+
+test('invited multiplayer logins do not revoke one another and are bounded',async t=>{
+  const {createPrivateBetaEdge}=await import('../../tools/candidate/private-beta.mjs');
+  const backend=http.createServer((_,res)=>res.end('authorized game'));
+  backend.listen(0,'127.0.0.1');
+  await once(backend,'listening');
+  const edge=await createPrivateBetaEdge({origin,code,gateway:'http://localhost:'+backend.address().port,multiplayer:true});
+  t.after(async()=>{ await edge.close(); await new Promise(resolve=>backend.close(resolve)); });
+  const login=Cookie=>request(edge.port,{method:'POST',path:'/beta/login',
+    headers:{Origin:origin,'Content-Type':'application/x-www-form-urlencoded',...(Cookie?{Cookie}:{})},body:'code='+code});
+  const cookie=res=>res.headers['set-cookie'][0].split(';')[0];
+  const play=Cookie=>request(edge.port,{path:'/client.wasm',headers:{Cookie}});
+  const a=cookie(await login()), b=cookie(await login());
+  assert.notEqual(a,b);
+  assert.equal((await play(a)).status,200);
+  assert.equal((await play(b)).status,200);
+  const anew=cookie(await login(a));
+  assert.notEqual(a,anew);
+  assert.equal((await play(a)).status,401);
+  assert.equal((await play(anew)).status,200);
+  assert.equal((await play(b)).status,200);
+  for (let i=2;i<16;i++) assert.equal((await login()).status,303);
+  assert.equal((await login()).status,503);
+  assert.equal((await play(b)).status,200);
+});

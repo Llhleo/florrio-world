@@ -1649,6 +1649,7 @@ void WorldInstance::collect_drops() {
     for (const auto& [account, player] : players_.records()) {
       const auto* body = store_.find(player.body);
       if (player.phase != sim::PlayerPhase::alive || !body || !body->alive ||
+          (combat_rules_.personal_drops && drop.owner.valid() && player.life!=drop.owner) ||
           (body->position - drop.position).length() >
               combat_rules_.pickup_radius * player_stats(player.life).pickup_multiplier +
                   player_stats(player.life).pickup_bonus +

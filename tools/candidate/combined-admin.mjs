@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 const authCookie = 'florr_admin_session';
 const hex64 = /^[a-f0-9]{64}$/;
-const previewInfo = { build:'cf6185d2', scope:'loopback', singleGuest:true, productionReady:false };
+const previewInfo = { build:'cf6185d2', scope:'loopback', productionReady:false };
 const panelPath = '/admin/';
 const prefix = panelPath + 'preview/';
 const verifyAction = Buffer.from('{"action":"catalog"}');
@@ -105,11 +105,12 @@ async function authorize(legacyPort, cookie) {
 
 async function health(candidatePort) {
   const response = await requestLoopback(candidatePort,{path:'/healthz'});
-  if (!response) return 'unavailable';
+  if (!response) return {state:'unavailable',limit:null};
   const item = readJson(response);
-  if (item?.ok !== true || !Object.entries(previewInfo).every(([field,value])=>item[field] === value))
-    return 'mismatch';
-  return 'verified';
+  if (item?.ok !== true || typeof item.singleGuest!=='boolean' ||
+      !Object.entries(previewInfo).every(([field,value])=>item[field] === value))
+    return {state:'mismatch',limit:null};
+  return {state:'verified',limit:item.singleGuest ? 1 : 8};
 }
 
 async function admissions(candidatePort, token, operation) {
@@ -192,14 +193,14 @@ export async function startCombinedAdmin({ origin, legacyPort, candidatePort, ad
       return send(403);
     const authorized = await authorize(legacyPort,cookie);
     if (authorized !== 'verified') return json(authorized === 'denied' ? 401 : 503,{state:authorized});
-    const live = await health(candidatePort);
+    const {state:live,limit} = await health(candidatePort);
     if (mutate) {
       if (live !== 'verified' || !adminToken) return json(503,{state:'unavailable'});
       const open = await admissions(candidatePort,adminToken,actions.get(req.url));
       return open === null ? json(503,{state:'unavailable'}) : json(200,{state:'available',open});
     }
     const open = live === 'verified' && adminToken ? await admissions(candidatePort,adminToken) : null;
-    return json(200,{state:live,build:previewInfo.build,limit:1,url:live === 'verified' ? publicCandidateUrl : null,
+    return json(200,{state:live,build:previewInfo.build,limit,url:live === 'verified' ? publicCandidateUrl : null,
       admission: open === null ? {state:adminToken ? 'unavailable' : 'unconfigured'}
         : {state:'available',open,csrf:csrf(cookie)}});
   });

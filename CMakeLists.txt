@@ -168,6 +168,11 @@ if(BUILD_TESTING)
   add_test(NAME world_cf6185d2_lifecycle
            COMMAND world_cf6185d2_lifecycle_test "${CMAKE_CURRENT_SOURCE_DIR}")
 
+  add_executable(world_cf6185d2_multiplayer_test tests/native/cf6185d2_multiplayer_test.cpp)
+  target_link_libraries(world_cf6185d2_multiplayer_test PRIVATE world_server)
+  add_test(NAME world_cf6185d2_multiplayer
+           COMMAND world_cf6185d2_multiplayer_test "${CMAKE_CURRENT_SOURCE_DIR}")
+
   add_executable(world_cf6185d2_multimap_test tests/native/cf6185d2_multimap_test.cpp)
   target_link_libraries(world_cf6185d2_multimap_test PRIVATE world_server)
   add_test(NAME world_cf6185d2_multimap

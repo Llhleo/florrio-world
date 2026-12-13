@@ -7,6 +7,7 @@
   const workspace = el('workspace');
   const view = el('admin-preview-workspace');
   const state = el('admin-preview-health');
+  const limit = el('admin-preview-limit');
   const status = el('admin-preview-admission-state');
   const refresh = el('admin-refresh-preview');
   const open = el('admin-preview-open');
@@ -57,6 +58,7 @@
     refresh.disabled = open.disabled = close.disabled = true;
     if (read) {
       state.textContent = '正在检查新版…';
+      limit.textContent = '接入上限尚未检查。';
       status.textContent = '正在检查…';
       setLink(null);
     } else status.textContent = '正在更新…';
@@ -77,6 +79,7 @@
       if (request !== control) return;
       if (read) {
         state.textContent = Object.hasOwn(labels,data.state) ? labels[data.state] : labels.unavailable;
+        if (Number.isInteger(data.limit)) limit.textContent = `最多同时接入 ${data.limit} 位授权玩家，不是在线人数。`;
         setLink(data.state === 'verified' ? data.url : null);
         admissions(data.admission);
       } else admissions(data);

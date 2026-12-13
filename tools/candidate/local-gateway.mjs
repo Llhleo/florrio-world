@@ -91,7 +91,7 @@ async function stageAssets(source, directory, betaOrigin, privateHttpsStartup, d
   ].map(([name, bytes]) => writeFile(path.join(directory, name), bytes, { mode: 0o600, flag: 'wx' })));
 }
 
-export async function startCandidateLocalGateway({ assets, binary, port = 0, adminToken, saveDirectory, betaOrigin, privateHttpsStartup=false } = {}) {
+export async function startCandidateLocalGateway({ assets, binary, port = 0, adminToken, saveDirectory, guestDirectory, betaOrigin, privateHttpsStartup=false } = {}) {
   if (privateHttpsStartup && !betaOrigin) throw new Error('Private HTTPS startup requires a private beta origin');
   if (!assets || !binary) throw new Error('Candidate browser assets and gateway executable are required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Port must be in 0..65535');
@@ -102,6 +102,8 @@ export async function startCandidateLocalGateway({ assets, binary, port = 0, adm
   if (adminToken) env.FLORR_CANDIDATE_ADMIN_TOKEN = adminToken;
   if (saveDirectory !== undefined && (typeof saveDirectory !== 'string' || !saveDirectory))
     throw new Error('Invalid private preview save directory');
+  if (guestDirectory !== undefined && (typeof guestDirectory !== "string" || !guestDirectory || !saveDirectory))
+    throw new Error("Multiplayer needs separate owner and guest directories");
   if (betaOrigin !== undefined &&
       (new URL(betaOrigin).protocol !== 'https:' || new URL(betaOrigin).origin !== betaOrigin))
     throw new Error('Expected one canonical HTTPS beta origin');
@@ -117,6 +119,7 @@ export async function startCandidateLocalGateway({ assets, binary, port = 0, adm
     await stageAssets(assets, stage, betaOrigin, privateHttpsStartup, Boolean(saveDirectory));
     const args = [root, stage, String(port)];
     if (saveDirectory) args.push(path.resolve(saveDirectory));
+    if (guestDirectory) args.push(path.resolve(guestDirectory));
     worker = spawn(path.resolve(binary), args, {
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env,
     });

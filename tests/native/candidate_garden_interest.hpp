@@ -23,7 +23,7 @@ class GardenInterest {
   void append(wire::candidate::cf6185d2::WorldProjection& out,
               const world::WorldInstance& world,const world::WorldEntityView& viewer,
               std::uint32_t region=wire::candidate::cf6185d2::fixture_region,
-              std::uint32_t viewer_handle=wire::candidate::cf6185d2::fixture_player) {
+              std::uint32_t viewer_handle=wire::candidate::cf6185d2::fixture_player, bool multiplayer=false) {
     using enum world::EntityKind;
     // Never replay hits from a previous map, life or document. A health
     // change is transient feedback, not part of the persistable snapshot.
@@ -54,17 +54,19 @@ class GardenInterest {
     constexpr std::size_t limit=96;
     const auto publish=[&](const auto& self,const world::WorldEntityView& actor,std::size_t depth) -> void {
       if (now.size()>=limit || depth>=limit || (actor.segmented && now.contains(actor.id))) return;
-      if (!actor.id.valid() || !actor.alive || actor.kind==world::EntityKind::player ||
+      if (!actor.id.valid() || !actor.alive || actor.id==viewer.id ||
+          (!multiplayer && actor.kind==player) ||
+          (multiplayer && actor.kind==drop && actor.owner_life.valid() && actor.owner_life!=viewer.life) ||
           (actor.map_object!=world::MapObjectKind::none &&
            actor.map_object!=world::MapObjectKind::target_dummy) ||
           actor.projectile_attached || !actor.position.finite() || !(actor.radius>0)) return;
-      if (actor.kind!=petal && actor.kind!=mob && actor.kind!=drop && actor.kind!=projectile) return;
+      if (actor.kind!=player && actor.kind!=petal && actor.kind!=mob && actor.kind!=drop && actor.kind!=projectile) return;
       const auto native=actor.native_projectile_type;
       // Detached threats can use a native stinger/seed descriptor instead
       // of a petal ID. Unrecognized kinds still stay outside the snapshot.
       if (actor.kind==projectile && native && native!=1 && native!=2 && native!=3 &&
           native!=5 && native!=6 && native!=7 && native!=8) return;
-      if (!(actor.kind==projectile && native) &&
+      if (actor.kind!=player && !(actor.kind==projectile && native) &&
           !world::client_entity_type(actor.kind,actor.petal,actor.mob,actor.map_object)) return;
       std::uint32_t leader=0;
       if (actor.segmented && actor.segment_leader.valid()) {
@@ -81,14 +83,20 @@ class GardenInterest {
       } else {
         const auto slot=take_handle();
         if (!slot) return;
-        const auto owner=actor.owner_life.valid() && actor.owner_life==viewer.life ? viewer_handle : 0;
+        std::uint32_t owner=actor.owner_life.valid() && actor.owner_life==viewer.life ? viewer_handle : 0;
+        if (!owner && multiplayer && actor.owner_life.valid() && (actor.kind==petal || actor.kind==projectile))
+          if (const auto* remote=world.players().find_life(actor.owner_life); remote && now.contains(remote->body))
+            owner=handles_.at(remote->body).handle;
         out.entity(*slot,region,actor,owner,leader);
         handles_.emplace(actor.id,TrackedEntity{*slot,actor.kind,actor.max_health});
       }
       now.insert(actor.id);
     };
+    if (multiplayer) for (const auto& actor:visible)
+      if (actor.kind==player) publish(publish,actor,0);
     for (const auto& actor:visible) {
       if (now.size()>=limit) break;
+      if (multiplayer && actor.kind==player) continue;
       publish(publish,actor,0);
     }
     for (auto it=handles_.begin();it!=handles_.end();) {

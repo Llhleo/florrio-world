@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <functional>
+#include <deque>
 #include <iterator>
 #include <utility>
 
@@ -79,6 +80,19 @@ class LocalProofSession {
       throw std::invalid_argument("Incomplete candidate save configuration");
   }
   using Frames=std::vector<Codec::Bytes>;
+  using RelayChat=std::function<void(const CandidateChat&)>;
+  void enable_team_play(RelayChat relay) { relay_chat_=std::move(relay); }
+  void inbox_chat(std::string text) {
+    if (inbox_.size()>=16) inbox_.pop_front();
+    inbox_.push_back(std::move(text));
+  }
+  [[nodiscard]] std::string public_chat_tag() const {
+    return public_id_.substr(public_id_.size()-std::min<std::size_t>(8,public_id_.size()));
+  }
+  [[nodiscard]] bool receives_room_chat() const {
+    constexpr auto bit=std::uint32_t{1}<<14;
+    return !(preferences_.present&bit) || preferences_.enabled&bit;
+  }
   Frames open(core::ConnectionId connection,std::span<const std::uint8_t> hello) {
     if (!connection.valid() || connection_.valid()) throw std::invalid_argument("Occupied fixture connection");
     const auto guest=parse_guest_hello(hello).player_id;
@@ -111,6 +125,7 @@ class LocalProofSession {
     dead_controls_pending_=false;
     reordered_open_=false;
     home_choice_.reset();
+    inbox_.clear();
     interest_=GardenInterest{};
     native_slots_={};
     native_slot_generation_={};
@@ -322,6 +337,10 @@ class LocalProofSession {
           ack=n;
           continue;
         }
+        if (relay_chat_ && observation.chat && observation.epoch==1 && phase_==Phase::active &&
+            !death_published_ && n>ready_sequence_) {
+          submit_chat(*observation.chat);
+        }
         if (observation.kind==Kind::stale_camera || observation.kind==Kind::renderer_report) {
           if (observation.epoch==1) ack=n;
           continue; // discard telemetry or stale pointers without calling the simulation
@@ -421,8 +440,11 @@ class LocalProofSession {
 
   // The gateway supplies one call per fixed 50 ms clock edge, never one
   // per received browser package in clocked mode.
-  Frames advance() {
-    if (!active()) return {};
+  Frames advance(bool step=true) {
+    if (!active()) {
+      if (step && relay_chat_) garden_.tick();
+      return {};
+    }
     // Never apply an unacknowledged edit on a disconnect/leave tick.
     if (pending_loadout_ || pending_talents_) {
       if (const auto actor=garden_.persistent_snapshot(); actor && actor->connection==connection_) {
@@ -443,7 +465,7 @@ class LocalProofSession {
       pending_loadout_.reset();
       pending_talents_.reset();
     }
-    garden_.tick();
+    if (step) garden_.tick();
     ++tick_;
     const auto actor=garden_.player();
     if (!actor) return {};
@@ -476,6 +498,43 @@ class LocalProofSession {
     return publish(*actor,false);
   }
  private:
+  static bool valid_chat_text(std::string_view text) {
+    for (std::size_t i=0;i<text.size();) {
+      const auto first=static_cast<unsigned char>(text[i++]);
+      if (first<32 || first==127) return false;
+      if (first<128) continue;
+      const unsigned count=first<0xc2 ? 0 : first<0xe0 ? 1 : first<0xf0 ? 2 : first<=0xf4 ? 3 : 0;
+      if (!count || count>text.size()-i) return false;
+      const auto trail=static_cast<unsigned char>(text[i]);
+      if ((first==0xe0 && trail<0xa0) || (first==0xed && trail>=0xa0) ||
+          (first==0xf0 && trail<0x90) || (first==0xf4 && trail>=0x90) ||
+          (first==0xc2 && trail<0xa0) ||
+          (first==0xe2 && ((trail==0x80 && static_cast<unsigned char>(text[i+1])>=0xa8) ||
+                         (trail==0x81 && static_cast<unsigned char>(text[i+1])>=0xa6)))) return false;
+      for (unsigned j=0;j<count;++j) if ((static_cast<unsigned char>(text[i++])&0xc0)!=0x80) return false;
+    }
+    return true;
+  }
+  void submit_chat(CandidateChat chat) {
+    auto& text=chat.text;
+    const auto start=text.find_first_not_of(' ');
+    if (start==text.npos || text.size()>240 || !valid_chat_text(text)) return;
+    text=text.substr(start,text.find_last_not_of(' ')-start+1);
+    const auto now=std::chrono::steady_clock::now();
+    if (now-last_chat_<std::chrono::milliseconds(900)) return;
+    last_chat_=now;
+    if (chat.channel==0 && text.starts_with("!map ") && chat.target.empty()) {
+      chat.channel=4;
+      text.erase(0,5);
+    }
+    if (text.empty() || text.starts_with('/') || (chat.channel!=0 && chat.channel!=4) || !chat.target.empty()) {
+      inbox_chat("Chat: nearby, or !map followed by your message.");
+      return;
+    }
+    std::replace(text.begin(),text.end(),'<','[');
+    std::replace(text.begin(),text.end(),'>',']');
+    relay_chat_(chat);
+  }
   Frames quit_to_lobby(std::uint32_t acknowledged) {
     if (const auto snapshot=current_saved_actor()) save_(garden_.world(),*snapshot);
     garden_.quit(connection_);
@@ -488,6 +547,7 @@ class LocalProofSession {
     pending_loadout_.reset();
     pending_talents_.reset();
     projected_loadout_.reset();
+    inbox_.clear();
     WorldProjection wait(1,++tick_,acknowledged);
     interest_.clear(wait);
     clear_native_slots(wait);
@@ -640,6 +700,12 @@ class LocalProofSession {
       journal_->dirty=false;
     }
     packets.push_back(project(actor,spawn));
+    for (unsigned i=0;i<4 && !inbox_.empty();++i) {
+      const auto text=std::move(inbox_.front());
+      inbox_.pop_front();
+      packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,native_notice_command,
+          Writer{}.cstring(text).u8(255).u8(255).u8(255).bytes)));
+    }
     return packets;
   }
   // CF packs its two native rows using the *current* unlocked width.
@@ -848,7 +914,7 @@ class LocalProofSession {
     if (spawn) out.entity(player,region,actor);
     else if (!actor.alive) out.status(player,actor);
     else out.move(player,actor).status(player,actor);
-    if (spawn) Journal::bind(garden_.world(),actor.owner,journal_);
+    if (spawn) garden_.bind_journal(journal_);
     if (talent_change || (spawn && !selected.empty())) {
       out.talents(player,app::candidate::cf6185d2::talent_bits(selected));
       projected_talents_=selected;
@@ -866,7 +932,7 @@ class LocalProofSession {
       projected_loadout_=worn;
     }
     append_native_slots(out,current,actor,snapshot ? &snapshot->loadout : nullptr);
-    interest_.append(out,current,actor,region,player);
+    interest_.append(out,current,actor,region,player,static_cast<bool>(relay_chat_));
     clock(out);
     const auto* dummy=current.profile(nearest_dummy(actor));
     const auto settings=dummy ? std::optional(dummy->training_controls.value_or(
@@ -889,6 +955,9 @@ class LocalProofSession {
 
   bool needs_nickname_{},full_owner_unlock_{};
   GardenInterest interest_;
+  RelayChat relay_chat_;
+  std::deque<std::string> inbox_;
+  std::chrono::steady_clock::time_point last_chat_{};
   std::array<NativeSlot,world::active_loadout_slots> native_slots_{};
   std::array<std::uint32_t,world::active_loadout_slots> native_slot_generation_{};
   std::shared_ptr<Journal> journal_{std::make_shared<Journal>()};
