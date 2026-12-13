@@ -101,6 +101,19 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     const { epoch } = metadata;
     assert.match(settings, /<form id="drop-multiplier-form"[\s\S]*?保存掉落倍率/);
     assert.equal(metadata.baseDropMultiplier, 1);
+    assert.match(settings, /<form id="high-zone-density-form"[\s\S]*?保存刷怪密度/);
+    assert.equal(metadata.highZoneDensityPercent,250);
+    const density={action:'set-high-zone-density',epoch,expected:250,value:50};
+    for(const value of [49,401,-1,50.5,'100',null])
+      assert.equal((await post({...density,value})).status,400);
+    assert.equal((await post({...density,expected:401})).status,400);
+    assert.equal((await post({...density,target:'preview'})).status,400);
+    assert.equal((await post({...density,epoch:'stale'})).status,409);
+    assert.equal((await post(density,{Authorization:'Bearer invalid'})).status,401);
+    assert.deepEqual(await (await post(density)).json(),{highZoneDensityPercent:50});
+    assert.equal((await post(density)).status,409);
+    assert.deepEqual(await (await post({...density,expected:50,value:400})).json(),{highZoneDensityPercent:400});
+    assert.equal((await (await post({action:'catalog'})).json()).highZoneDensityPercent,400);
     const setRate = (expected, value, overrides = {}) => post({
       action:'set-drop-multiplier', epoch, expected, value, ...overrides
     });
@@ -113,6 +126,7 @@ test('private admin edits offline player equipment and authoritative mobs', { ti
     assert.deepEqual(await (await setRate(4294967295,3)).json(),{baseDropMultiplier:3});
     const persisted = new DatabaseSync(database);
     assert.equal(persisted.prepare('SELECT base_multiplier FROM drop_settings WHERE id=1').get().base_multiplier,3);
+    assert.equal(persisted.prepare('SELECT high_zone_percent FROM spawn_density_settings WHERE id=1').get().high_zone_percent,400);
     assert.equal(persisted.prepare('PRAGMA user_version').get().user_version,12);
     persisted.close();
     const configUrl = new URL('/world/client-config', host.url);

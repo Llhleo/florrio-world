@@ -41,5 +41,5 @@ test('reloading a dead Garden guest before Continue shows full HP and equipment 
   assert.equal(p.rendered.stage,'player');
   assert.equal(p.rendered.regionKind,1);
   assert.ok(p.bodyPixels>100);
-  assert.deepEqual(p.hud,{hp:255,first:1});
+  assert.deepEqual(p.hud,{hp:255,guard:true,first:1});
 });

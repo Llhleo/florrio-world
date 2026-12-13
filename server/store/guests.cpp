@@ -1,6 +1,7 @@
 #include "store/guests.hpp"
 
 #include "core/hash.hpp"
+#include "core/high_zone_density.hpp"
 #include "store/password.hpp"
 #include "core/level_stats.hpp"
 
@@ -519,6 +520,20 @@ Guests::Guests(const std::filesystem::path& path) {
     Statement drop_config(db_, "SELECT base_multiplier FROM drop_settings WHERE id=1");
     if (drop_config.step(db_) != SQLITE_ROW) throw std::runtime_error("Missing drop settings");
     drop_multiplier_.store(static_cast<std::uint32_t>(sqlite3_column_int64(drop_config.value, 0)));
+    // A rollback must not depend on an additional column in any previous table.
+    execute(db_, "CREATE TABLE IF NOT EXISTS spawn_density_settings("
+                 "id INTEGER PRIMARY KEY CHECK(id=1),high_zone_percent INTEGER NOT NULL "
+                 "CHECK(typeof(high_zone_percent)='integer' AND high_zone_percent BETWEEN 50 AND 400));");
+    Statement seed(db_, "INSERT OR IGNORE INTO spawn_density_settings(id,high_zone_percent) VALUES(1,?1)");
+    seed.integer(db_, 1, core::default_high_zone_density_percent);
+    seed.step(db_);
+    Statement density(db_, "SELECT high_zone_percent FROM spawn_density_settings WHERE id=1");
+    if (density.step(db_) != SQLITE_ROW || sqlite3_column_type(density.value, 0) != SQLITE_INTEGER)
+      throw std::runtime_error("Missing spawn density");
+    const auto percent = sqlite3_column_int64(density.value, 0);
+    if (percent < core::min_high_zone_density_percent || percent > core::max_high_zone_density_percent)
+      throw std::runtime_error("Invalid spawn density");
+    high_zone_density_.store(static_cast<unsigned>(percent));
     migration.commit();
   } catch (...) {
     sqlite3_close(db_);
@@ -888,6 +903,22 @@ bool Guests::set_base_drop_multiplier(std::uint32_t expected, std::uint32_t valu
   if (sqlite3_changes(db_) != 1) return false;
   transaction.commit();
   drop_multiplier_.store(value);
+  return true;
+}
+
+bool Guests::set_high_zone_density_percent(unsigned expected, unsigned value) {
+  if (!core::valid_high_zone_density_percent(expected) || !core::valid_high_zone_density_percent(value))
+    return false;
+  std::lock_guard lock(mutex_);
+  Transaction transaction(db_);
+  Statement update(db_, "UPDATE spawn_density_settings SET high_zone_percent=?1 "
+                         "WHERE id=1 AND high_zone_percent=?2");
+  update.integer(db_, 1, value);
+  update.integer(db_, 2, expected);
+  update.step(db_);
+  if (sqlite3_changes(db_) != 1) return false;
+  transaction.commit();
+  high_zone_density_.store(value);
   return true;
 }
 

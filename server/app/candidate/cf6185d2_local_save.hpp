@@ -5,6 +5,7 @@
 #include "app/candidate/cf6185d2_talents.hpp"
 #include "core/bytes.hpp"
 #include "core/hash.hpp"
+#include "core/high_zone_density.hpp"
 #include "core/level_stats.hpp"
 #include "world/world_instance.hpp"
 #include "wire/candidate/cf6185d2_settings.hpp"
@@ -295,6 +296,35 @@ class LocalPreviewSave {
                        "ON CONFLICT(slot) DO UPDATE SET drops=excluded.drops,tp=excluded.tp");
     check(sqlite3_bind_int64(row.get(),1,drops));
     check(sqlite3_bind_int64(row.get(),2,tp));
+    done(row);
+  }
+
+  // Only the persistent gateway owner uses this setting. No per-player tables
+  // or existing tuning rows need migration, including when rolling back.
+  [[nodiscard]] unsigned high_zone_density_percent() const {
+    auto exists=statement("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cf_preview_spawn_density'");
+    const auto code=sqlite3_step(exists.get());
+    if (code==SQLITE_DONE) return core::default_high_zone_density_percent;
+    if (code!=SQLITE_ROW) throw std::runtime_error("Cannot inspect candidate density");
+    done(exists);
+    auto row=statement("SELECT high_zone_percent FROM cf_preview_spawn_density WHERE slot=1");
+    const auto result=sqlite3_step(row.get());
+    if (result==SQLITE_DONE) return core::default_high_zone_density_percent;
+    if (result!=SQLITE_ROW || sqlite3_column_type(row.get(),0)!=SQLITE_INTEGER)
+      throw std::runtime_error("Cannot read candidate density");
+    const auto value=sqlite3_column_int64(row.get(),0);
+    if (value<core::min_high_zone_density_percent || value>core::max_high_zone_density_percent)
+      throw std::runtime_error("Invalid candidate density");
+    return static_cast<unsigned>(value);
+  }
+  void store_high_zone_density_percent(unsigned value) {
+    if (!core::valid_high_zone_density_percent(value)) throw std::invalid_argument("Invalid candidate density");
+    exec("CREATE TABLE IF NOT EXISTS cf_preview_spawn_density("
+         "slot INTEGER PRIMARY KEY CHECK(slot=1),high_zone_percent INTEGER NOT NULL "
+         "CHECK(typeof(high_zone_percent)='integer' AND high_zone_percent BETWEEN 50 AND 400))");
+    auto row=statement("INSERT INTO cf_preview_spawn_density(slot,high_zone_percent) VALUES(1,?1) "
+                       "ON CONFLICT(slot) DO UPDATE SET high_zone_percent=excluded.high_zone_percent");
+    check(sqlite3_bind_int64(row.get(),1,value));
     done(row);
   }
 

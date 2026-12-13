@@ -87,8 +87,8 @@
     .dash-panes { grid-template-columns:1fr; gap:6px; }
   }
   .split { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1.3fr); align-items:center; gap:14px 24px; }
-  :is(#talent-limit-form,#drop-multiplier-form) { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:end; margin:0; }
-  :is(#talent-limit-form,#drop-multiplier-form) label { margin:0; }
+  :is(#talent-limit-form,#drop-multiplier-form,#high-zone-density-form) { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:end; margin:0; }
+  :is(#talent-limit-form,#drop-multiplier-form,#high-zone-density-form) label { margin:0; }
   form { margin:0; }
   label { display:grid; min-width:0; gap:5px; margin:0 0 10px; font-size:.84rem; font-weight:600; color:var(--muted); }
   input,select,button { min-height:44px; min-width:0; max-width:100%; font:inherit; border:1px solid #536459; border-radius:10px; padding:8px 11px; }
@@ -175,7 +175,7 @@
   }
   @media (max-width:360px) {
     .row { grid-template-columns:minmax(0,1fr); gap:0; }
-    :is(#talent-limit-form,#drop-multiplier-form) { grid-template-columns:minmax(0,1fr); }
+    :is(#talent-limit-form,#drop-multiplier-form,#high-zone-density-form) { grid-template-columns:minmax(0,1fr); }
   }
 </style>
 <header class="masthead">
@@ -234,7 +234,7 @@
     </dl>
   </section>
   <section id="server-settings" class="card" aria-labelledby="server-settings-heading">
-    <div class="card-head"><span class="index" aria-hidden="true">01</span><div><h2 id="server-settings-heading">服务器设置</h2><p>管理全服天赋预算与掉落倍率。</p></div></div>
+    <div class="card-head"><span class="index" aria-hidden="true">01</span><div><h2 id="server-settings-heading">服务器设置</h2><p>管理旧服的天赋预算、掉落倍率与高等级区刷怪密度。</p></div></div>
     <div class="split">
       <form id="talent-limit-form" class="actions">
         <label>满级 TP 上限 <input id="talent-limit" type="number" min="45" max="10000" step="1" required></label>
@@ -248,6 +248,16 @@
         <button class="primary" type="submit">保存掉落倍率</button>
       </form>
       <small>默认 1 倍。每倍独立判定一次掉落；同种同级合成一叠。保存后立即应用于新掉落，不影响已有库存。</small>
+    </div>
+    <div class="split" id="high-zone-density-row">
+      <form id="high-zone-density-form" class="actions">
+        <label>高等级区刷怪密度（%）<input id="high-zone-density" type="number" min="50" max="400" step="1" required inputmode="numeric" aria-describedby="high-zone-density-hint"></label>
+        <button class="primary" type="submit">保存刷怪密度</button>
+      </form>
+      <div>
+        <small id="high-zone-density-hint"><strong id="high-zone-density-live"></strong> · 50% 至 400%，默认 250%。只调整旧服高等级区的自然刷怪目标，随补怪逐步生效，重启后保留。</small>
+        <button id="high-zone-density-default" type="button">填入默认值</button>
+      </div>
     </div>
     <div class="split">
       <label>面板显示 · 折叠怪物等级<select id="mob-fold-tier" aria-describedby="mob-fold-hint"></select></label>
@@ -360,6 +370,8 @@
     'stale-mob-selection':'所选怪物中有已离开或死亡的怪物，本次未删除。请刷新列表再选',
     'stale-mob-world':'地图实例已变化，本次未删除。请刷新列表再选',
     'unknown-mob-tier':'该怪物没有所选稀有度', 'map-not-loaded':'无法加载所选地图',
+    'invalid-high-zone-density':'刷怪密度须为 50 至 400 的整数',
+    'stale-high-zone-density':'旧服刷怪密度已被修改，请刷新后重试',
     'invalid-drop-multiplier':'请输入至少为 1 的整数倍率',
     'stale-drop-multiplier':'倍率已被其他管理员修改，请刷新后重试',
     'invalid-player-selection':'每次请选择 1 至 100 名玩家',
@@ -754,6 +766,7 @@
     catalog = await api('catalog');
     byId('talent-limit').value = catalog.talentLimit;
     byId('drop-multiplier').value = catalog.baseDropMultiplier;
+    displayDensity(catalog.highZoneDensityPercent);
     after = '0';
     player = playerId = undefined;
     byId('players').length = 1;
@@ -823,6 +836,25 @@
     status(`已勾选 ${selection.size} 名玩家，每批最多 ${maxPlayerSelection} 名`);
   };
   byId('clear-selection').onclick = () => { selection.clear(); showSelection(); status('已清空选择'); };
+  function displayDensity(percent) {
+    byId('high-zone-density-row').hidden = !Number.isInteger(percent);
+    byId('high-zone-density').value = percent ?? '';
+    byId('high-zone-density-live').textContent = Number.isInteger(percent) ? '旧服当前 ' + percent/100 + ' 倍' : '';
+  }
+  byId('high-zone-density-default').onclick = () => { byId('high-zone-density').value = 250; };
+  byId('high-zone-density-form').onsubmit = run(async () => {
+    const expected = catalog.highZoneDensityPercent;
+    const value = byId('high-zone-density').valueAsNumber;
+    if (value === expected) return '旧服刷怪密度未改变';
+    if (!confirm('将旧服高等级区刷怪密度从 ' + expected + '% 改为 ' + value + '%？')) {
+      displayDensity(expected);
+      return cancelled;
+    }
+    const result = await api('set-high-zone-density', {value, expected});
+    catalog.highZoneDensityPercent = result.highZoneDensityPercent;
+    displayDensity(catalog.highZoneDensityPercent);
+    return '已保存旧服高等级区刷怪密度：' + catalog.highZoneDensityPercent + '%。';
+  });
   byId('drop-multiplier-form').onsubmit = run(async () => {
     const rate = Number(value('drop-multiplier'));
     if (rate >= 100 && !confirm(`设置为 ${rate} 倍？新掉落可能大幅增加，请确认游戏经济可以承受。`)) return cancelled;

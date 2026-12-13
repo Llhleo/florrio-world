@@ -214,6 +214,7 @@ function validControl(c) {
     }
     case 'set-talent-limit': return fields('value','expected') && integer(c.value,399,993) && integer(c.expected,399,993);
     case 'set-drop-multiplier': return fields('value','expected') && integer(c.value,1,2097151) && integer(c.expected,1,2097151);
+    case 'set-high-zone-density': return fields('value','expected') && integer(c.value,50,400) && integer(c.expected,50,400);
     case 'broadcast-notice':
       return fields('message','color') && typeof c.color==='string' && /^#[0-9a-f]{6}$/i.test(c.color) &&
         typeof c.message==='string' && c.message.trim().length>0 && Buffer.byteLength(c.message)<=240 &&
@@ -249,13 +250,15 @@ function controlResponse(c,raw) {
   try{
     switch(c.action){
       case 'catalog': {
-        const {epoch,drop,tp,maps,worlds,rarities,mobs,petals}=raw;
+        const {epoch,drop,tp,highZoneDensityPercent,maps,worlds,rarities,mobs,petals}=raw;
+        // During a rolling upgrade an older gateway may omit this control.
         check(digest(epoch)&&integer(drop,1,2097151)&&integer(tp,399,993)&&
+          (highZoneDensityPercent===undefined||integer(highZoneDensityPercent,50,400))&&
           Array.isArray(maps)&&maps.length<=256&&maps.every(mapId)&&
           Array.isArray(worlds)&&worlds.length<=maps.length&&
           Array.isArray(rarities)&&rarities.length<=10&&rarities.every(text) &&
           Array.isArray(mobs)&&mobs.length<=500&&Array.isArray(petals)&&petals.length<=500);
-        return {epoch,drop,tp,maps,rarities,mobs:mobs.map(definition),petals:petals.map(definition),
+        return {epoch,drop,tp,highZoneDensityPercent,maps,rarities,mobs:mobs.map(definition),petals:petals.map(definition),
           worlds:worlds.map(w=>{
             check(maps.includes(w.map)&&integer(w.super)&&integer(w.entities)&&Number.isSafeInteger(w.tick)&&w.tick>=0);
             return {map:w.map,super:w.super,tick:w.tick,entities:w.entities};
@@ -271,6 +274,7 @@ function controlResponse(c,raw) {
       }
       case 'set-item':
       case 'clear-slot': return raw.ok===true ? {ok:true} : null;
+      case 'set-high-zone-density':
       case 'set-drop-multiplier':
       case 'set-talent-limit': return raw.value===c.value ? {value:c.value} : null;
       case 'list-mobs':

@@ -2,6 +2,7 @@
 
 #include "app/candidate/cf6185d2_local_save.hpp"
 #include "candidate_garden_session.hpp"
+#include "core/high_zone_density.hpp"
 #include "core/json.hpp"
 
 #include <algorithm>
@@ -77,6 +78,7 @@ class PreviewAdmin {
   std::string catalog(const Shared& shared) const {
     std::ostringstream out;
     out<<"{\"epoch\":"<<std::quoted(epoch_)<<",\"drop\":"<<*shared.drop_multiplier
+       <<",\"highZoneDensityPercent\":"<<*shared.high_zone_density
        <<",\"tp\":"<<shared.max_level_tp<<",\"maps\":[";
     bool first=true;
     for (const auto& [map,_]:shared.router->maps()) {
@@ -230,6 +232,7 @@ class PreviewAdmin {
     if (owner) {
       const auto [rate,limit]=owner->admin_tuning();
       *shared.drop_multiplier=rate;
+      *shared.high_zone_density=owner->high_zone_density_percent();
       shared.max_level_tp=limit;
     }
     std::array<unsigned char,32> entropy{};
@@ -272,6 +275,18 @@ class PreviewAdmin {
         });
         next_notice_=now+std::chrono::seconds(5);
         return "{\"recipients\":"+std::to_string(count)+"}";
+      }
+      if (action=="set-high-zone-density") {
+        if (!owner) return error("unavailable");
+        if (request.size()!=4) return error("invalid");
+        const auto expected=number(request.at("expected")), value=number(request.at("value"));
+        if (!core::valid_high_zone_density_percent(expected) || !core::valid_high_zone_density_percent(value))
+          return error("invalid");
+        if (expected!=*shared.high_zone_density) return error("stale");
+        // One serialized loop owns this database. Never publish before SQLite commits.
+        owner->store_high_zone_density_percent(value);
+        *shared.high_zone_density=value;
+        return "{\"value\":"+std::to_string(value)+"}";
       }
       if (action=="set-talent-limit" || action=="set-drop-multiplier") {
         if (!owner) return error("unavailable");

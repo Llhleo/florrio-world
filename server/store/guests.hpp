@@ -182,6 +182,8 @@ class Guests {
   [[nodiscard]] std::uint32_t talent_limit(const std::string& token = {}) const;
   [[nodiscard]] std::uint32_t base_drop_multiplier() const { return drop_multiplier_.load(); }
   bool set_base_drop_multiplier(std::uint32_t expected, std::uint32_t value);
+  [[nodiscard]] unsigned high_zone_density_percent() const { return high_zone_density_.load(); }
+  bool set_high_zone_density_percent(unsigned expected, unsigned value);
   bool set_talent_limit(std::uint32_t limit);
   void record_mob_defeat(const std::string& token, const std::string& key, std::uint32_t type,
                          std::uint8_t rarity, std::uint32_t experience);
@@ -208,6 +210,7 @@ class Guests {
 
  private:
   std::atomic<std::uint32_t> drop_multiplier_{1};
+  std::atomic<unsigned> high_zone_density_{};
   sqlite3* db_{};
   mutable std::mutex mutex_;
   bool ensure_starter_locked(const std::string& token);

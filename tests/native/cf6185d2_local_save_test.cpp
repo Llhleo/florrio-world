@@ -67,6 +67,10 @@ void check_admin_guards(const fs::path& root,const fs::path& dir) {
     const auto settings=save.admin_tuning();
     check(settings.first==1 && settings.second==399,"New server settings must start at 1 and 399");
     save.store_admin_tuning(3,600);
+    check(save.high_zone_density_percent()==250,"Existing TP/drop settings must not disable the density default");
+    rejects([&]{ save.store_high_zone_density_percent(49); });
+    rejects([&]{ save.store_high_zone_density_percent(401); });
+    save.store_high_zone_density_percent(135);
     rejects([&]{ save.store_admin_tuning(0,600); });
     rejects([&]{ save.store_admin_tuning(3,398); });
     rejects([&]{ save.store_admin_tuning(3,994); });
@@ -87,6 +91,7 @@ void check_admin_guards(const fs::path& root,const fs::path& dir) {
   {
     Save save(dir);
     check(save.admin_tuning()==std::pair{3u,600u},"Settings were not persistent");
+    check(save.high_zone_density_percent()==135,"Density was not persistent");
     const auto before=save.admin_inventory(catalog);
     rejects([&]{(void)save.progress(catalog);});
     check(before.items.inventory[index]==9 && before.slots==5,"Wrong inventory or slot count");
@@ -299,14 +304,16 @@ void restart_after_death(const fs::path& root,const fs::path& state) {
           garden.persistent_snapshot()->level==200 && garden.persistent_snapshot()->talents==talents &&
           garden.persistent_snapshot()->loadout==loadout,"Restart lost actor metadata");
     if (run==1) {
-      check(fresh.health==fresh.max_health && body->status.spawn_protected_until>=world.elapsed()+4.9,
+      check(fresh.health==fresh.max_health && fresh.invulnerable &&
+            body->status.spawn_protected_until>=world.elapsed()+4.9,
             "confirmed death was lost on restart: stale critical HP returned without respawn");
       const auto cp=garden.persistent_snapshot()->checkpoint;
       check(cp && cp->death_count==1,"Restarted death didn't consume one checkpoint respawn");
       check(garden.persistent_snapshot()->second_chance_remaining>29,
             "Restart incorrectly reset Second Chance's previously consumed cooldown");
     } else if (run==2) {
-      check(fresh.health==critical_hp && body->status.spawn_protected_until==0,
+      check(fresh.health==critical_hp && !fresh.invulnerable && body->status.spawn_protected_until==0 &&
+            body->status.invulnerable_until<=world.elapsed(),
             "An actual living reconnect was healed or given respawn protection");
     }
     if (run<=1) {
@@ -344,7 +351,15 @@ void restart_after_death(const fs::path& root,const fs::path& state) {
       check(save.progress(*world.catalog()).inventory.at(idx)==2,
             "Confirmed death or cold rejoin changed Corruption stock");
     }
+    if (run==2) {
+      // The shared world's clock owner can settle death before this player's
+      // socket has a chance to publish it. Close must not leave an old live save.
+      world.enqueue_kill(fresh.life);
+      garden.tick();
+      check(!garden.player()->alive && !save.actor()->dead(),"missing pre-publication death window");
+    }
     session.close(socket);
+    if (run==2) check(save.actor()->dead(),"disconnect lost a death already settled by another peer");
   }
 }
 

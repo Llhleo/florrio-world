@@ -20,6 +20,19 @@ constexpr double held_movement_grace = 0.100;
 constexpr double movement_full_scale = 100.0;
 constexpr double movement_stop_threshold = 1e-3;
 
+// Private HK tuning: keep the old first fill and spread additional work across ticks.
+constexpr std::size_t high_zone_reserve = 768;
+constexpr std::size_t high_zone_births_per_step = 12;
+
+bool ordinary_high_zone(const MapSpawnArea& area) {
+  return area.difficulty >= 42.5 && area.density > 0 && !area.force_rarity && !area.point_spawn &&
+         area.extra_spawn_delay == 0 && (!area.max_rarity || *area.max_rarity >= Rarity::mythic) &&
+         std::ranges::all_of(area.mobs, [](const auto& entry) {
+           return entry.kind != Mob::none && entry.kind != Mob::gambler &&
+                  entry.map_object == MapObjectKind::none;
+         });
+}
+
 // Wiki evidence lists 25 units per tier, with Unique sharing Eternal's size.
 double moon_radius(Rarity rarity) {
   return 25.0 * (1 + std::min(8u, static_cast<unsigned>(client_rarity(rarity))));
@@ -50,6 +63,15 @@ double rarity_center(double difficulty) {
                    (difficulty - lower->first) / (upper->first - lower->first));
 }
 
+bool high_difficulty_area(const MapSpawnArea& area) {
+  return area.difficulty >= 42.5 && !area.point_spawn && area.density > 0;
+}
+
+bool can_promote_ultra(const MapSpawnArea& area, const MobDefinition& mob) {
+  return !area.force_rarity && (!area.max_rarity || *area.max_rarity >= Rarity::super) &&
+         mob.rarities[Rarity::super].has_value();
+}
+
 std::optional<Rarity> choose_spawn_rarity(const MobDefinition& mob, double difficulty,
                                           double sample, const MapSpawnArea& area) {
   if (area.force_rarity) {
@@ -57,7 +79,7 @@ std::optional<Rarity> choose_spawn_rarity(const MobDefinition& mob, double diffi
   }
   // Only rebalance ordinary high-difficulty polygons. Forced/point spawners,
   // zero-density singletons and lower-map regions keep their authored behavior.
-  const bool high_band = area.difficulty >= 42.5 && !area.point_spawn && area.density > 0;
+  const bool high_band = high_difficulty_area(area);
   const double center = rarity_center(difficulty);
   std::array<double, rarity_count> weights{};
   double total = 0;
@@ -117,18 +139,10 @@ WorldInstance::WorldInstance(core::WorldInstanceId id, std::shared_ptr<const Gar
     throw std::invalid_argument("WorldInstance requires a valid identity");
   }
   spawn_slots_.reserve(map_->spawn_areas().size());
-  // Recording windows contain about 1.3 heads / million square units at
-  // TMJ density 1.4. These rounded local fits retain regional density ratios;
-  // body segments do not consume independent natural-spawn slots.
-  const double area_per_mob = map_->map_id() == "garden" ? 1'100'000.0
-                             : map_->map_id() == "jungle" ? 1'050'000.0
-                                                          : 1'000'000.0;
   for (const auto& area : map_->spawn_areas()) {
-    const double capacity =
-        std::min(std::max(1.0, std::ceil(area.area / area_per_mob * area.density)),
-                 static_cast<double>(maximum_ecology_mobs));
-    spawn_slots_.push_back({&area, area.extra_spawn_delay, static_cast<std::size_t>(capacity)});
+    spawn_slots_.push_back({&area, area.extra_spawn_delay});
   }
+  set_ecology_budget(maximum_ecology_mobs);
   authority_.set_movement_filter([this](core::EntityId body, core::Vec2 from, core::Vec2 target) {
     const auto* profile_value = profile(body);
     const double radius = profile_value ? profile_value->radius : player_radius;
@@ -141,26 +155,71 @@ std::uint32_t WorldInstance::base_drop_multiplier() const {
   return base_drop_multiplier_handler_ ? std::max(1u, external_call(base_drop_multiplier_handler_)) : 1u;
 }
 
-void WorldInstance::set_ecology_budget(std::size_t population) {
+void WorldInstance::set_ecology_budget(std::size_t population, std::size_t high_zone_headroom) {
   if (tick_ != 0 || population < spawn_slots_.size() || population == 0 ||
       population > maximum_ecology_mobs) {
     throw std::invalid_argument("Invalid or late ecology population budget");
   }
-  ecology_budget_ = population;
+  ecology_budget_ = std::min(maximum_ecology_mobs,
+                             population + std::min(high_zone_headroom, high_zone_reserve));
+  // Recording windows contain about 1.3 heads / million square units at
+  // TMJ density 1.4. These rounded local fits retain regional density ratios;
+  // body segments do not consume independent natural-spawn slots.
+  const double area_per_mob = map_->map_id() == "garden" ? 1'100'000.0
+                             : map_->map_id() == "jungle" ? 1'050'000.0
+                                                          : 1'000'000.0;
+  for (auto& slot : spawn_slots_) {
+    const auto& area = *slot.area;
+    const double capacity =
+        std::min(std::max(1.0, std::ceil(area.area / area_per_mob * area.density)),
+                 static_cast<double>(maximum_ecology_mobs));
+    slot.base_capacity = static_cast<std::size_t>(capacity);
+  }
   const auto capacity = std::accumulate(spawn_slots_.begin(), spawn_slots_.end(), std::size_t{},
-      [](auto total, const auto& slot) { return total + slot.capacity; });
-  if (capacity <= population) return;
+      [](auto total, const auto& slot) { return total + slot.base_capacity; });
+  if (capacity > population) {
+    // Preserve the pre-boost budget split, including one slot for each area.
+    const auto reserved = spawn_slots_.size();
+    const auto available = population - reserved;
+    const auto weight_total = capacity - reserved;
+    std::size_t weight{}, assigned{};
+    for (auto& slot : spawn_slots_) {
+      weight += slot.base_capacity - 1;
+      const auto next = weight * available / weight_total;
+      slot.base_capacity = 1 + next - assigned;
+      assigned = next;
+    }
+  }
+  apply_high_zone_density(high_zone_density_percent_);
+}
 
-  // Give each area one slot first, then distribute the rest in proportion to
-  // the map's original capacities. The budget must not empty later areas.
-  const auto reserved = spawn_slots_.size();
-  const auto available = population - reserved;
-  const auto weight_total = capacity - reserved;
+void WorldInstance::apply_high_zone_density(unsigned percent) {
+  high_zone_density_percent_ = percent;
+  std::size_t base{}, requested{};
+  for (auto& slot : spawn_slots_) {
+    base += slot.base_capacity;
+    slot.capacity = slot.base_capacity;
+    if (!ordinary_high_zone(*slot.area)) continue;
+    slot.capacity = std::max<std::size_t>(1, (slot.base_capacity * percent + 50) / 100);
+    if (slot.capacity > slot.base_capacity) requested += slot.capacity - slot.base_capacity;
+  }
+  if (!requested) return;
+  // Even a saturated map keeps a little room for a deliberate boost above
+  // the default (7/8 of the reserve at 250%, full reserve at 400%).
+  const auto limit = std::min(high_zone_reserve, ecology_budget_ - base);
+  const auto available = limit - limit * (core::max_high_zone_density_percent - percent) /
+                                     (4 * (core::max_high_zone_density_percent - 100));
+  if (requested <= available) return;
+
+  // Saturation must not award the reserve to whichever polygon appears first
+  // in the map. Prefix division preserves the full sum, without reducing any
+  // low/fixed zone or destroying existing mobs on a live downward adjustment.
   std::size_t weight{}, assigned{};
   for (auto& slot : spawn_slots_) {
-    weight += slot.capacity - 1;
-    const auto next = weight * available / weight_total;
-    slot.capacity = 1 + next - assigned;
+    if (slot.capacity <= slot.base_capacity) continue;
+    weight += slot.capacity - slot.base_capacity;
+    const auto next = weight * available / requested;
+    slot.capacity = slot.base_capacity + next - assigned;
     assigned = next;
   }
 }
@@ -489,7 +548,8 @@ bool WorldInstance::detach_transfer(core::AccountId account, core::LifeId expect
   return true;
 }
 
-bool WorldInstance::accept_transfer(const TransferPlayer& incoming, core::Vec2 position) {
+bool WorldInstance::accept_transfer(const TransferPlayer& incoming, core::Vec2 position,
+                                    TransferArrival arrival) {
   if (!incoming.connection.valid() || !incoming.life.valid() || !(incoming.health > 0) ||
       !std::isfinite(incoming.health) || !std::isfinite(incoming.max_health) ||
       !std::isfinite(incoming.mana) || incoming.mana < 0 ||
@@ -525,7 +585,9 @@ bool WorldInstance::accept_transfer(const TransferPlayer& incoming, core::Vec2 p
   value.damage = level_base_stats(incoming.level).body_damage * talent_stats(incoming.account).body_damage;
   value.owner = incoming.account;
   value.owner_life = result.life;
-  value.status.invulnerable_until = elapsed_ + combat_rules_.transfer_protection;
+  // Loading a living save reuses the transfer validator but is not a portal.
+  if (arrival == TransferArrival::portal)
+    value.status.invulnerable_until = elapsed_ + combat_rules_.transfer_protection;
   profiles_[result.body] = std::move(value);
   mana_[result.life] = incoming.mana;
   equip_initial_petals(result.life);
@@ -960,6 +1022,8 @@ bool WorldInstance::rescue_player(core::LifeId rescuer_life, core::LifeId target
   next_profile.health = next_profile.max_health;
   next_profile.status = {};
   next_profile.status.invulnerable_until = elapsed_ + protection;
+  if (combat_rules_.full_respawn_guard)
+    next_profile.status.spawn_protected_until = next_profile.status.invulnerable_until;
   next_profile.killer_mob.reset();
   next_profile.knockback = {};
   profiles_[revived.body] = std::move(next_profile);
@@ -1729,21 +1793,42 @@ void WorldInstance::update_spawn_areas() {
   if (fixture_spawned_ || !catalog_) {
     return;
   }
+  if (elapsed_ >= next_density_read_) {
+    // Worker callbacks run on the router owner, including reads from the host store.
+    next_density_read_ = elapsed_ + 0.5;
+    const auto percent = high_zone_density_handler_ ? external_call(high_zone_density_handler_)
+                                                     : core::default_high_zone_density_percent;
+    if (percent != high_zone_density_percent_ && core::valid_high_zone_density_percent(percent)) {
+      apply_high_zone_density(percent);
+    }
+  }
   if (!ecology_started_) {
     ecology_started_ = true;
   }
 
-  if (std::ranges::none_of(spawn_slots_, [this](const auto& slot) {
-        return slot.population < slot.capacity && slot.next_spawn <= elapsed_;
+  // Do not spend bonus CPU populating maps nobody is playing. Existing
+  // mobs and normal replenishment continue on the host's usual idle clock.
+  const bool active = std::ranges::any_of(players_.records(), [](const auto& entry) {
+    return entry.second.controller.valid() && entry.second.phase == sim::PlayerPhase::alive;
+  });
+  if (std::ranges::none_of(spawn_slots_, [this, active](const auto& slot) {
+        return slot.population < slot.capacity && slot.next_spawn <= elapsed_ &&
+               (active || slot.population < slot.base_capacity);
       })) {
     return;
   }
 
-  auto population = std::size_t{};
+  std::size_t population{}, reserved{};
   for (const auto& slot : spawn_slots_) {
     population += slot.population;
+    // Protect empty baseline slots too, including a low-zone kill that's
+    // still cooling down while live high-zone numbers exceed a lowered target.
+    reserved += std::max(slot.population, slot.base_capacity);
   }
   if (population >= ecology_budget_) return;
+  auto bonus_left = active && reserved < ecology_budget_
+                        ? std::min(high_zone_births_per_step, ecology_budget_ - reserved)
+                        : 0;
   rebuild_index(false);
   for (std::size_t index = 0; index < spawn_slots_.size(); ++index) {
     auto& slot = spawn_slots_[index];
@@ -1751,6 +1836,10 @@ void WorldInstance::update_spawn_areas() {
     if (slot.population >= slot.capacity || slot.next_spawn > elapsed_) {
       continue;
     }
+    const bool bonus = slot.population >= slot.base_capacity;
+    if (bonus && !bonus_left) continue;
+    const auto before = slot.population;
+    const auto target = std::min(slot.capacity, bonus ? before + bonus_left : slot.base_capacity);
     slot.next_spawn = elapsed_ + mob_respawn_seconds + area.extra_spawn_delay;
     double total = 0;
     for (const auto& mob : area.mobs) {
@@ -1760,7 +1849,7 @@ void WorldInstance::update_spawn_areas() {
       continue;
     }
 
-    while (slot.population < slot.capacity && population < ecology_budget_ &&
+    while (slot.population < target && population < ecology_budget_ &&
            store_.size() < maximum_entities - maximum_drops) {
       double roll = rng_.unit(core::RngStream::ecology) * total;
       const auto choice = std::ranges::find_if(area.mobs, [&roll](const auto& mob) {
@@ -1814,9 +1903,7 @@ void WorldInstance::update_spawn_areas() {
           supported = false;
           break;
         }
-        if (rarity == Rarity::ultra && definition && !area.force_rarity &&
-            (!area.max_rarity || *area.max_rarity >= Rarity::super) &&
-            definition->rarities[Rarity::super]) {
+        if (rarity == Rarity::ultra && definition && can_promote_ultra(area, *definition)) {
           // The original mechanism upgrades an Ultra. The exact live rate isn't public;
           // 1/100 is a provisional private calibration, not a global cooldown or a zone whitelist.
           if (!promote_ultra.has_value()) {
@@ -1827,12 +1914,14 @@ void WorldInstance::update_spawn_areas() {
         const double radius = definition ? sample_mob_radius(choice->kind, *rarity)
                                          : map_object_radius_for_rarity(choice->map_object, *rarity);
         if (!area.contains(position) ||
+            (definition && !clear_of_players_for_birth(position, radius)) ||
             !position_available(position, radius, {}, &entity_index_, choice->kind == Mob::worm)) {
           continue;
         }
         core::EntityId entity;
         if (definition) {
-          entity = spawn_mob_with_radius(choice->kind, *rarity, position, radius, &entity_index_);
+          entity = spawn_mob_with_radius(choice->kind, *rarity, position, radius, &entity_index_,
+                                         BirthPolicy::natural);
         } else {
           const auto& object = map_object_definition(choice->map_object);
           const double health = object.health;
@@ -1865,14 +1954,115 @@ void WorldInstance::update_spawn_areas() {
         break;
       }
     }
+    if (bonus) bonus_left -= slot.population - before;
+    // Only a completed batch may continue next tick. Failed placement and
+    // ordinary deaths still wait the authored respawn delay.
+    if (slot.population == target && target < slot.capacity) slot.next_spawn = elapsed_ + 0.05;
   }
+}
+
+// One discretionary global bonus slot, owned by the candidate gateway. It never
+// evicts a normal mob or consumes a normal refill. The entity/drop reserve still
+// applies, including enough bodies for a segmented mob.
+core::EntityId WorldInstance::try_spawn_timed_super() {
+  if (!catalog_ || fixture_spawned_ || !ecology_started_ || has_timed_super() ||
+      store_.size() >= maximum_entities - maximum_drops) return {};
+  const auto online = [this](const auto& entry) {
+    const auto& player = entry.second;
+    if (!player.controller.valid() || player.phase != sim::PlayerPhase::alive) return false;
+    const auto* actor = store_.find(player.body);
+    return actor && actor->alive;
+  };
+  if (std::ranges::none_of(players_.records(), online)) return {};
+
+  std::vector<bool> occupied(spawn_slots_.size());
+  std::vector<core::Vec2> existing;
+  for (const auto& [id, value] : profiles_) {
+    if (value.kind != EntityKind::mob || value.rarity != Rarity::super || value.segment ||
+        value.owner.valid() || (!value.spawn_area && !value.admin_spawned)) continue;
+    const auto* actor = store_.find(id);
+    if (!actor || !actor->alive || value.mob == Mob::none) continue;
+    if (value.spawn_area) occupied.at(*value.spawn_area) = true;
+    existing.push_back(actor->position);
+  }
+  std::vector<std::size_t> areas;
+  for (std::size_t i = 0; i < spawn_slots_.size(); ++i) {
+    const auto& area = *spawn_slots_[i].area;
+    if (occupied[i] || !spawn_slots_[i].capacity || !high_difficulty_area(area) ||
+        area.force_rarity || (area.max_rarity && *area.max_rarity < Rarity::super) ||
+        area.extra_spawn_delay > elapsed_) continue;
+    if (std::ranges::none_of(existing, [&](auto p) { return area.contains(p); })) areas.push_back(i);
+  }
+  if (areas.empty()) return {};
+
+  // Bounded search in existing positive-weight pools. Rebuild the projection
+  // index lazily after our placement query even when every site was rejected.
+  interest_index_state_ = InterestIndex::pending;
+  MobPlacementIndex placement;
+  constexpr auto stream = core::RngStream::ecology;
+  for (int picked = 0; picked < 8 && !areas.empty(); ++picked) {
+    const auto offset = rng_.below(stream, areas.size());
+    const auto index = areas[offset];
+    areas[offset] = areas.back();
+    areas.pop_back();
+    auto& slot = spawn_slots_[index];
+    const auto& area = *slot.area;
+    std::vector<const MapMobWeight*> pool;
+    double total{};
+    for (const auto& choice : area.mobs) {
+      if (choice.kind == Mob::none || choice.kind == Mob::gambler ||
+          choice.map_object != MapObjectKind::none || !(choice.weight > 0)) continue;
+      const auto* mob = catalog_->find_mob(choice.kind);
+      if (!mob || (mob->role != MobRole::mob && mob->role != MobRole::boss) ||
+          !mob->rarities[Rarity::ultra] || !can_promote_ultra(area, *mob)) continue;
+      const auto parts = std::max(1, catalog_->mob_behavior(choice.kind).segment_count);
+      if (store_.size() + static_cast<std::size_t>(parts) > maximum_entities - maximum_drops)
+        continue;
+      total += choice.weight;
+      pool.push_back(&choice);
+    }
+    if (pool.empty()) continue;
+    double roll = rng_.unit(stream) * total;
+    auto kind = pool.back()->kind;
+    for (const auto* choice : pool) {
+      if (roll < choice->weight) {
+        kind = choice->kind;
+        break;
+      }
+      roll -= choice->weight;
+    }
+    for (int attempt = 0; attempt < 32; ++attempt) {
+      ++slot.attempted_positions;
+      const core::Vec2 point{std::lerp(area.bounds.min_x, area.bounds.max_x, rng_.unit(stream)),
+                             std::lerp(area.bounds.min_y, area.bounds.max_y, rng_.unit(stream))};
+      if (!area.contains(point)) continue;
+      const double radius = sample_mob_radius(kind, Rarity::super);
+      if (!clear_of_players_for_birth(point, radius)) continue;
+      auto* bodies = prepare_mob_placement(&placement);
+      if (!position_available(point, radius, {}, bodies, kind == Mob::worm)) continue;
+      timed_super_ = spawn_mob_with_radius(kind, Rarity::super, point, radius, bodies,
+                                            BirthPolicy::natural);
+      profiles_.at(timed_super_).spawn_area = index;
+      ++slot.successful_spawns;
+      ++slot.rare_spawns;
+      for (const auto* type : {"mob-spawn", "rare-spawn", "timed-super"})
+        record(type, timed_super_, {}, point, client_rarity(Rarity::super), area.id);
+      interest_index_state_ = InterestIndex::pending;
+      return timed_super_;
+    }
+    ++slot.blocked_attempts;
+  }
+  return {};
 }
 
 std::vector<SpawnAreaStatus> WorldInstance::spawn_area_status() const {
   std::vector<SpawnAreaStatus> result;
   result.reserve(spawn_slots_.size());
+  const auto* timed = profile(timed_super_);
   for (const auto& slot : spawn_slots_) {
-    result.push_back({slot.capacity, slot.population, slot.next_spawn, slot.attempted_positions,
+    const std::size_t bonus = timed && timed->spawn_area == result.size() ? 1 : 0;
+    result.push_back({slot.capacity + bonus, slot.population + bonus, slot.next_spawn,
+                      slot.attempted_positions,
                       slot.successful_spawns, slot.area->id, slot.blocked_attempts,
                       slot.unsupported_spawns, slot.rare_spawns});
   }
@@ -2166,7 +2356,8 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
                          player && player->attack,
                          player && player->defend,
                          value->map_object,
-                         elapsed_ < value->status.second_chance_until,
+                         elapsed_ < value->status.second_chance_until ||
+                             (body->alive && respawn_guarded(*value)),
                          player ? flower_appearance(body->life) |
                                       (value->charging_portal ? 32u : 0u) : 0,
                          value->native_projectile_type,
@@ -2460,7 +2651,8 @@ double WorldInstance::sample_mob_radius(Mob kind, Rarity rarity, double scale) {
   return mob_radius_for_rarity(kind, common_radius, rarity) * scale;
 }
 core::EntityId WorldInstance::spawn_mob_with_radius(Mob kind, Rarity rarity, core::Vec2 position,
-                                                    double radius, core::QuadTree* index) {
+                                                    double radius, core::QuadTree* index,
+                                                    BirthPolicy policy) {
   const auto& definition = mob_definition(kind);
   if (!definition.rarities[rarity]) {
     throw std::invalid_argument("Mob rarity is not present in the catalog: " +
@@ -2517,8 +2709,8 @@ core::EntityId WorldInstance::spawn_mob_with_radius(Mob kind, Rarity rarity, cor
       // inherit the head's complete health, damage and armor instead.
       const double segment_health = std::max(1.0, value.max_health);
       for (int part = 1; part < behavior_value.segment_count; ++part) {
-        const auto segment_position =
-            free_near(position - spacing * static_cast<double>(part), radius, {}, index);
+        const auto segment_position = free_near(position - spacing * static_cast<double>(part),
+                                                radius, {}, index, false, 0, policy);
         if (!segment_position) {
           break;
         }
@@ -2667,7 +2859,9 @@ bool WorldInstance::erase_entity(core::EntityId entity) {
   interest_index_state_ = InterestIndex::unavailable;
   if (const auto found = profiles_.find(entity); found != profiles_.end()) {
     const auto& value = found->second;
-    if (value.spawn_area) {
+    if (entity == timed_super_) {
+      timed_super_ = {};
+    } else if (value.spawn_area) {
       auto& slot = spawn_slots_.at(*value.spawn_area);
       --slot.population;
       slot.next_spawn =

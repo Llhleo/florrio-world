@@ -883,7 +883,8 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
           const ptr=p=>p>0 && p+4<=heap.length ? d.getUint32(p,true) : 0;
           const view=ptr(ptr(4575808)),actor=view && ptr(view+96);
           const health=actor && ptr(actor+84), flower=actor && ptr(actor+76);
-          return {hp:health && heap[health+12],first:flower && heap[flower+24]};
+          return {hp:health && heap[health+12],guard:!!(health && (heap[health+14]&1)),
+            first:flower && heap[flower+24]};
         });
         return {dead,fresh:connections[1].first,rendered,bodyPixels,hud,greetingKinds,errors,
           continuedNetworkRequests:[...requestEvents].filter(req=>!intercepted.has(req)).length};

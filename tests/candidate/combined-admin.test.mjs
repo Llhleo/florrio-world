@@ -280,6 +280,14 @@ test('existing native login and independent preview controls share the actual br
     await page.getByRole('button',{name:'连接管理服务'}).click();
     await page.getByText('登录成功',{exact:true}).waitFor();
     assert.equal(await page.getByRole('heading',{name:'服务器设置',exact:true}).isVisible(),true);
+    const legacyDensity=page.locator('#high-zone-density');
+    assert.equal(await legacyDensity.inputValue(),width===1120?'250':'125');
+    if(width===1120) {
+      await legacyDensity.fill('125');
+      page.once('dialog',d=>d.accept());
+      await page.locator('#high-zone-density-form button[type=submit]').click();
+      await page.locator('#status').filter({hasText:'已保存旧服高等级区刷怪密度：125%'}).waitFor();
+    }
     await page.getByRole('button',{name:'新版服务器',exact:true}).click();
     const preview=page.getByRole('region',{name:'新版服务器',exact:true});
     await preview.getByText('独立候选端已响应',{exact:true}).waitFor();
@@ -313,8 +321,14 @@ test('existing native login and independent preview controls share the actual br
     await target('remove').click();
     await target('result').filter({hasText:'已删除 1 只新服怪物'}).waitFor();
     assert.equal(await target('mob-list').getByRole('button').count(),0);
+    await preview.getByText('新服设置',{exact:true}).click();
+    assert.equal(await target('density').inputValue(),width===1120?'250':'310');
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     if(width===1120){
-      await preview.getByText('新服设置',{exact:true}).click();
+      await target('density').fill('310');
+      page.once('dialog',d=>d.accept());
+      await target('density-save').click();
+      await target('result').filter({hasText:'已保存新服高等级区刷怪密度：310%'}).waitFor();
       await target('tp').fill('650');
       page.once('dialog',d=>d.accept());
       await target('tp-save').click();
@@ -384,6 +398,7 @@ test('existing native login and independent preview controls share the actual br
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
     await page.getByRole('button',{name:'旧版服务器',exact:true}).click();
     assert.equal(await page.getByRole('heading',{name:'服务器设置',exact:true}).isVisible(),true);
+    assert.equal(await legacyDensity.inputValue(),'125','Candidate edit crossed into the old server');
     await page.getByRole('button',{name:'退出管理',exact:true}).click();
     await page.getByText('已退出管理',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('管理服务器版本').isVisible(),false);
@@ -392,7 +407,8 @@ test('existing native login and independent preview controls share the actual br
     await context.close();
   }
   assert.ok(oldActions.includes('login') && oldActions.includes('logout'));
-  assert.ok(oldActions.every(action=>['login','logout','catalog','players','list-mobs','performance'].includes(action)));
+  assert.equal(oldActions.filter(action=>action==='set-high-zone-density').length,1);
+  assert.ok(oldActions.every(action=>['login','logout','catalog','players','list-mobs','performance','set-high-zone-density'].includes(action)));
 });
 
 test('open multiplayer and paginated roster do not impose the private 8/129 limits',async t=>{
@@ -413,7 +429,8 @@ test('new admin writes require verified session, CSRF, correct instance and allo
   const epoch='7'.repeat(64), key='preview-'+'a'.repeat(24);
   const pair=await fixtures(t,true,cmd=>{
     issued.push(cmd);
-    if(cmd.action==='catalog') return {epoch,drop:1,tp:399,maps:['garden'],mobs:[],petals:[],
+    if(cmd.action==='set-high-zone-density') return {value:cmd.value,token:'sensitive'};
+    if(cmd.action==='catalog') return {epoch,drop:1,tp:399,highZoneDensityPercent:250,maps:['garden'],mobs:[],petals:[],
       rarities:['common'],worlds:[{map:'garden',super:1,tick:2,entities:3}],secret:'never forward'};
     if(cmd.action==='broadcast-notice') return {recipients:2,token:'sensitive'};
     if(cmd.action==='remove-mobs') return {removed:2};
@@ -436,7 +453,11 @@ test('new admin writes require verified session, CSRF, correct instance and allo
   assert.equal((await post(catalog,{'x-florr-instance-csrf':'none'})).code,403);
   const remove={action:'remove-mobs',map:'garden',epoch,world:'1',mobs:[[1,3],[2,7]]};
   const notice={action:'broadcast-notice',epoch,color:'#18aD22',message:'新服测试 🪴'};
+  const density={action:'set-high-zone-density',epoch,expected:250,value:300};
+  assert.equal((await post(density,{'x-florr-instance-csrf':'none'})).code,403);
   for (const invalid of [{...catalog,target:'old'}, {action:'restart'}, {...remove,epoch:''},
+    {...density,value:49},{...density,value:401},{...density,value:125.5},{...density,expected:49},
+    {...density,target:'old'},{...density,epoch:undefined},{...density,value:'150'},
     {...remove,mobs:[[1,3],[1,3]]},{...remove,mobs:Array.from({length:101},(_,i)=>[i,1])},
     {...notice,message:'\n'},{...notice,color:'blue'},{...notice,message:'x'.repeat(241)},
     {action:'inventory',id:'1',epoch},{action:'set-talent-limit',epoch,expected:399,value:1000},
@@ -453,10 +474,12 @@ test('new admin writes require verified session, CSRF, correct instance and allo
   assert.equal(inventory.token,undefined);
   assert.equal((await post({action:'set-drop-multiplier',expected:1,value:2,epoch})).code,409);
   assert.equal(issued[1].message,notice.message);
+  assert.equal(JSON.parse(data.body).highZoneDensityPercent,250);
+  assert.deepEqual(JSON.parse((await post(density)).body),{value:300});
   assert.ok(pair.legacy.every(p=>p.path==='/api'&&p.body==='{"action":"catalog"}'));
   pair.wrongBuild();
   assert.equal((await post(remove)).code,503);
-  assert.equal(issued.length,5);
+  assert.equal(issued.length,6);
 });
 
 // Exercise the real candidate world and fresh SQLite settings without needing
@@ -535,6 +558,15 @@ test('candidate-native catalog, settings, map mutations, stale handles and loopb
   assert.deepEqual(await worker.post(remove),{removed:2});
   assert.equal((await worker.post(remove,409)).error,'stale');
   assert.equal(contains((await list()).mobs,a),false);
+  assert.equal(base.highZoneDensityPercent,250);
+  const density={action:'set-high-zone-density',epoch,expected:250,value:50};
+  for(const bad of [{...density,value:49},{...density,value:401},{...density,value:50.5},
+    {...density,expected:401},{...density,target:'legacy'}]) {
+    assert.equal(JSON.parse((await worker.direct(bad)).body).error,'invalid');
+  }
+  assert.deepEqual(await worker.post(density),{value:50});
+  assert.equal((await worker.post(density,409)).error,'stale');
+  assert.deepEqual(await worker.post({...density,expected:50,value:400}),{value:400});
   const rate={action:'set-drop-multiplier',epoch,expected:1,value:3};
   assert.equal((await worker.post(rate)).value,3);
   assert.equal((await worker.post(rate,409)).error,'stale');
@@ -547,7 +579,8 @@ test('candidate-native catalog, settings, map mutations, stale handles and loopb
   const fresh=await launch();
   const readback=await fresh.post(catalog);
   assert.notEqual(readback.epoch,epoch);
-  assert.deepEqual([readback.drop,readback.tp],[3,600]);
+  assert.deepEqual([readback.drop,readback.tp,readback.highZoneDensityPercent],[3,600,400]);
+  assert.equal((await fresh.post({...density,expected:400},409)).error,'stale');
   assert.equal((await fresh.post(spawn,409)).error,'stale');
   await fresh.stop();
 });

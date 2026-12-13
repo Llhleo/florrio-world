@@ -234,6 +234,7 @@ Sample sample_rarity(const std::shared_ptr<const w::WorldCatalog>& catalog, doub
   for (std::uint64_t seed = 1; seed <= 128; ++seed) {
     w::WorldInstance world(core::WorldInstanceId(1), map, seed, catalog);
     world.set_ecology_budget(1536);
+    world.set_high_zone_density_handler([] { return 100u; });  // Isolate the rarity curve.
     if (nearby_party)
       for (unsigned id = 1; id <= 3; ++id)
         world.enqueue_join(core::AccountId(id), core::ConnectionId(id));
@@ -311,6 +312,145 @@ void admin_super_counts(const std::shared_ptr<const w::WorldCatalog>& catalog) {
   check(world.admin_super_population() == 1, "dead Super is excluded before its slot is erased");
 }
 
+
+void density_contract(const std::shared_ptr<const w::WorldCatalog>& catalog) {
+  using World = w::WorldInstance;
+  const auto test_map = std::make_shared<const w::GardenMap>(fixture("garden", "rock", 42.5, ""));
+  World tuned(core::WorldInstanceId(12), test_map, 31, catalog);
+  World other(core::WorldInstanceId(13), test_map, 31, catalog);
+  unsigned rate = 100;
+  tuned.set_high_zone_density_handler([&] { return rate; });
+  tuned.step(.05);
+  other.step(.05);
+  check(tuned.spawn_area_status().front().capacity == 32 &&
+            other.spawn_area_status().front().capacity == 80,
+        "100% preserves historical density; an unconfigured server defaults to 250%");
+  check(other.spawn_area_status().front().population == 32,
+        "an ordinary cold fill does not burst-spawn the additional heads");
+  other.step(.5);
+  check(other.spawn_area_status().front().population == 32,
+        "idle instances do not fill their bonus reserve");
+  other.enqueue_join(core::AccountId(1), core::ConnectionId(1), w::JoinSpawn::respawn);
+  for (int tick = 0; tick < 5; ++tick) {
+    const auto before = other.spawn_area_status().front().population;
+    other.step(.05);
+    const auto after = other.spawn_area_status().front().population;
+    check(after >= before && after - before <= 12, "bonus natural births must be staggered");
+  }
+  check(other.spawn_area_status().front().population == 80,
+        "the high-density target is reached through real, staggered births");
+
+  const auto advance = [&] {
+    for (int t = 0; t < 12; ++t) tuned.step(.05);
+    return tuned.spawn_area_status().front();
+  };
+  rate = 400;
+  check(advance().capacity == 128, "a running instance can raise its high-density target");
+  rate = 50;
+  const auto lower = advance();
+  check(lower.capacity == 16 && lower.population == 32,
+        "reductions stop replenishment instead of deleting live mobs");
+  rate = 100;
+  check(advance().capacity == 32 && other.spawn_area_status().front().capacity == 80,
+        "updates are non-compounding, isolated per instance and restore the baseline");
+  rate = 401;
+  check(advance().capacity == 32, "invalid settings cannot override the last known good value");
+
+  for (auto& shape : std::array{fixture("garden","rock",42.49,""),
+                            fixture("garden","rock",70,R"("forceRarity":6,)"),
+                            fixture("garden","rock",70,R"("maxRarity":4,)"),
+                            fixture("garden","gambler",70,"")}) {
+    World fixed(core::WorldInstanceId(14), std::move(shape), 1, catalog);
+    check(fixed.spawn_area_status().front().capacity == 32,
+          "lower, fixed, low-capped and special spawners keep authored density");
+  }
+
+  // Explicit headroom does not silently change the base, nor does it allocate
+  // additional low-zone slots when the legacy population limit is saturated.
+  const auto jungle = std::make_shared<const w::GardenMap>(w::GardenMap::load(
+      std::string(WORLD_SOURCE_ROOT) + "/data/maps/world/jungle.compiled.json"));
+  World base(core::WorldInstanceId(15), jungle, 1, catalog);
+  World expanded(core::WorldInstanceId(16), jungle, 1, catalog);
+  base.set_ecology_budget(1536);
+  expanded.set_ecology_budget(1536, 768);
+  const auto original = base.spawn_area_status(), target = expanded.spawn_area_status();
+  std::size_t normal{}, extra{}, total{};
+  for (std::size_t i = 0; i < target.size(); ++i) {
+    const auto& area = jungle->spawn_areas().at(i);
+    if (area.difficulty < 42.5 || area.force_rarity || area.point_spawn || area.density == 0) {
+      check(original[i].capacity == target[i].capacity, "Jungle low zones and dummies are unchanged");
+    } else {
+      normal += original[i].capacity;
+      extra += target[i].capacity - original[i].capacity;
+    }
+    total += target[i].capacity;
+  }
+  check(normal > 0 && extra > normal && total == 1536 + extra && extra <= 768,
+        "the real Jungle receives a bounded high-only reserve on a 1536-head host");
+  expanded.set_ecology_budget(1536, 768);
+  check(std::ranges::equal(target, expanded.spawn_area_status(), {},
+                           &w::SpawnAreaStatus::capacity, &w::SpawnAreaStatus::capacity),
+        "reapplying the host budget before startup does not compound the boost");
+  World bounded(core::WorldInstanceId(17), jungle, 1, catalog);
+  bounded.set_ecology_budget(4096, 768);
+  const auto defaults = bounded.spawn_area_status();
+  bounded.set_high_zone_density_handler([] { return 400u; });
+  bounded.step(.05);
+  total = 0;
+  const auto maximum = bounded.spawn_area_status();
+  for (std::size_t i = 0; i < maximum.size(); ++i) {
+    const auto& area = jungle->spawn_areas()[i];
+    if (area.difficulty >= 42.5 && !area.force_rarity && area.density > 0 && !area.point_spawn) {
+      check(maximum[i].capacity > defaults[i].capacity,
+            "all six Jungle high polygons share the reserve, even under clipping");
+    } else {
+      check(maximum[i].capacity == defaults[i].capacity,
+            "even a saturated 400% setting leaves every other polygon alone");
+    }
+    total += maximum[i].capacity;
+  }
+  check(total <= 4096 && total <= 3017 + 768,
+        "even 400% cannot exceed map safety limits on a large map");
+}
+
+void low_zone_refill(const std::shared_ptr<const w::WorldCatalog>& catalog) {
+  auto map = w::GardenMap::load_from_text(R"({"schema":"world.compiled-map/1","mapId":"garden",
+    "source":{"sha256":"test"},"grid":{"width":16,"height":16,"tileWidth":512},
+    "bounds":{"minX":0,"minY":0,"maxX":8192,"maxY":8192},
+    "playableRegion":{"minX":0,"minY":0,"maxX":8192,"maxY":8192},
+    "spawn":[4096,7300],"collision":[],"checkpoints":[],"warps":[],"respawnAreas":[],
+    "spawnAreas":[
+      {"id":"high","points":[[500,500],[3800,500],[3800,5000],[500,5000]],
+       "mobs":"rock","density":1,"difficulty":55,"team":0,"extraSpawnDelay":0},
+      {"id":"low","points":[[4200,500],[7500,500],[7500,5000],[4200,5000]],
+       "mobs":"rock","density":1,"difficulty":5,"team":0,"extraSpawnDelay":0}]})");
+  w::WorldInstance world(core::WorldInstanceId(18), std::move(map), 7, catalog);
+  world.set_ecology_budget(8, 8);
+  unsigned rate = 250;
+  world.set_high_zone_density_handler([&] { return rate; });
+  world.enqueue_join(core::AccountId(1), core::ConnectionId(1), w::JoinSpawn::respawn);
+  world.step(.05);
+  world.step(.05);
+  const auto initial = world.spawn_area_status();
+  check(initial[0].population == 10 && initial[1].population == 4,
+        "high-zone heads occupy only extra slots above the eight-head baseline");
+  core::EntityId victim;
+  for (const auto& entity : world.visible_entities()) {
+    if (world.profile(entity.id)->spawn_area == 1) {
+      victim = entity.id;
+      break;
+    }
+  }
+  check(victim.valid() && world.erase_entity(victim), "test removes a low-zone head");
+  rate = 50;
+  for (int i = 0; i < 3; ++i) world.step(1);
+  check(world.spawn_area_status()[1].population == 3, "low zone still respects respawn delay");
+  for (int i = 0; i < 2; ++i) world.step(1);
+  const auto current = world.spawn_area_status();
+  check(current[0].population == 10 && current[0].capacity == 2 && current[1].population == 4,
+        "live high-zone surplus never starves low-zone refills, even after a setting decrease");
+}
+
 void original_map_pools() {
   for (const std::string biome : {"garden", "jungle"}) {
     const auto path =
@@ -341,6 +481,8 @@ int main() {
     hel_births(catalog);
     regional_births(catalog);
     high_band_contract(catalog);
+    density_contract(catalog);
+    low_zone_refill(catalog);
     sample_pool("garden", 32, catalog);
     sample_pool("jungle", 34, catalog);
     w::WorldInstance unchanged(core::WorldInstanceId(1), fixture("fixture", "rock"), 1, catalog);

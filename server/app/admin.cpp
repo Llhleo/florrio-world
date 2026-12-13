@@ -3,6 +3,7 @@
 #include "app/session.hpp"
 #include "app/world_router.hpp"
 #include "core/hash.hpp"
+#include "core/high_zone_density.hpp"
 #include "core/json.hpp"
 #include "store/guests.hpp"
 
@@ -157,6 +158,7 @@ AdminReply AdminActions::execute(std::string_view payload) {
       out << "{\"epoch\":";
       quote(out, epoch_);
       out << ",\"baseDropMultiplier\":" << guests_.base_drop_multiplier();
+      out << ",\"highZoneDensityPercent\":" << guests_.high_zone_density_percent();
       out << ",\"talentLimit\":" << guests_.talent_limit() << ",\"maps\":[";
       bool first = true;
       for (const auto& [id, map] : router_.maps()) {
@@ -200,6 +202,14 @@ AdminReply AdminActions::execute(std::string_view payload) {
       if (!value || !expected) return error(400, "invalid-drop-multiplier");
       if (!guests_.set_base_drop_multiplier(expected, value)) return error(409, "stale-drop-multiplier");
       return {200, "{\"baseDropMultiplier\":" + std::to_string(value) + "}"};
+    }
+    if (action == "set-high-zone-density") {
+      const auto value = unsigned_field(request.at("value"));
+      const auto expected = unsigned_field(request.at("expected"));
+      if (request.size() != 4 || !core::valid_high_zone_density_percent(value) ||
+          !core::valid_high_zone_density_percent(expected)) return error(400, "invalid-high-zone-density");
+      if (!guests_.set_high_zone_density_percent(expected, value)) return error(409, "stale-high-zone-density");
+      return {200, "{\"highZoneDensityPercent\":" + std::to_string(value) + "}"};
     }
     if (action == "set-talent-limit") {
       const auto limit = request.at("limit").as_number();

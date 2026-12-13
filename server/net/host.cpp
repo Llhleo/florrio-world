@@ -171,7 +171,8 @@ struct Host {
   void configure_instance(florr::world::WorldInstance& instance,
                           const florr::world::CombatRules& combat_rules) {
     instance.set_combat_rules(combat_rules);
-    if (ecology_budget) instance.set_ecology_budget(ecology_budget);
+    // Keep the configured base; only extra high-zone spawns can use this reserve.
+    if (ecology_budget) instance.set_ecology_budget(ecology_budget, 768);
     std::random_device entropy;
     std::ostringstream epoch;
     for (int i = 0; i < 4; ++i) {
@@ -179,6 +180,7 @@ struct Host {
     }
     instance.set_drop_epoch(epoch.str());
     instance.set_base_drop_multiplier_handler([this] { return guests.base_drop_multiplier(); });
+    instance.set_high_zone_density_handler([this] { return guests.high_zone_density_percent(); });
     instance.set_pickup_handler(
         [this](auto account, const auto& drop) { return sessions.commit_pickup(account, drop); });
     instance.set_mob_defeat_handler(

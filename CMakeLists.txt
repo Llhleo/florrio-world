@@ -248,6 +248,16 @@ if(BUILD_TESTING)
   )
   add_test(NAME world_ecology COMMAND world_ecology_test)
 
+  add_executable(world_spawn_safety_test tests/native/spawn_safety_test.cpp)
+  target_link_libraries(world_spawn_safety_test PRIVATE world_core)
+  target_compile_definitions(world_spawn_safety_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME world_spawn_safety COMMAND world_spawn_safety_test)
+
+  add_executable(world_timed_super_test tests/native/timed_super_test.cpp)
+  target_link_libraries(world_timed_super_test PRIVATE world_server)
+  target_compile_definitions(world_timed_super_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME world_timed_super COMMAND world_timed_super_test)
+
   add_executable(world_combat_test tests/native/combat_test.cpp)
   target_link_libraries(world_combat_test PRIVATE world_core)
   target_compile_definitions(world_combat_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")

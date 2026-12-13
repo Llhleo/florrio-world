@@ -688,8 +688,9 @@ void WorldInstance::update_projectiles(double dt) {
             mob_underground(other.id)) {
           continue;
         }
-        const bool candidate = value.hostile ? is_friendly_target_body(*other_profile)
-                                             : enemy_body(value.owner, *other_profile);
+        const bool candidate = value.hostile
+            ? is_friendly_target_body(*other_profile) && !respawn_guarded(*other_profile)
+            : enemy_body(value.owner, *other_profile);
         if (!candidate) {
           continue;
         }
@@ -799,7 +800,7 @@ bool WorldInstance::spawn_lightning(core::EntityId source, core::AccountId owner
                                  ? enemy_body(owner, *target) || (missile && target->hostile)
                                  : (is_friendly_target_body(*target) ||
                                     (missile && target->owner.valid()));
-      if (!candidate || target->health <= 0 ||
+      if (!candidate || target->health <= 0 || respawn_guarded(*target) ||
           (target->kind == EntityKind::mob &&
            behavior(target->mob).mechanic("immuneMobEffects", 0) != 0)) {
         return;
@@ -816,7 +817,7 @@ bool WorldInstance::spawn_lightning(core::EntityId source, core::AccountId owner
     if (index == 0 && first_target.valid()) {
       const auto* first = store_.find(first_target);
       const auto* target = profile(first_target);
-      if (first && first->alive && target && target->health > 0 &&
+      if (first && first->alive && target && target->health > 0 && !respawn_guarded(*target) &&
           !(target->kind == EntityKind::mob &&
             behavior(target->mob).mechanic("immuneMobEffects", 0) != 0) &&
           (owner.valid() ? enemy_body(owner, *target) : is_friendly_target_body(*target))) {
@@ -933,6 +934,7 @@ void WorldInstance::refresh_web_slow() {
           (other->position - body->position).length() > radius + target->radius) continue;
       if (auto* head = profile(target->health_owner)) target = head;
       if (target->kind != EntityKind::mob && target->kind != EntityKind::player) continue;
+      if (respawn_guarded(*target)) continue;
       if (web.hostile ? !is_friendly_body(*target) : !enemy_body(web.owner, *target)) continue;
       if (target->kind == EntityKind::mob) {
         const auto& rules = behavior(target->mob);
@@ -1497,8 +1499,8 @@ void WorldInstance::resolve_contacts(double dt) {
             retaliation.contact_petal = first->id; retaliation.contact_mob = second->id;
             rebound = retaliation;
           } else apply_damage(retaliation);
-          if ((player || summon) && (second_profile->mob == Mob::firefly ||
-                                     second_profile->mob == Mob::firefly_magic)) {
+          if ((player || summon) && !respawn_guarded(*first_profile) &&
+              (second_profile->mob == Mob::firefly || second_profile->mob == Mob::firefly_magic)) {
             auto brain = mob_brains_.find(second->id);
             if (brain != mob_brains_.end() && elapsed_ + 1e-9 >= brain->second.lightning_timer) {
               const auto& rules = mob_definition(second_profile->mob).rarities[second_profile->rarity];
@@ -1721,9 +1723,11 @@ void WorldInstance::apply_health_changes() {
       if (rules && !rules->health) continue;
     }
 
-    // Respawn protection blocks all damage from anyone.
-    if (value->kind == EntityKind::player && change.amount < 0 &&
-        elapsed_ + 1e-9 < value->status.invulnerable_until) {
+    // An attack can carry poison, slow or armor loss even with zero direct
+    // damage. Reject it before attaching effects, without rejecting heals.
+    if (value->kind == EntityKind::player && change.amount <= 0 &&
+        (respawn_guarded(*value) ||
+         (change.amount < 0 && elapsed_ + 1e-9 < value->status.invulnerable_until))) {
       record("damage-blocked", target->id, target->life, target->position, 0, "respawn-protection",
              change.attacker, change.owner, change.attacker_life);
       continue;

@@ -1,10 +1,12 @@
 #pragma once
 
 #include "app/world_router.hpp"
+#include "app/candidate/timed_super.hpp"
 #include "app/candidate/cf6185d2_lifecycle.hpp"
 #include "app/candidate/cf6185d2_local_catalog.hpp"
 #include "app/candidate/cf6185d2_mechanics.hpp"
 #include "app/candidate/cf6185d2_progress.hpp"
+#include "core/high_zone_density.hpp"
 #include "world/world_instance.hpp"
 
 #include <array>
@@ -23,10 +25,12 @@ class GardenAuthority {
     std::shared_ptr<const world::WorldCatalog> catalog;
     // Every current and lazily opened map shares this candidate-only policy.
     std::shared_ptr<std::uint32_t> drop_multiplier=std::make_shared<std::uint32_t>(1);
+    std::shared_ptr<unsigned> high_zone_density=std::make_shared<unsigned>(core::default_high_zone_density_percent);
     std::uint32_t max_level_tp{399};
     world::WorldInstance primary;
     std::unique_ptr<app::WorldRouter> router;
     std::map<core::AccountId,std::weak_ptr<app::candidate::PreviewJournal>> journals;
+    std::optional<app::candidate::TimedSuper> timed_super;
     SharedWorld(const std::filesystem::path& root, bool natural_ecology, bool map_transfers,
                 const std::optional<std::filesystem::path>& stage, bool multiplayer)
         : catalog(std::make_shared<const world::WorldCatalog>(
@@ -35,7 +39,9 @@ class GardenAuthority {
           primary(core::WorldInstanceId(1),
                   world::GardenMap::load((root / "data/maps/world/garden.compiled.json").string()),
                   42,catalog) {
-      const auto initialize = [natural_ecology,multiplayer,rate=drop_multiplier](world::WorldInstance& instance) {
+      const auto initialize = [natural_ecology,multiplayer,rate=drop_multiplier,
+                               density=high_zone_density](world::WorldInstance& instance) {
+        instance.set_high_zone_density_handler([density]{return *density;});
         instance.set_base_drop_multiplier_handler([rate]{return *rate;});
         namespace cf = app::candidate::cf6185d2;
         auto rules=cf::local_mechanic_rules(instance.combat_rules(),cf::LocalContactGeometry::diagram_preview);
@@ -138,7 +144,7 @@ class GardenAuthority {
         if (!world().stage_saved_respawn(saved))
           throw std::runtime_error("Could not stage respawn for the saved death");
         tick();
-      } else if (!world().accept_transfer(saved,saved.position)) {
+      } else if (!world().accept_transfer(saved,saved.position,world::TransferArrival::saved_life)) {
         throw std::runtime_error("Could not restore candidate player into the saved location");
       }
       pending_resume_.reset();
@@ -212,8 +218,11 @@ class GardenAuthority {
     return world().view(current->body);
   }
   void tick() {
-    if (shared_->router) shared_->router->step(.05,true);
-    else shared_->primary.step(.05);
+    if (shared_->router) {
+      shared_->router->step(.05,true);
+      if (shared_->timed_super)
+        shared_->timed_super->poll(app::candidate::TimedSuper::Clock::now(),shared_->router->worlds());
+    } else shared_->primary.step(.05);
   }
   [[nodiscard]] world::WorldInstance& world() {
     return shared_->router ? *shared_->router->world_for(account_) : shared_->primary;

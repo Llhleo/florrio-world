@@ -561,10 +561,17 @@ void additive_settings_migration(const std::filesystem::path& path) {
   }
   {
     Database legacy(path);
-    legacy.execute("DROP TABLE server_settings; DROP TABLE drop_settings;");
+    legacy.execute("DROP TABLE server_settings; DROP TABLE drop_settings; DROP TABLE spawn_density_settings;");
   }
   {
     florr::store::Guests upgraded(path);
+    require(upgraded.high_zone_density_percent() == 250 &&
+                !upgraded.set_high_zone_density_percent(250, 49) &&
+                !upgraded.set_high_zone_density_percent(250, 401) &&
+                !upgraded.set_high_zone_density_percent(100, 120) &&
+                upgraded.set_high_zone_density_percent(250, 315) &&
+                upgraded.high_zone_density_percent() == 315,
+            "Legacy stores gain a bounded density setting and reject stale writes");
     require(upgraded.base_drop_multiplier() == 1 &&
                 !upgraded.set_base_drop_multiplier(4, 5) &&
                 upgraded.set_base_drop_multiplier(1, 4) &&
@@ -599,7 +606,8 @@ void additive_settings_migration(const std::filesystem::path& path) {
   }
   {
     florr::store::Guests recovered(path);
-    require(recovered.base_drop_multiplier() == 4 && recovered.identify(token).restored &&
+    require(recovered.high_zone_density_percent() == 315 &&
+                recovered.base_drop_multiplier() == 4 && recovered.identify(token).restored &&
                 recovered.talent_limit() == 550 &&
                 recovered.pickup(token, "after-settings", 5, 2).replayed,
             "Known prerelease schema 13 retains its settings and progress");

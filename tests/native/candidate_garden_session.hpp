@@ -174,6 +174,7 @@ class LocalProofSession {
           const auto actor=garden_.player();
           if (!actor || actor->alive || !garden_.queue_respawn(connection_,actor->life)) return {};
           ready_sequence_=latest_accepted_=n;
+          respawn_queued_tick_=garden_.world().tick();
           phase_=Phase::respawn_pending;
           return {};
         }
@@ -427,19 +428,18 @@ class LocalProofSession {
   void close(core::ConnectionId connection) {
     if (connection_!=connection || !connection.valid()) return;
     auto snapshot=current_saved_actor();
+    const bool check_death=active() && save_death_ && !death_published_;
     garden_.leave(connection);
     connection_={};
-    if (snapshot) {
-      // A queued simulation hit can settle on the disconnect step. Never
-      // overwrite that confirmed death with the pre-disconnect living HP.
-      if (save_death_) {
-        if (const auto death=garden_.death_snapshot()) {
-          save_death_(garden_.world(),*death);
-          return;
-        }
+    // A shared tick can settle death before this socket's next publication
+    // (no living snapshot), or on the leave step itself (stale living HP).
+    if (check_death) {
+      if (const auto death=garden_.death_snapshot()) {
+        save_death_(garden_.world(),*death);
+        return;
       }
-      save_(garden_.world(),*snapshot);
     }
+    if (snapshot) save_(garden_.world(),*snapshot);
   }
   [[nodiscard]] bool active() const {return connection_.valid() && (phase_==Phase::active ||
       phase_==Phase::respawn_lobby || phase_==Phase::respawn_pending);}
@@ -489,6 +489,9 @@ class LocalProofSession {
     if (!actor) return {};
     if (phase_==Phase::respawn_lobby) return {};
     if (phase_==Phase::respawn_pending) {
+      // A non-clock-owning socket can publish before the shared map has
+      // processed Ready. Do not mistake that old corpse for a failed spawn.
+      if (garden_.world().tick()==respawn_queued_tick_) return {};
       if (!actor->alive) {
         phase_=Phase::respawn_lobby;
         return {codec_.encode_server(WorldProjection(1,tick_,latest_accepted_)
@@ -665,6 +668,7 @@ class LocalProofSession {
     projected_world_=&garden_.world();
     if (dead) {
       if (!garden_.queue_respawn(connection_,dead->life)) return {};
+      respawn_queued_tick_=garden_.world().tick();
       phase_=Phase::respawn_pending;
       return responses;
     }
@@ -999,6 +1003,7 @@ class LocalProofSession {
   Codec codec_;
   std::uint32_t tick_{};
   std::uint32_t ready_sequence_{};
+  std::uint64_t respawn_queued_tick_{};
   std::uint32_t scene_generation_{1};
   std::uint32_t player_generation_{1};
   std::uint32_t destination_tick_{};

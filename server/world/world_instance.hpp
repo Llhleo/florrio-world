@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/high_zone_density.hpp"
 #include "core/id.hpp"
 #include "core/rng.hpp"
 #include "core/spatial.hpp"
@@ -84,6 +85,9 @@ struct CombatRules {
   bool experimental_petal_hitboxes{};
   bool typed_petal_projectiles{};
   bool personal_drops{};
+  // Opt-in: include rescues, indirect targeting, status payloads and the native
+  // health flag in the existing fresh-life window. Legacy hosts keep their policy.
+  bool full_respawn_guard{};
 };
 
 struct SpongeDamage {
@@ -437,6 +441,7 @@ struct DamageEvent {
 };
 
 enum class JoinSpawn { regular, respawn, garden_respawn };
+enum class TransferArrival { portal, saved_life };
 struct JoinQueueEntry {
   core::AccountId account;
   core::ConnectionId connection;
@@ -551,7 +556,14 @@ class WorldInstance {
   petal_slot_status(core::LifeId life) const;
   [[nodiscard]] const CombatRules& combat_rules() const { return combat_rules_; }
   [[nodiscard]] const WorldCatalog* catalog() const { return catalog_.get(); }
-  void set_ecology_budget(std::size_t population);
+  // A caller must opt into headroom beyond an explicit small-host base budget.
+  // It is usable only by ordinary high-tier spawners, never as extra low slots.
+  void set_ecology_budget(std::size_t population, std::size_t high_zone_headroom = 0);
+  using HighZoneDensityHandler = std::function<unsigned()>;
+  void set_high_zone_density_handler(HighZoneDensityHandler handler) {
+    high_zone_density_handler_ = std::move(handler);
+    next_density_read_ = 0;
+  }
   [[nodiscard]] std::optional<TransferPlayer> transfer_snapshot(core::AccountId account) const;
   // A separate snapshot for the isolated candidate's confirmed-death journal.
   // It is never a transferable actor and cannot pass accept_transfer.
@@ -561,7 +573,8 @@ class WorldInstance {
   [[nodiscard]] std::optional<core::Vec2> available_transfer_point(core::AccountId account,
                                                                    core::Vec2 position) const;
   bool detach_transfer(core::AccountId account, core::LifeId expected_life);
-  bool accept_transfer(const TransferPlayer& player, core::Vec2 position);
+  bool accept_transfer(const TransferPlayer& player, core::Vec2 position,
+                       TransferArrival arrival = TransferArrival::portal);
   [[nodiscard]] const CheckpointProgress* checkpoint_progress(core::AccountId account) const;
   void restore_checkpoint(core::AccountId account, const CheckpointProgress& progress);
   using CheckpointHandler = std::function<bool(core::AccountId, const CheckpointProgress&)>;
@@ -621,6 +634,9 @@ class WorldInstance {
   [[nodiscard]] std::optional<WorldEntityView> view(core::EntityId id) const;
   [[nodiscard]] std::vector<WorldEntityView> visible_entities() const;
   [[nodiscard]] std::size_t admin_super_population() const;
+  // Called between simulation steps by the candidate's shared clock only.
+  [[nodiscard]] bool has_timed_super() const { return timed_super_.valid(); }
+  [[nodiscard]] core::EntityId try_spawn_timed_super();
   [[nodiscard]] std::vector<WorldEntityView> entities_in_interest(core::Vec2 center,
                                                                   double radius) const;
   [[nodiscard]] const EntityProfile* profile(core::EntityId id) const;
@@ -769,6 +785,10 @@ class WorldInstance {
   void provoke_mobs(core::EntityId source, core::AccountId owner, core::LifeId life, core::Vec2 pos,
                     double radius, bool force);
   void update_knockback(double dt);
+  [[nodiscard]] bool respawn_guarded(const EntityProfile& value) const {
+    return combat_rules_.full_respawn_guard && value.kind == EntityKind::player &&
+           elapsed_ + 1e-9 < value.status.spawn_protected_until;
+  }
   // Neutral actors do not attack one another and cannot share heals or damage.
   // Petals, shots and summons inherit their flower's side, never their species'.
   enum class Relation { ally, neutral, enemy };
@@ -786,12 +806,15 @@ class WorldInstance {
   std::uint32_t base_drop_multiplier() const;
   void update_drops(double dt);
   void collect_drops();
+  void apply_high_zone_density(unsigned percent);
   void update_spawn_areas();
   void update_checkpoints();
   bool rescue_player(core::LifeId rescuer, core::LifeId target, double protection = 5,
                      double cooldown = 600);
   void resolve_body_collisions(double dt);
   [[nodiscard]] bool mob_underground(core::EntityId entity) const;
+  enum class BirthPolicy { ordinary, natural };
+  [[nodiscard]] bool clear_of_players_for_birth(core::Vec2 position, double radius) const;
   // An optional index must reflect all currently live solid bodies.
   [[nodiscard]] bool position_available(core::Vec2 position, double radius,
                                         core::EntityId ignore = {},
@@ -801,10 +824,12 @@ class WorldInstance {
                                                     core::EntityId ignore = {},
                                                     const core::QuadTree* index = nullptr,
                                                     bool underground_worm = false,
-                                                    double minimum_search_distance = 0) const;
+                                                    double minimum_search_distance = 0,
+                                                    BirthPolicy policy = BirthPolicy::ordinary) const;
   [[nodiscard]] double sample_mob_radius(Mob kind, Rarity rarity, double scale = 1.0);
   core::EntityId spawn_mob_with_radius(Mob kind, Rarity rarity, core::Vec2 position, double radius,
-                                       core::QuadTree* index = nullptr);
+                                       core::QuadTree* index = nullptr,
+                                       BirthPolicy policy = BirthPolicy::ordinary);
   core::EntityId spawn_mob_near(Mob kind, Rarity rarity, core::Vec2 position,
                                double radius_scale = 1.0, core::QuadTree* index = nullptr);
   [[nodiscard]] std::uint32_t flower_appearance(core::LifeId life) const;
@@ -896,17 +921,22 @@ class WorldInstance {
     const MapSpawnArea* area{};
     double next_spawn{};
     std::size_t capacity{};
+    std::size_t base_capacity{};
     std::size_t population{};
     std::uint64_t attempted_positions{};
     std::uint64_t successful_spawns{};
     std::uint64_t blocked_attempts{}, unsupported_spawns{}, rare_spawns{};
   };
   std::vector<SpawnSlot> spawn_slots_;
+  HighZoneDensityHandler high_zone_density_handler_;
+  unsigned high_zone_density_percent_{core::default_high_zone_density_percent};
+  double next_density_read_{};
   std::size_t ecology_budget_;
   std::uint64_t tick_{};
   bool fixture_spawned_{};
   bool ecology_started_{};
   std::optional<std::string> fixture_requested_;
+  core::EntityId timed_super_;
 };
 
 }  // namespace florr::world

@@ -67,15 +67,37 @@ bool WorldInstance::position_available(core::Vec2 position, double radius, core:
   return available;
 }
 
+// Birth-only buffer measured from the actual body edges, not from two centres.
+// Worms use a different collision layer; this independent rule still covers them.
+// Disconnected actors retain their usual solid body but not an extra exclusion ring.
+bool WorldInstance::clear_of_players_for_birth(core::Vec2 position, double radius) const {
+  constexpr double clear_gap = 200;
+  for (const auto& [account, player] : players_.records()) {
+    (void)account;
+    if (!player.controller.valid() || player.phase != sim::PlayerPhase::alive) continue;
+    const auto* body = store_.find(player.body);
+    if (!body || !body->alive) continue;
+    const auto* flower = profile(player.body);
+    const double clearance = radius + (flower ? flower->radius : player_radius) + clear_gap;
+    if ((body->position - position).squared_length() < clearance * clearance) return false;
+  }
+  return true;
+}
+
 std::optional<core::Vec2> WorldInstance::free_near(core::Vec2 position, double radius,
                                                    core::EntityId ignore,
                                                    const core::QuadTree* index,
                                                    bool underground_worm,
-                                                   double minimum_search_distance) const {
+                                                   double minimum_search_distance,
+                                                   BirthPolicy policy) const {
   if (!position.finite() || !(radius > 0) || !std::isfinite(radius)) {
     return {};
   }
-  if (position_available(position, radius, ignore, index, underground_worm)) {
+  const auto available = [&](core::Vec2 candidate) {
+    return (policy != BirthPolicy::natural || clear_of_players_for_birth(candidate, radius)) &&
+           position_available(candidate, radius, ignore, index, underground_worm);
+  };
+  if (available(position)) {
     return position;
   }
   const auto& bounds = map_->bounds();
@@ -97,7 +119,7 @@ std::optional<core::Vec2> WorldInstance::free_near(core::Vec2 position, double r
       const double angle = tau * sample / count;
       const auto candidate =
           position + core::Vec2{std::cos(angle), std::sin(angle)} * distance;
-      if (position_available(candidate, radius, ignore, index, underground_worm)) {
+      if (available(candidate)) {
         return candidate;
       }
     }

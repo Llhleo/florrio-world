@@ -109,6 +109,9 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
       }
     }
     owner_.garden=std::make_unique<GardenAuthority>(root_,true,true,stage,multiplayer());
+    using Timer = florr::app::candidate::TimedSuper;
+    owner_.garden->shared_world()->timed_super.emplace(
+        Timer::Clock::now(), Timer::interval_from(std::getenv("FLORR_CANDIDATE_SUPER_MINUTES")));
     if (!save_directory.empty()) owner_.save=std::make_unique<LocalPreviewSave>(save_directory);
     admin_.initialize(*owner_.garden->shared_world(),owner_.save.get());
     make_session(owner_);

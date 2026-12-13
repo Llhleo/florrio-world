@@ -168,11 +168,12 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
       }
       if (lifecycle) {
         const auto* profile=garden.world().profile(actor.id);
-        // WorldEntityView::invulnerable is the Second Chance HUD bit, not the
-        // WorldInstance protection timers that govern damage and mob targeting.
+        // The HUD bit can also mean Second Chance. Check both actual
+        // protection deadlines, not just the native bar's appearance.
         const auto now=garden.world().elapsed();
         const auto has_five_seconds=[now](double until) { return until-now>=4.9 && until-now<=5.1; };
-        const bool protection=actor.alive && profile && has_five_seconds(profile->status.invulnerable_until) &&
+        const bool protection=actor.alive && actor.invulnerable && profile &&
+            has_five_seconds(profile->status.invulnerable_until) &&
             has_five_seconds(profile->status.spawn_protected_until);
         std::cout << ",\"alive\":" << (actor.alive ? "true" : "false")
                   << ",\"health\":" << actor.health << ",\"protected\":" << (protection ? "true" : "false");

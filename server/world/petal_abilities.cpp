@@ -1552,6 +1552,9 @@ void WorldInstance::update_petals(double dt) {
     if (!target || !owner || found == mob_brains_.end() || !found->second.behavior) {
       continue;
     }
+    // This direct provocation bypasses the normal damage/retaliation path.
+    // Never let it overwrite an existing target with a protected owner.
+    if (const auto* flower = profile(owner->body); flower && respawn_guarded(*flower)) continue;
     const bool radiation_passive = target->mob == Mob::sandstorm || target->mob == Mob::bubble ||
         target->mob == Mob::cactus || target->mob == Mob::bush || target->mob == Mob::dandelion ||
         target->mob == Mob::barrel || target->mob == Mob::rock || target->mob == Mob::sponge ||

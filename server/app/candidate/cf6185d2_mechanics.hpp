@@ -43,6 +43,8 @@ inline world::CombatRules local_mechanic_rules(
   // select it separately from the verified tooltip matrix.
   base.experimental_petal_hitboxes = contacts == LocalContactGeometry::diagram_preview;
   base.typed_petal_projectiles = true;
+  base.respawn_protection = 5;
+  base.full_respawn_guard = true;
   return base;
 }
 

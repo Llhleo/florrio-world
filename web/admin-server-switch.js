@@ -179,6 +179,7 @@
     operation=undefined;
     controls.disabled=true;
     catalog=null;
+    displayDensity();
     clearEditor();
     clearMobs();
     owner.replaceChildren();
@@ -268,23 +269,37 @@
       try {fold=localStorage.getItem('florr.preview.mob-fold')??fold;} catch{}
       options(ui('fold'),[choice(-1,'不折叠'),...catalog.rarities.map((name,i)=>choice(i,name+' 及以下'))],fold);
       for(const key of ['tp','drop']) ui(key).value=catalog[key];
+      displayDensity(catalog.highZoneDensityPercent);
       drawWorlds();
       if(monsters.open) await loadMobs(command);
       report('');
     });
   }
 
-  for(const key of ['tp','drop']){
-    const field=ui(key);
-    ui(key+'-save').onclick=()=>{
-      const value=field.valueAsNumber;
-      if(!catalog || !field.reportValidity() || value===catalog[key]) return;
-      const name=key==='tp'?'满级 TP 上限':'基础掉落倍率';
-      if(!confirm('将新服'+name+'从 '+catalog[key]+' 改为 '+value+'？')) return;
+  function displayDensity(percent) {
+    ui('density-row').hidden=!Number.isInteger(percent);
+    ui('density').value=percent??'';
+    ui('density-live').textContent=Number.isInteger(percent)?'新服当前 '+percent/100+' 倍':'';
+  }
+  ui('density-default').onclick=()=>{ui('density').value=250;};
+  for(const [id,key,name,action,unit] of [
+    ['tp','tp','满级 TP 上限','set-talent-limit',''],
+    ['drop','drop','基础掉落倍率','set-drop-multiplier',''],
+    ['density','highZoneDensityPercent','高等级区刷怪密度','set-high-zone-density','%'],
+  ]){
+    const field=ui(id);
+    ui(id+'-save').onclick=()=>{
+      const value=field.valueAsNumber, expected=catalog?.[key];
+      if(!Number.isInteger(expected)||!field.reportValidity()||value===expected) return;
+      if(!confirm('将新服'+name+'从 '+expected+unit+' 改为 '+value+unit+'？')) {
+        field.value=expected;
+        return;
+      }
       void runControl(async command=>{
-        const data=await command(key==='tp'?'set-talent-limit':'set-drop-multiplier',{value,expected:catalog[key]});
+        const data=await command(action,{value,expected});
         catalog[key]=data.value;
-        report('已保存新服'+name+'：'+data.value+'。');
+        if(id==='density') displayDensity(data.value);
+        report('已保存新服'+name+'：'+data.value+unit+'。');
       });
     };
   }

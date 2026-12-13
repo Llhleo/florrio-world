@@ -125,6 +125,16 @@
         <div><button id="admin-preview-drop-save" type="button">保存掉落倍率</button>
           <small>默认 1 倍。每倍独立判定，仅影响新掉落。设置重启后保留。</small></div>
       </div>
+      <div class="split" id="admin-preview-density-row" hidden>
+        <label>高等级区刷怪密度（%）<input id="admin-preview-density" type="number" min="50" max="400" step="1" required inputmode="numeric" aria-describedby="admin-preview-density-hint"></label>
+        <div>
+          <div class="actions">
+            <button id="admin-preview-density-save" type="button">保存刷怪密度</button>
+            <button id="admin-preview-density-default" type="button">填入默认值</button>
+          </div>
+          <small id="admin-preview-density-hint"><strong id="admin-preview-density-live"></strong> · 50% 至 400%，默认 250%。只调整新服高等级区的自然刷怪目标，随补怪逐步生效，重启后保留。</small>
+        </div>
+      </div>
     </details>
     <details class="inset" id="admin-preview-news">
       <summary>全服公告</summary>

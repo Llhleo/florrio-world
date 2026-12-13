@@ -2,7 +2,9 @@
 #include "candidate_garden_session.hpp"
 #include "core/json.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <set>
@@ -69,6 +71,111 @@ void check_map(const std::filesystem::path& root,const core::JsonValue& entry,
   check(map.players().find_connection(foreign)->life==second.life,"rejoin silently changed the life");
   std::cout << name << ": death, guarded respawn, protected motion and rejoin\n";
 }
+// Exercise the gateway's actual candidate rules, not a hand-written timer.
+// Empty equipment isolates the flower from interception by orbiting petals.
+void check_spawn_guard(const std::filesystem::path& root) {
+  candidate_test::GardenAuthority game(root,false,false,std::nullopt,true);
+  auto& map=game.world();
+  const core::ConnectionId socket(1), reconnect(2);
+  map.enqueue_loadout(core::AccountId(1),{});
+  const auto first=game.join(socket);
+  map.enqueue_kill(first.life);
+  game.tick();
+  check(game.queue_respawn(socket,first.life),"could not request a fresh life");
+  game.tick();
+  const auto fresh=game.player().value();
+  const auto start=map.elapsed();
+  const auto* body=map.profile(fresh.id);
+  check(body && fresh.alive && fresh.life!=first.life && fresh.invulnerable &&
+        std::abs(body->status.invulnerable_until-start-5)<1e-9 &&
+        std::abs(body->status.spawn_protected_until-start-5)<1e-9 &&
+        body->status.second_chance_until==0,"new life must show 5s protection without using Second Chance");
+  check(game.accept(socket,{1,sim::input_baseline_bit,0,100,255,1}) &&
+        game.player()->position!=fresh.position,"protection must not block movement");
+  game.leave(socket);
+  const auto current=game.join(reconnect);
+  check(current.life==fresh.life && current.invulnerable &&
+        std::abs(body->status.spawn_protected_until-start-5)<1e-9,
+        "reconnecting a protected life extended or cancelled the deadline");
+
+  const auto projectile=[&](core::Vec2 from) {
+    const auto id=map.spawn_entity(world::EntityKind::projectile,"incoming",from,2,10);
+    auto& shot=*map.profile(id);
+    shot.hostile=true;
+    shot.petal=world::Petal::missile;
+    shot.lifetime=2;
+    return id;
+  };
+  const auto incoming=projectile(current.position+core::Vec2{-150,0});
+  map.profile(incoming)->homing=true;
+  map.profile(incoming)->velocity={0,100};
+  game.tick();
+  check(map.profile(incoming) && map.profile(incoming)->velocity.x==0,
+        "hostile homing locked onto a protected flower");
+  map.erase_entity(incoming);
+  const auto debuff=[&] {
+    const auto id=projectile(game.player()->position);
+    auto& shot=*map.profile(id);
+    shot.damage=0; // Zero direct damage must not smuggle a delayed payload through immunity.
+    shot.poison_on_hit=8;
+    shot.poison_seconds=6;
+    shot.armor_debuff_on_hit=3;
+    shot.armor_debuff_seconds=8;
+    game.tick();
+  };
+  debuff();
+  check(!body->status.poisoned(map.elapsed()) && body->status.armor_debuff==0,
+        "zero-damage projectile attached a debuff inside spawn protection");
+
+  const auto fly=map.spawn_mob_from_catalog(world::Mob::firefly,world::Rarity::common,
+                                           game.player()->position+core::Vec2{200,0});
+  map.profile(fly)->status.shock_until=map.elapsed()+3;
+  for (int i=0;i<22;++i) game.tick(); // arm the Firefly's real contact discharge
+  map.bodies().find(fly)->position=game.player()->position;
+  game.tick();
+  check(body->health==fresh.health && !body->status.shocked(map.elapsed()) &&
+        std::ranges::none_of(map.events(),[&](const auto& event) {
+          return event.type=="lightning-arc" && event.entity==fresh.id;
+        }),"protected flower attracted a lightning arc or stun");
+  map.erase_entity(fly);
+
+  while (map.elapsed()+1e-9<start+4.9) game.tick();
+  const auto web=map.spawn_entity(world::EntityKind::petal,"web",game.player()->position,120,1);
+  auto& trap=*map.profile(web);
+  trap.petal=world::Petal::web;
+  trap.hostile=trap.native_web=true;
+  trap.lifetime=map.elapsed()+2;
+  const auto hornet=map.spawn_mob_from_catalog(world::Mob::hornet,world::Rarity::epic,
+                                              game.player()->position+core::Vec2{0,170});
+  for (bool guarded:{true,false}) {
+    const auto rock=map.spawn_mob(world::Mob::rock,game.player()->position,5,5000);
+    map.profile(rock)->damage=5;
+    game.tick();
+    map.erase_entity(rock);
+    check(std::abs(map.elapsed()-start-(guarded?4.95:5.0))<1e-9 &&
+          game.player()->invulnerable==guarded && (body->health==fresh.health)==guarded &&
+          (body->status.web_slow_factor==1)==guarded &&
+          map.view(hornet) && ((map.view(hornet)->mob_state&1)==0)==guarded,
+          "protection, damage and mob pursuit must change together at exactly five seconds");
+  }
+  map.erase_entity(hornet);
+  map.erase_entity(web);
+  debuff();
+  check(body->status.poisoned(map.elapsed()) && body->status.armor_debuff==3,
+        "ordinary damage payloads did not return after the deadline");
+
+  candidate_test::GardenAuthority peer(game.shared_world(),core::AccountId(2));
+  const auto ally=peer.join(core::ConnectionId(3));
+  map.bodies().find(ally.id)->position=game.player()->position+core::Vec2{110,0};
+  map.enqueue_kill(ally.life);
+  game.tick();
+  map.enqueue_rescue(reconnect,fresh.life,ally.life);
+  game.tick();
+  const auto rescued=peer.player().value();
+  check(rescued.alive && rescued.life!=ally.life && rescued.invulnerable &&
+        std::abs(map.profile(rescued.id)->status.spawn_protected_until-map.elapsed()-5)<1e-9,
+        "teammate rescue created a targetable new life");
+}
 void check_transfer_camera_input(const std::filesystem::path& root) {
   namespace wirecf=wire::candidate::cf6185d2;
   candidate_test::GardenAuthority authority(root,true,true);
@@ -118,6 +225,10 @@ void check_transfer_camera_input(const std::filesystem::path& root) {
   for (unsigned i=0;i<30 && authority.world().map().map_id()=="garden";++i) arrived=advance(6);
   check(authority.world().map().map_id()=="desert","missed transfer");
   const auto landing=authority.player()->position;
+  const auto& arrival=authority.world().profile(authority.player()->id)->status;
+  check(arrival.spawn_protected_until==0 && !authority.player()->invulnerable &&
+        std::abs(arrival.invulnerable_until-authority.world().elapsed()-2)<1e-9,
+        "a portal arrival is not a five-second respawn");
   check(session.receive(socket,client.encode_client(wire::Writer{}.u8(2).varuint(1).varuint(arrived).bytes)).empty(),
         "unexpected destination receipt reply");
   check(transact(camera(7,0)).empty(),"orthogonal input forced a projection");
@@ -251,7 +362,14 @@ void check_death_projection(const std::filesystem::path& root,bool suffix) {
         "stale post-death Ready accepted");
   check(transact(wire::Writer{}.varuint(84).varuint(104).u8(1)).empty(),
         "Ready stepped a clocked world synchronously");
-  const auto fresh=session.advance();
+  // The multiplayer peer can publish before the clock owner runs the queued
+  // respawn. Neither this edge nor repeated ones may reject the pending life.
+  if (suffix) {
+    check(session.advance(false).empty() && session.advance(false).empty() &&
+          !authority.player()->alive,"peer declared a respawn failure before a shared tick");
+    authority.tick();
+  }
+  const auto fresh=session.advance(!suffix);
   check(fresh.size()==1,"next authoritative edge did not project the new life");
   const auto next_bytes=client.decode_server(fresh.front());
   wire::Reader next(next_bytes);
@@ -272,6 +390,7 @@ int main(int argc,char** argv) try {
   check_transfer_camera_input(root);
   check_death_projection(root,false);
   check_death_projection(root,true);
+  check_spawn_guard(root);
   const auto index=core::load_json(root/"data/maps/index.json",8*1024*1024);
   const auto catalog=std::make_shared<const world::WorldCatalog>(
       world::WorldCatalog::load(root/"data/catalog/catalog.json"));
