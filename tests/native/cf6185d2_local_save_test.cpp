@@ -478,7 +478,7 @@ void live_restart(const fs::path& root,const fs::path& state) {
     FreshProfile profile{public_id,"Map_777"};
     profile.inventory=granted.inventory;
     profile.mob_defeats=granted.mob_defeats;
-    profile.visited_main_maps=15;
+    profile.visited_main_maps=31; // Garden, Desert, Ocean, Jungle and Hel.
     profile.experience=core::level_experience_thresholds.at(saved.level-1);
     profile.talents=CandidateTalentBits{0x80}; // persisted sixth slot, talent 7
     check(accepted.size()==2 && accepted.front()==fresh_guest_profile_packet(1,3,profile) &&
@@ -913,7 +913,7 @@ void talent_progress(const fs::path& root,const fs::path& state) {
       check(packet.front()==5,"Missing reliable profile");
       transform_reliable_payload(std::span<std::uint8_t>(packet).subspan(3));
       check(has(packet,Writer{}.varuint(0).varuint(14).append(bits(selected)).varuint(4)
-                .varuint(2).u16(15).varuint(1)),"Native talent, map profile extension sequence");
+                .varuint(2).u16(31).varuint(1)),"Native talent, map profile extension sequence including Hel");
     };
     const auto flower=[&](const auto& packet,const core::TalentSet& selected) {
       check(has(packet,Writer{}.u32(fixture_player).u8(156).varuint(1).varuint(17^1)
