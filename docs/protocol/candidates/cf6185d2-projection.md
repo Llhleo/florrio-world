@@ -114,3 +114,17 @@ some relationships are implemented in code with a different name (e.g.
 Mecha Antennae/Mecha Missile activation and summon descriptors), and several
 fields do not claim a gameplay effect. No claim of 119-petal parity follows
 from the named runtime and browser checks.
+
+## Native mana bar
+
+In this pinned build, sparse tag 15 is an unsigned byte. f1460 writes it to the
+flower component at +144; f1274 normalizes it into the native health appearance
+at +28. The older upstream encoder's tag 11 is not interchangeable with this
+build. Initial and status projections use the authoritative mana and capacity:
+0 hides the bar when dead or when no capacity exists; 1–255 represents a
+visible, empty-to-full pool. It is not an additional DOM or canvas overlay.
+
+The projection regression checks initial values, depletion, and clearing the
+last mana source. The isolated pinned-client browser test adds a Magic Leaf
+to a synthetic guest through the world loadout and requires both the native
+mana byte and a visible blue stripe after actual regeneration.

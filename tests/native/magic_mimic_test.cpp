@@ -1,3 +1,4 @@
+#include "app/candidate/cf6185d2_mechanics.hpp"
 #include "wire/combat_projection.hpp"
 #include "wire/reader.hpp"
 #include "world/world_instance.hpp"
@@ -45,9 +46,15 @@ double mana(const w::WorldInstance& world) { return world.view(player(world).bod
 void steps(w::WorldInstance& world, unsigned count) {
   while (count--) world.step(.05);
 }
+bool candidate_rules{};
 std::unique_ptr<w::WorldInstance> make_world(w::Loadout loadout = {},
                                             w::TalentSet talents = {}, double initial_mana = 0) {
   auto world = std::make_unique<w::WorldInstance>(core::WorldInstanceId(93), map(), 42, catalog());
+  const auto configure = [&] {
+    if (candidate_rules)
+      world->set_combat_rules(florr::app::candidate::cf6185d2::local_mechanic_rules(world->combat_rules()));
+  };
+  configure();
   world->enqueue_loadout(core::AccountId(1), loadout);
   world->enqueue_talents(core::AccountId(1), talents);
   world->enqueue_join(core::AccountId(1), core::ConnectionId(1));
@@ -56,6 +63,7 @@ std::unique_ptr<w::WorldInstance> make_world(w::Loadout loadout = {},
     auto incoming = *world->transfer_snapshot(core::AccountId(1));
     incoming.mana = initial_mana;
     world = std::make_unique<w::WorldInstance>(core::WorldInstanceId(94), map(), 42, catalog());
+    configure();
     check(world->accept_transfer(incoming, {3000, 3000}), "seeded mana transfer accepted");
     world->step(.05);
   }
@@ -330,6 +338,101 @@ void eye_stick_and_bubble() {
   action(*bubble, sim::input_defend_bit, 0, 0);
   check((center(*bubble) - start).length() < 1e-6,
         "a stationary Magic Bubble does not propel toward the mouse");
+}
+
+std::unique_ptr<w::WorldInstance> ready_magic_bubble() {
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::magic_cactus, w::Rarity::common};
+  loadout[1] = {w::Petal::magic_bubble, w::Rarity::common};
+  auto world = make_world(loadout, {}, 20);
+  steps(*world, 14);
+  return world;
+}
+
+void candidate_bubble_idle() {
+  auto world = ready_magic_bubble();
+  const auto paid = slot(*world, 1).entity;
+  action(*world, sim::input_defend_bit);
+  steps(*world, 65);
+  check(paid.valid() && slot(*world, 1).entity == paid && near(mana(*world), 15) &&
+            events(*world, "petal-propel") == 0,
+        "an idle flower keeps its paid Magic Bubble, even when defense stays held");
+  action(*world, sim::input_defend_bit, 0, 100);
+  check(events(*world, "petal-propel") == 1 && !slot(*world, 1).entity.valid() &&
+        world->profile(player(*world).body)->knockback.x > 0,
+        "steering while defending spends exactly one ready Magic Bubble");
+}
+
+void candidate_bubble_tap() {
+  auto world = ready_magic_bubble();
+  const auto life = player(*world).life;
+  const auto down = static_cast<std::uint8_t>(sim::input_baseline_bit | sim::input_defend_bit);
+  check(world->enqueue_input(core::ConnectionId(1), life, {1, down, std::acos(-1.0), 100, 255, 1}) &&
+            world->enqueue_input(core::ConnectionId(1), life, {2, sim::input_baseline_bit, 0, 0, 255, 1}),
+        "a quick directional tap and release are both accepted");
+  world->step(.05);
+  check(events(*world, "petal-propel") == 1 &&
+            world->profile(player(*world).body)->knockback.x < 0 && !player(*world).defend,
+        "a quick Magic Bubble tap uses press direction without latching defense");
+}
+
+void candidate_bubble_reverse() {
+  auto world = ready_magic_bubble();
+  auto* body = world->profile(player(*world).body);
+  body->knockback = {1000, 0};
+  action(*world, sim::input_defend_bit, std::acos(-1.0), 100);
+  check(body->knockback.x < 0 && events(*world, "petal-propel") == 1,
+        "a new Magic Bubble follows steering, not the previous boost");
+}
+
+void candidate_bubble_stale() {
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::magic_cactus, w::Rarity::common};
+  loadout[1] = {w::Petal::magic_bubble, w::Rarity::common};
+  auto world = make_world(loadout, {}, 20);
+  action(*world, sim::input_defend_bit, 0, 100);
+  steps(*world, 20);
+  check(events(*world, "petal-propel") == 0 && slot(*world, 1).entity.valid(),
+        "expired movement input must not trigger Magic Bubble later");
+}
+
+void candidate_stick_orbit() {
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::magic_stick, w::Rarity::common};
+  auto world = make_world(loadout);
+  steps(*world, 12);
+  const auto stick = slot(*world, 0).entity;
+  const auto before = world->bodies().find(stick)->position;
+  for (int i=0;i<12;++i) action(*world, 0, 0, 100);
+  check((world->bodies().find(stick)->position - before).length() > 10 &&
+            events(*world, "petal-summon") == 0 && near(mana(*world), 0),
+        "a mana-starved Magic Stick still follows its moving flower");
+}
+
+void candidate_stick_cadence() {
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::magic_stick, w::Rarity::common};
+  loadout[1] = {w::Petal::orb, w::Rarity::mythic};
+  auto world = make_world(loadout);
+  for (int i=0; i<50 && !events(*world, "petal-summon"); ++i) world->step(.05);
+  const auto remaining = mana(*world);
+  check(events(*world, "petal-summon") == 1 && remaining >= 20,
+        "Orb refills a waiting Magic Stick");
+  steps(*world, 9);
+  check(events(*world, "petal-summon") == 1 && near(mana(*world), remaining),
+        "waiting with zero mana cannot bank a burst of summon credit");
+  world->step(.05);
+  check(events(*world, "petal-summon") == 2 && near(mana(*world), remaining - 20),
+        "the next paid summon occurs exactly one full activation interval later");
+}
+
+void candidate_moving_orb() {
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::orb, w::Rarity::common};
+  auto world = make_world(loadout);
+  for (int i=0; i<48; ++i) action(*world, 0, 0, 100);
+  check(events(*world, "mana-grant") == 1 && near(mana(*world), 8.25),
+        "a moving flower receives its Mana Orb after activation");
 }
 
 void mimic_identity_and_neighbors() {
@@ -798,5 +901,18 @@ int main() {
   run("missile_launch_and_durability", missile_launch_and_durability);
   run("missile_aim_and_guidance", missile_aim_and_guidance);
   run("mana_transfer_and_petal_wire", mana_transfer_and_petal_wire);
+  candidate_rules = true;
+  run("candidate_spawn_cost_and_recharge", spawn_cost_and_recharge);
+  run("candidate_blueberries_and_missile", blueberries_and_missile);
+  run("candidate_sources_and_capacity", sources_and_capacity);
+  run("candidate_cotton_damage_and_order", cotton_damage_and_order);
+  run("candidate_eye_stick_and_bubble", eye_stick_and_bubble);
+  run("candidate_bubble_idle", candidate_bubble_idle);
+  run("candidate_bubble_tap", candidate_bubble_tap);
+  run("candidate_bubble_reverse", candidate_bubble_reverse);
+  run("candidate_bubble_stale", candidate_bubble_stale);
+  run("candidate_stick_orbit", candidate_stick_orbit);
+  run("candidate_stick_cadence", candidate_stick_cadence);
+  run("candidate_moving_orb", candidate_moving_orb);
   return passed ? 0 : 1;
 }

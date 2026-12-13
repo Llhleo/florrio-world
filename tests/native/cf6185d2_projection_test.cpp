@@ -105,6 +105,8 @@ void spawn_and_move() {
   p.attack = true;
   p.appearance_flags = 34;
   p.orbit_speed = 3;
+  p.mana = 5;
+  p.max_mana = 20;
   WorldProjection spawn(1, 3, 5);
   spawn.entity(player, map, p).view(camera, player, p.position, 1.25f);
   const auto data = spawn.packet();
@@ -116,7 +118,8 @@ void spawn_and_move() {
         "Player layer/flags");
   check(in.varuint() == 8 && in.varuint() == 33 && in.varuint() == 0 && in.u8() == 64,
         "Flower attack/defend and independent gaze");
-  check(in.varuint() == 8 && in.f32() == 3, "Native CF orbit dial field 21");
+  check(in.varuint() == 2 && in.u8() == 64, "Native CF initial mana at field 15");
+  check(in.varuint() == 7 && in.f32() == 3, "Native CF orbit dial field 21");
   check(in.varuint() == 2 && in.u8() == 128 && in.varuint() == 0 && in.u8() == 26 &&
         in.varuint() == 0 && in.u8() == 1, "Normalized health, shield and protection");
   check(in.varuint() == 44 && in.cstring() == p.name && in.varuint() == 1,
@@ -144,6 +147,28 @@ void spawn_and_move() {
         delta.varuint() == 1, "Movement updates face and signed dial speed without reinstalling geometry");
   view(delta, player, 751.75f, 956.25f, 1);
   end_block(delta);
+}
+
+void mana_changes() {
+  world::WorldEntityView p;
+  p.kind = world::EntityKind::player;
+  p.max_mana = 20;
+  for (const auto amount : {20, 10, 0, -1}) {
+    p.mana = std::max(0, amount);
+    if (amount == -1) p.max_mana = 0;  // Removing all sources hides the bar.
+    const auto packet = WorldProjection(1, 3, 5).status(player, p).packet();
+    auto in = block(packet, 3, 5);
+    check(in.u32() == 0, "Unexpected mana snapshot deletions");
+    sparse(in, player);
+    check(in.varuint() == 0 && in.u8() == 16 && in.varuint() == (14u ^ 1u) &&
+              in.u8() == (amount == 20 ? 255 : amount == 10 ? 128 : amount == 0 ? 1 : 0),
+          "Field 15 must distinguish full, half, empty-capacity and hidden mana");
+    check(in.varuint() == (9u ^ 1u) && in.u8() == 255 && in.varuint() == 0 &&
+              in.u8() == 0 && in.varuint() == 0 && in.u8() == 0 &&
+              in.varuint() == (25u ^ 1u) && in.u16() == 0 && in.varuint() == 1,
+          "Mana updates must not desynchronize later fields");
+    end_block(in);
+  }
 }
 
 void combat() {
@@ -279,6 +304,7 @@ int main() {
   lobby();
   spawn_and_move();
   native_slot();
+  mana_changes();
   combat();
   status_and_loot();
   leech_shared_health();

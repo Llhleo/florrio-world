@@ -251,6 +251,38 @@ void check_starfish(w::WorldInstance& map) {
   std::cout << "Ocean Super Starfish: five arm hits, five gap misses, HP lost=" << actual << '\n';
 }
 
+void check_gateway_magic() {
+  // Exercise the regular gateway join/input/tick path, without seeding mana
+  // or installing any test-only combat flags.
+  namespace sim = florr::sim;
+  GatewayWorld state(root, false, true);
+  const auto connection = core::ConnectionId(9);
+  w::Loadout gear{};
+  gear[0] = {w::Petal::magic_leaf, w::Rarity::common};
+  gear[1] = {w::Petal::magic_cactus, w::Rarity::common};
+  gear[2] = {w::Petal::magic_bubble, w::Rarity::common};
+  state.world().enqueue_loadout(core::AccountId(1), gear);
+  const auto flower = state.join(connection);
+  const auto count = [&](std::string_view type) {
+    int total = 0;
+    for (const auto& event : state.world().events()) {
+      if (event.type == type) ++total;
+    }
+    return total;
+  };
+  const auto down = static_cast<std::uint8_t>(sim::input_baseline_bit | sim::input_defend_bit);
+  require(state.accept(connection, {1, down, 0, 0, 255, 1}), "idle defense accepted");
+  for (unsigned n=0; n<87; ++n) state.tick();
+  require(state.player()->max_mana > 150 && state.player()->mana > 5 &&
+          count("mana-spent") == 1 && count("petal-propel") == 0,
+          "idle defense must not drain the paid Magic Bubble from the gateway");
+  const auto before = state.player()->position;
+  require(state.accept(connection, {2, down, 0, 100, 255, 1}), "moving defense accepted");
+  require(count("petal-propel") == 1 && count("mana-spent") == 1 &&
+          state.player()->life == flower.life && state.player()->position.x > before.x + 20,
+          "movement activates one already-paid Magic Bubble through live gateway rules");
+}
+
 void check_gateway_maps() {
   GatewayWorld primary(root, true, true);
   const auto player = primary.join(core::ConnectionId(1));
@@ -272,6 +304,7 @@ void check_gateway_maps() {
     require(map.map().map_id() == id, "wrong restored world");
     const auto& rules = map.combat_rules();
     require(rules.experimental_petal_hitboxes, "missing gateway hitboxes");
+    require(rules.precise_magic_petals, "missing gateway magic rules");
     require(rules.typed_petal_projectiles, "missing gateway projectile rules");
     // Independent expectation in *server enum order*, not the order of
     // combat-type-evidence.mjs. Accidental row/column swaps must fail.
@@ -296,7 +329,8 @@ void check_gateway_maps() {
   }
   require(enabled == 9 && tested_ocean, "incomplete gateway map coverage");
   const auto unchanged = world();
-  require(!unchanged.combat_rules().experimental_petal_hitboxes &&
+  require(!unchanged.combat_rules().precise_magic_petals &&
+          !unchanged.combat_rules().experimental_petal_hitboxes &&
           !unchanged.combat_rules().typed_petal_projectiles &&
           !unchanged.combat_rules().matchups.get(w::AttackType::soft,w::BodyType::armored),
           "candidate startup mutated legacy defaults");
@@ -515,6 +549,7 @@ int main(int argc, char** argv) try {
   }
   check_projectile_types();
   check_gateway_damage();
+  check_gateway_magic();
   check_gateway_maps();
   const auto neutral = iris_against(w::Mob::beetle,w::BodyType::armored,false);
   const auto local = iris_against(w::Mob::beetle,w::BodyType::armored,true);

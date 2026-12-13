@@ -142,6 +142,7 @@ void WorldInstance::update_petals(double dt) {
   struct MoonOrbit {
     core::Vec2 position;
     double radius;
+    core::Vec2 previous_position;
   };
   std::map<core::LifeId, MoonOrbit> moon_orbits;
   std::map<core::LifeId, double> orbit_speeds;
@@ -212,10 +213,11 @@ void WorldInstance::update_petals(double dt) {
     const auto heading = core::normalized_or(moon->position - owner->position, moon->facing, 1e-3);
     const auto movement = heading * (drift_units_per_second *
         stats(slot.owner_life).orbit_speed_multiplier * dt);
+    const auto moon_before = value->previous_position;
     value->previous_position = moon->position;
     moon->position = map_->resolve_move(moon->position, movement, value->radius);
     moon->facing = heading;
-    moon_orbits.emplace(slot.owner_life, MoonOrbit{moon->position, value->radius});
+    moon_orbits.emplace(slot.owner_life, MoonOrbit{moon->position, value->radius, moon_before});
   }
 
   std::vector<std::pair<PetalSlot*, const PetalBehavior*>> active_petals;
@@ -343,7 +345,13 @@ void WorldInstance::update_petals(double dt) {
                  std::string(petal_sid(chosen.kind)));
         }
       }
+      // At zero reload the first tick since breaking is already part of
+      // activation. Never credit a swap or time spent waiting for mana.
+      const bool instant_bubble = combat_rules_.bubble_controls &&
+          (slot.kind == Petal::bubble || slot.kind == Petal::magic_bubble) &&
+          slot.reload_seconds == 0 && !slot.swapped_reload && slot.active_seconds <= dt + 1e-9;
       const auto entity = materialize_petal(slot);
+      if (entity.valid() && instant_bubble) slot.active_seconds = dt;
       if (entity.valid())
         record("petal-recharged", entity, slot.owner_life, owner->position, 0, "reload");
       body = store_.find(slot.entity);
@@ -953,13 +961,27 @@ void WorldInstance::update_petals(double dt) {
           const bool continuous = slot.kind == Petal::stick || slot.kind == Petal::magic_stick;
           const bool magic = slot.kind == Petal::magic_stick;
           if (magic) {
-            const auto summoned = std::ranges::count_if(profiles_, [&](const auto& pair) {
-              const auto& mob = pair.second;
-              return mob.kind == EntityKind::mob && mob.owner_life == slot.owner_life &&
-                     mob.petal == Petal::magic_stick && mob.health > 0;
-            });
-            if (summoned >= static_cast<long>(behavior_value.param("maxSummons", 15)) ||
-                mana_[slot.owner_life] + 1e-9 < attribute("spawn_mana_cost", 0)) break;
+            // A blocked stick is ready, not entitled to a backlog of summons.
+            // Preserve fractional progress during ordinary, unblocked ticks.
+            if (combat_rules_.precise_magic_petals &&
+                slot.active_seconds - dt + 1e-9 >= slot.activation_seconds) {
+              slot.active_seconds = slot.activation_seconds;
+            }
+            const auto at_limit = [&] {
+              const auto summoned = std::ranges::count_if(profiles_, [&](const auto& pair) {
+                const auto& mob = pair.second;
+                return mob.kind == EntityKind::mob && mob.owner_life == slot.owner_life &&
+                       mob.petal == Petal::magic_stick && mob.health > 0;
+              });
+              return summoned >= static_cast<long>(behavior_value.param("maxSummons", 15));
+            };
+            if (mana_[slot.owner_life] + 1e-9 < attribute("spawn_mana_cost", 0) || at_limit()) {
+              if (combat_rules_.precise_magic_petals) {
+                body->position =
+                    advance_orbit_spring(body->position, orbit_target, value->orbit_velocity, dt);
+              }
+              break;
+            }
           }
           // Desert: one allied Sandstorm every 5 s, each alive for 20 s. The
           // exported count of four is the steady-state population of one Stick,
@@ -1159,19 +1181,31 @@ void WorldInstance::update_petals(double dt) {
         // the preceding flower/petal endpoints. Sum before integration so
         // opposing Bubbles cancel and slot order cannot change the direction.
         const bool bubble = slot.kind == Petal::bubble || slot.kind == Petal::magic_bubble;
-        if (bubble && player->defend && slot.active_seconds + 1e-9 >= slot.activation_seconds) {
+        const auto tap = bubble_taps_.find(slot.owner_life);
+        if (bubble && (player->defend || tap != bubble_taps_.end()) &&
+            slot.active_seconds + 1e-9 >= slot.activation_seconds) {
           const auto orbit_outward = core::Vec2{std::cos(slot.phase), std::sin(slot.phase)};
-          const auto outward = core::normalized_or(value->previous_position -
-                                                    owner_profile->previous_position,
+          const auto anchor = combat_rules_.bubble_controls && around_moon
+              ? moon->second.previous_position : owner_profile->previous_position;
+          const auto outward = core::normalized_or(value->previous_position - anchor,
                                                     orbit_outward, 1e-9);
-          // Preserve the private Magic Bubble's direction: actual travel
-          // first, then active aim; a stationary no-input flower gets no kick.
-          const auto direction = slot.kind == Petal::magic_bubble
-              ? core::normalized_or(owner->position - owner_profile->previous_position,
-                                    player->aimDistance > 1e-3
-                                        ? core::Vec2{std::cos(player->aimAngle), std::sin(player->aimAngle)}
-                                        : core::Vec2{}, 1e-9)
-              : outward * -1;
+          auto direction = outward * -1;
+          if (slot.kind == Petal::magic_bubble) {
+            const auto travel = owner->position - owner_profile->previous_position;
+            if (combat_rules_.precise_magic_petals) {
+              // The preceding impulse/portal pull is not new steering. Aim can
+              // also outlive movement, so don't spend a paid bubble at rest.
+              const auto steering = !player->defend && tap != bubble_taps_.end()
+                  ? tap->second : travel - owner_profile->knockback_displacement;
+              if (steering.squared_length() <= 1e-12) break;
+              direction = core::normalized_or(steering, {}, 1e-9);
+            } else {
+              direction = core::normalized_or(travel,
+                  player->aimDistance > 1e-3
+                      ? core::Vec2{std::cos(player->aimAngle), std::sin(player->aimAngle)}
+                      : core::Vec2{}, 1e-9);
+            }
+          }
           const double speed = behavior_value.param("propelSpeed", 1400);
           bubble_impulses[slot.owner_life] += direction * speed;
           record("petal-propel", slot.entity, slot.owner_life, owner->position, speed, "bubble");

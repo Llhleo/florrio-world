@@ -45,6 +45,8 @@ inline world::CombatRules local_mechanic_rules(
   base.typed_petal_projectiles = true;
   base.respawn_protection = 5;
   base.full_respawn_guard = true;
+  base.bubble_controls = true;
+  base.precise_magic_petals = true;
   return base;
 }
 

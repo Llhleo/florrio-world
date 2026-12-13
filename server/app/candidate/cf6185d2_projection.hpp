@@ -103,6 +103,7 @@ class WorldProjection {
     }
     if (actor.kind == player) {
       face(fields, actor);
+      mana_bar(fields, actor);
       orbit_speed(fields, actor);
     } else if (actor.kind == mob && (dummy || type == 63 || type == 66 || type == 70 || type == 83)) {
       // These NPCs need a flower pose, never a player name component.
@@ -219,6 +220,7 @@ class WorldProjection {
       throw std::invalid_argument("Invalid candidate segment link");
     Sparse fields(handle);
     fields.tag(1).u8(layer(actor));
+    if (actor.kind == world::EntityKind::player) mana_bar(fields, actor);
     vitality(fields, actor);
     fields.tag(51).u16(actor.effect_flags);
     if (actor.kind == world::EntityKind::mob && actor.map_object == world::MapObjectKind::none &&
@@ -344,6 +346,17 @@ class WorldProjection {
     fields.tag(11).varuint((actor.appearance_flags & ~3u) | (actor.attack ? 1u : 0u) |
                            (actor.defend ? 2u : 0u));
     fields.tag(12).u8(static_cast<std::uint8_t>(std::round(turns(actor.facing) * 255)));
+  }
+  static void mana_bar(Sparse& fields, const world::WorldEntityView& actor) {
+    if (!std::isfinite(actor.mana) || !std::isfinite(actor.max_mana) ||
+        actor.mana < 0 || actor.max_mana < 0)
+      throw std::invalid_argument("Invalid candidate mana");
+    // cf6185d2 f1460 field 15 writes flower +144. f1274 divides it
+    // by 255 and writes health appearance +28 for the original bar.
+    const auto fraction = actor.alive && actor.max_mana > 0
+        ? std::max(1., std::round(std::min(actor.mana, actor.max_mana) / actor.max_mana * 255))
+        : 0.;
+    fields.tag(15).u8(static_cast<std::uint8_t>(fraction));
   }
   static void orbit_speed(Sparse& fields, const world::WorldEntityView& actor) {
     // f1460 field 21 writes flower +192; the native f4586 dial smooths it.

@@ -130,6 +130,14 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
     } else if (route && command=="TARGET" && session.active() && !(in>>trailing)) {
       portal.spawn(garden);
       replies=session.advance();
+    } else if (lifecycle && !route && command=="MANA-ENCOUNTER" && !encountered && !(in>>trailing)) {
+      const auto actor=garden.player();
+      if (!session.active() || !actor || !actor->alive) throw std::invalid_argument("Missing fixture player");
+      encountered=true;
+      world::Loadout loadout{};
+      loadout[0]={world::Petal::magic_leaf,world::Rarity::common};
+      garden.world().enqueue_loadout(actor->owner,loadout);
+      replies=session.advance();
     } else if (lifecycle && !route && command=="ENCOUNTER" && !encountered && !(in>>trailing)) {
       // Private fixed-clock test pipe only. These are physical entities;
       // no profile, equipment, Gallery or client data are written here.

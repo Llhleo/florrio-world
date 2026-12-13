@@ -289,7 +289,23 @@ bool WorldInstance::enqueue_input(core::ConnectionId connection, core::LifeId li
   if (slot.life.valid() && slot.input.sequence >= input.sequence) {
     return false;
   }
-  slot = {connection, life, input};
+  // Movement remains last sample wins. Keep one fresh defense edge per
+  // accepted life so a down/up pair in a single tick can still pop a Bubble.
+  std::optional<core::Vec2> press;
+  if (combat_rules_.bubble_controls) {
+    const auto* player = players_.find_connection(connection);
+    if (player && player->life == life && player->phase == sim::PlayerPhase::alive &&
+        input.sequence > player->lastInputSequence) {
+      const bool pending = slot.life == life && slot.input.sequence > player->lastInputSequence;
+      if (pending) press = slot.bubble_press;
+      const bool was_down = pending ? slot.input.defend() : player->defend;
+      if (input.defend() && !was_down) {
+        press = input.moving(movement_stop_threshold) ? input.direction().value_or(core::Vec2{})
+                                                       : core::Vec2{};
+      }
+    }
+  }
+  slot = {connection, life, input, press};
   return true;
 }
 void WorldInstance::enqueue_kill(core::LifeId life) {
@@ -1055,6 +1071,9 @@ void WorldInstance::apply_input(const InputQueueEntry& entry, double dt) {
     record("input-rejected", {}, entry.life, map_->spawn_point(),
            static_cast<double>(entry.input.sequence));
     return;
+  }
+  if (entry.bubble_press && !entry.input.defend()) {
+    bubble_taps_[entry.life] = *entry.bubble_press;
   }
   if (entry.input.distance > movement_stop_threshold) {
     // A wall stopping this tick does not turn a valid drag into a release.
@@ -2287,6 +2306,7 @@ void WorldInstance::step(double dt) {
   update_statuses(dt);
   update_mana(dt);
   update_petals(dt);
+  bubble_taps_.clear();
   while (!rescue_queue_.empty()) {
     const auto request = rescue_queue_.front();
     rescue_queue_.pop_front();

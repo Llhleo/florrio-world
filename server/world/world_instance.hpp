@@ -88,6 +88,9 @@ struct CombatRules {
   // Opt-in: include rescues, indirect targeting, status payloads and the native
   // health flag in the existing fresh-life window. Legacy hosts keep their policy.
   bool full_respawn_guard{};
+  // Keep legacy hosts on their existing Bubble/magic activation policy.
+  bool bubble_controls{};
+  bool precise_magic_petals{};
 };
 
 struct SpongeDamage {
@@ -455,6 +458,7 @@ struct InputQueueEntry {
   core::ConnectionId connection;
   core::LifeId life;
   sim::PlayerInput input;
+  std::optional<core::Vec2> bubble_press{};
 };
 struct RespawnQueueEntry {
   core::ConnectionId connection;
@@ -891,6 +895,7 @@ class WorldInstance {
   std::deque<JoinQueueEntry> join_queue_;
   std::deque<LeaveQueueEntry> leave_queue_;
   std::map<core::ConnectionId, InputQueueEntry> input_queue_;
+  std::map<core::LifeId, core::Vec2> bubble_taps_;
   struct HeldMovement {
     core::LifeId life;
     std::uint64_t accepted_tick{};

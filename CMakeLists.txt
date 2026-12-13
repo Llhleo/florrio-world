@@ -212,6 +212,11 @@ if(BUILD_TESTING)
            COMMAND world_cf6185d2_loopback_test "${CMAKE_CURRENT_SOURCE_DIR}")
   set_tests_properties(world_cf6185d2_loopback PROPERTIES TIMEOUT 20)
 
+  add_executable(world_cf6185d2_bubble_test tests/native/cf6185d2_bubble_test.cpp)
+  target_link_libraries(world_cf6185d2_bubble_test PRIVATE world_server)
+  add_test(NAME world_cf6185d2_bubble
+           COMMAND world_cf6185d2_bubble_test "${CMAKE_CURRENT_SOURCE_DIR}")
+
   add_executable(world_cf6185d2_interest_test tests/native/cf6185d2_interest_test.cpp)
   target_link_libraries(world_cf6185d2_interest_test PRIVATE world_server)
   add_test(NAME world_cf6185d2_interest

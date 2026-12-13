@@ -650,8 +650,8 @@ export async function runNativeReconnectFixture(options) {
   return runNativeAuthorityFixture(options,false);
 }
 
-async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, reloadWhileDead=false}, lifecycle) {
-  if (onEncounter && (!lifecycle || map || typeof onEncounter!=='function')) throw new Error('Invalid local encounter proof');
+async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false}, lifecycle) {
+  if ((manaEncounter && !onEncounter) || (onEncounter && (!lifecycle || map || typeof onEncounter!=='function'))) throw new Error('Invalid local encounter proof');
   const mapKinds={desert:2,ocean:3,jungle:4,sewers:17,ant_hell:7,factory:19};
   if (map && (!lifecycle || !Object.hasOwn(mapKinds,map))) throw new Error('Unsupported portal trial');
   let kind=1;
@@ -776,7 +776,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         return actor;
       };
       if (onEncounter) {
-        await command('ENCOUNTER');
+        await command(manaEncounter ? 'MANA-ENCOUNTER' : 'ENCOUNTER');
         const encounter=await onEncounter(page,async()=>{
           await new Promise(resolve=>setTimeout(resolve,50));
           return command('TICK');
