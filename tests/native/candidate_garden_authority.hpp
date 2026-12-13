@@ -229,6 +229,11 @@ class GardenAuthority {
   [[nodiscard]] std::uint32_t profile_level() const {
     return pending_resume_ ? pending_resume_->level : world().player_level(account_);
   }
+  void detach_for_bulk_resume() {
+    if (connection_.valid()) throw std::logic_error("Cannot replace a bound player");
+    acknowledge_destination();
+    if (player()) world().expire_account(account_);
+  }
   void prepare_persistent_resume(const std::string& map_id,std::string_view map_hash,
                                  const world::TransferPlayer& saved) {
     if (connection_.valid() || player()) throw std::logic_error("Preview player is already present");

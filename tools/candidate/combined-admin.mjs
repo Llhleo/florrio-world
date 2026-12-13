@@ -126,6 +126,63 @@ async function admissions(candidatePort, token, operation) {
   return item.admissionsOpen;
 }
 
+// Only stable public IDs cross this boundary. No cookie, guest token or
+// path from the browser is forwarded to the game worker.
+const publicId = /^preview-[a-f0-9]{24}$/;
+const actionBodyLimit = 3800;
+const bulkLimit = 100;
+async function readUnlock(req) {
+  const declared = req.headers['content-length'];
+  if (req.headersDistinct['content-length']?.length !== 1 || !/^[1-9]\d{0,3}$/.test(declared) ||
+      Number(declared)>actionBodyLimit || req.headers['content-type']!=='application/json') return null;
+  let count=0;
+  const parts=[];
+  try {
+    req.setTimeout(2400,()=>req.destroy());
+    for await (const part of req) {
+      count+=part.length;
+      if (count>actionBodyLimit) return null;
+      parts.push(part);
+    }
+    if (count!==Number(declared)) return null;
+    const {ids,fillTalents,...other}=JSON.parse(Buffer.concat(parts).toString('utf8'));
+    if (Object.keys(other).length || !Array.isArray(ids) || !ids.length || ids.length>bulkLimit ||
+        ids.some(id=>typeof id!=='string'||!publicId.test(id)) || new Set(ids).size!==ids.length ||
+        typeof fillTalents!=='boolean') return null;
+    return {ids,fillTalents};
+  } catch { return null; }
+  finally { req.setTimeout(0); }
+}
+async function playerAction(port,token,unlock) {
+  const item=readJson(await requestLoopback(port,{
+    path:'/internal/admin/players'+(unlock ? '/unlock' : ''),
+    method:unlock?'POST':'GET', max:32768,
+    headers:{authorization:'Bearer '+token,...(unlock?{'content-length':'0',
+      'x-florr-player-ids':unlock.ids.join(','),'x-florr-fill-talents':unlock.fillTalents?'1':'0'}:{})},
+  }));
+  if (!unlock) {
+    if (!Array.isArray(item?.players) || item.players.length>129) return null;
+    const seen=new Set();
+    const result=[];
+    for (const p of item.players) {
+      if (!p || typeof p.id!=='string' || !publicId.test(p.id) || seen.has(p.id) ||
+          typeof p.name!=='string' || !/^[A-Za-z0-9_-]{3,13}$/.test(p.name) ||
+          !Number.isInteger(p.level) || p.level<1 || p.level>200 ||
+          typeof p.online!=='boolean' || !['ready','queued','unlocked'].includes(p.state)) return null;
+      seen.add(p.id);
+      result.push({id:p.id,name:p.name,level:p.level,online:p.online,state:p.state});
+    }
+    return {players:result};
+  }
+  if (!Array.isArray(item?.results) || item.results.length!==unlock.ids.length) return null;
+  const results=[];
+  for (const [i,row] of item.results.entries()) {
+    if (row?.id!==unlock.ids[i] || !['queued','notFound','unavailable'].includes(row.state)) return null;
+    results.push({id:row.id,state:row.state});
+  }
+  return {results};
+}
+
 function decorate(raw, section) {
   const selector = /\bid\s*=\s*["']workspace["']/i;
   const nav = /\bid\s*=\s*["']workspace-nav["']/i;
@@ -183,9 +240,12 @@ export async function startCombinedAdmin({ origin, legacyPort, candidatePort, ad
       return send(200,body,type);
     }
     const status = req.method === 'GET' && req.url === prefix + 'status';
-    const mutate = req.method === 'POST' && actions.has(req.url);
-    if (!(status || mutate)) return send(404);
-    if (req.headers['transfer-encoding'] || (req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0'))
+    const roster=req.method==='GET' && req.url===prefix+'players';
+    const unlock=req.method==='POST' && req.url===prefix+'players/unlock';
+    const mutate=req.method==='POST' && (actions.has(req.url)||unlock);
+    if (!(status || roster || mutate)) return send(404);
+    if (req.headers['transfer-encoding'] ||
+        (!unlock && req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0'))
       return send(400);
     const cookie = cookieFrom(req.headers.cookie);
     if (!cookie) return json(401,{state:'denied'});
@@ -193,6 +253,13 @@ export async function startCombinedAdmin({ origin, legacyPort, candidatePort, ad
       return send(403);
     const authorized = await authorize(legacyPort,cookie);
     if (authorized !== 'verified') return json(authorized === 'denied' ? 401 : 503,{state:authorized});
+    if (roster || unlock) {
+      if (!adminToken) return json(503,{state:'unavailable'});
+      const selection=unlock ? await readUnlock(req) : undefined;
+      if (unlock && !selection) return json(400,{state:'invalid'});
+      const data=await playerAction(candidatePort,adminToken,selection);
+      return data ? json(200,roster ? {...data,csrf:csrf(cookie)} : data) : json(503,{state:'unavailable'});
+    }
     const {state:live,limit} = await health(candidatePort);
     if (mutate) {
       if (live !== 'verified' || !adminToken) return json(503,{state:'unavailable'});

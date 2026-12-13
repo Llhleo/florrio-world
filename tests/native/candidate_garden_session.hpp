@@ -61,6 +61,7 @@ class LocalProofSession {
     bool needs_nickname{},full_owner_unlock{};
     SettingsPreferences preferences{};
     TalentPresetSettings talent_presets{};
+    bool bulk_tp_unlocked{};
   };
   using ChooseName=std::function<bool(const std::string&)>;
   using AdmitGuest=std::function<GuestProfile(std::string_view)>;
@@ -104,7 +105,8 @@ class LocalProofSession {
       admitted={"cf-test-guest","cf-test-guest","CfFixture"};
     }
     needs_nickname_=admitted.needs_nickname;
-    full_owner_unlock_=admitted.full_owner_unlock;
+    full_owner_unlock_=admitted.full_owner_unlock || admitted.bulk_tp_unlocked;
+    owner_gallery_unlocked_=admitted.full_owner_unlock;
     preferences_=admitted.preferences;
     talent_presets_=admitted.talent_presets;
     if (needs_nickname_ && (!choose_name_ || !admit_ || !fixed_clock_updates_ || !garden_.home_map_mask()))
@@ -688,7 +690,7 @@ class LocalProofSession {
     profile.mob_defeats=journal_->progress.mob_defeats;
     profile.owner_bonus_tp=static_cast<std::uint16_t>(
         app::candidate::cf6185d2::owner_bonus_tp(garden_.profile_level(),full_owner_unlock_));
-    if (full_owner_unlock_) profile.gallery_unlock_masks=app::candidate::cf6185d2::owner_gallery_masks;
+    if (owner_gallery_unlocked_) profile.gallery_unlock_masks=app::candidate::cf6185d2::owner_gallery_masks;
     if (fixed_clock_updates_) profile.visited_main_maps=garden_.home_map_mask();
     return codec_.encode_server(fresh_guest_profile_packet(1,profile_sequence_,profile));
   }
@@ -953,7 +955,7 @@ class LocalProofSession {
   TalentPresetSettings talent_presets_{};
   SettingsPreferences preferences_{};
 
-  bool needs_nickname_{},full_owner_unlock_{};
+  bool needs_nickname_{},full_owner_unlock_{},owner_gallery_unlocked_{};
   GardenInterest interest_;
   RelayChat relay_chat_;
   std::deque<std::string> inbox_;

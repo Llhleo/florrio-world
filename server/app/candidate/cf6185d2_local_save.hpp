@@ -5,6 +5,7 @@
 #include "app/candidate/cf6185d2_talents.hpp"
 #include "core/bytes.hpp"
 #include "core/hash.hpp"
+#include "core/level_stats.hpp"
 #include "world/world_instance.hpp"
 #include "wire/candidate/cf6185d2_settings.hpp"
 
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -144,10 +146,101 @@ class LocalPreviewSave {
   }
   [[nodiscard]] static std::string allocate_guest_token() { return make_token(); }
 
+  struct BulkState { unsigned pending{}, applied{}; };
+  [[nodiscard]] std::string public_id() const { return has_identity() ? "preview-"+digest_.substr(0,24) : ""; }
+  [[nodiscard]] const std::string& display_id() const { return nickname_; }
+  [[nodiscard]] bool matches_directory(std::string_view key) const { return has_identity() && digest_==key; }
+  [[nodiscard]] BulkState bulk_state() const {
+    auto exists=statement("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cf_preview_bulk_grant'");
+    if (sqlite3_step(exists.get())!=SQLITE_ROW) return {};
+    done(exists);
+    auto row=statement("SELECT b.pending,b.applied FROM cf_preview_bulk_grant b "
+                       "JOIN cf_preview_guest g USING(slot) WHERE b.slot=1 AND b.digest=g.digest");
+    const auto code=sqlite3_step(row.get());
+    if (code==SQLITE_DONE) return {};
+    if (code!=SQLITE_ROW || sqlite3_column_type(row.get(),0)!=SQLITE_INTEGER ||
+        sqlite3_column_type(row.get(),1)!=SQLITE_INTEGER) throw std::runtime_error("Invalid bulk state");
+    const auto pending=sqlite3_column_int(row.get(),0), applied=sqlite3_column_int(row.get(),1);
+    if (pending<0 || pending>2 || applied<0 || applied>2) throw std::runtime_error("Invalid bulk mode");
+    done(row);
+    return {static_cast<unsigned>(pending),static_cast<unsigned>(applied)};
+  }
+  bool queue_bulk_grant(bool fill_talents) {
+    if (!has_identity() || needs_nickname() || !actor_) return false;
+    exec("BEGIN IMMEDIATE");
+    try {
+      exec("CREATE TABLE IF NOT EXISTS cf_preview_bulk_grant("
+           "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
+           "digest TEXT NOT NULL CHECK(length(digest)=64),"
+           "pending INTEGER NOT NULL CHECK(pending BETWEEN 0 AND 2),"
+           "applied INTEGER NOT NULL CHECK(applied BETWEEN 0 AND 2))");
+      auto row=statement("INSERT INTO cf_preview_bulk_grant(slot,digest,pending,applied) "
+                         "SELECT slot,digest,?1,0 FROM cf_preview_guest WHERE slot=1 "
+                         "ON CONFLICT(slot) DO UPDATE SET pending=max(pending,excluded.pending) "
+                         "WHERE digest=excluded.digest");
+      check(sqlite3_bind_int(row.get(),1,fill_talents?2:1));
+      done(row);
+      if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Target no longer matches bulk entitlement");
+      exec("COMMIT");
+      return true;
+    } catch (...) { exec("ROLLBACK"); throw; }
+  }
+  // Called only after the real guest is authenticated, and before binding a
+  // new actor. No open game socket is modified by the admin request.
+  bool apply_bulk_grant(const world::WorldCatalog& catalog) {
+    if (!authorized_) throw std::logic_error("Candidate profile not authorized");
+    const auto mode=bulk_state().pending;
+    if (!mode || !actor_) return false;
+    auto items=progress(catalog);
+    for (const auto& type:catalog.petals()) {
+      if (type.kind==world::Petal::none) continue;
+      for (std::size_t rank=0;rank<10;++rank) {
+        const auto rarity=static_cast<world::Rarity>(rank);
+        if (type.rarities[rarity]) {
+          auto& count=items.inventory.at(PreviewProgress::index(type.kind,rarity));
+          count=std::max(count,20u);
+        }
+      }
+    }
+    Actor updated=*actor_;
+    const auto dead=updated.dead();
+    const auto fraction=updated.player.health/updated.player.max_health;
+    updated.player.level=200;
+    for (const auto& def:core::talent_definitions())
+      if (mode==2 || def.sid.starts_with("inventory")) updated.player.talents.insert(def.id);
+    updated.player.max_health=core::level_health(200,core::talent_effects(updated.player.talents).health);
+    updated.player.health=dead ? 0 : std::clamp(fraction*updated.player.max_health,
+        std::numeric_limits<double>::min(),updated.player.max_health);
+    auto bytes=encode(updated,dead);
+    exec("BEGIN IMMEDIATE");
+    try {
+      record_progress(items);
+      auto row=statement(dead ? "UPDATE cf_preview_death SET actor=?1 WHERE slot=1"
+                              : "UPDATE cf_preview_guest SET actor=?1 WHERE slot=1");
+      check(sqlite3_bind_blob(row.get(),1,bytes.data(),static_cast<int>(bytes.size()),SQLITE_TRANSIENT));
+      done(row);
+      if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Bulk actor is missing");
+      auto mark=statement("UPDATE cf_preview_bulk_grant SET applied=max(applied,pending),pending=0 "
+                          "WHERE slot=1 AND digest=?1 AND pending=?2");
+      check(sqlite3_bind_text(mark.get(),1,digest_.data(),static_cast<int>(digest_.size()),SQLITE_TRANSIENT));
+      check(sqlite3_bind_int(mark.get(),2,static_cast<int>(mode)));
+      done(mark);
+      if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Bulk grant no longer matches account");
+      exec("COMMIT");
+    } catch (...) { exec("ROLLBACK"); throw; }
+    if (!dead) encoded_=std::move(bytes);
+    actor_=std::move(updated);
+    return true;
+  }
+
   [[nodiscard]] bool needs_nickname() const { return nickname_.empty(); }
 
   [[nodiscard]] bool full_owner_unlock() const {
     if (!authorized_) throw std::logic_error("Candidate profile not authorized");
+    return has_owner_entitlement();
+  }
+
+  [[nodiscard]] bool has_owner_entitlement() const {
     auto row=statement("SELECT 1 FROM cf_preview_owner_unlock u "
                        "JOIN cf_preview_guest g USING(slot) WHERE u.slot=1 AND u.digest=g.digest");
     const auto status=sqlite3_step(row.get());
@@ -441,7 +534,7 @@ class LocalPreviewSave {
     return needs_nickname() ? "CfGuest"+digest_.substr(0,6) : nickname_;
   }
   Admission profile(std::string_view token) const {
-    return {std::string(token),display_name(),"preview-"+digest_.substr(0,24)};
+    return {std::string(token),display_name(),public_id()};
   }
   static bool hexadecimal(std::string_view value,std::size_t length) {
     return value.size()==length && std::all_of(value.begin(),value.end(),[](const char c){

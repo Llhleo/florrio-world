@@ -67,6 +67,11 @@ async function fixtures(t, multiplayer=false) {
     preview.push({path:req.url,method:req.method,headers:req.headers});
     if (req.url === '/healthz') return response(res,bypassBuild ? {...health,build:'legacy'} : {...health,singleGuest:!multiplayer});
     if (req.headers.authorization !== 'Bearer ' + token) return response(res,{},401);
+    const key='preview-'+ 'a'.repeat(24);
+    if (req.url === '/internal/admin/players' && req.method==='GET')
+      return response(res,{players:[{id:key,name:'Alpha',level:28,online:false,state:'ready'}]});
+    if (req.url === '/internal/admin/players/unlock' && req.method==='POST')
+      return response(res,{results:[{id:key,state:'queued'}]});
     if (req.url === '/internal/admin/admissions' && req.method === 'GET') return response(res,{ok:true,admissionsOpen:open});
     if (req.method !== 'POST' || !/^\/internal\/admin\/admissions\/(?:open|close)$/.test(req.url))
       return response(res,{},404);
@@ -178,6 +183,25 @@ test('verified multiplayer health exposes its independent capacity without touch
   assert.equal(pair.legacy[0].body,'{"action":"catalog"}');
 });
 
+test('bulk unlock requires old admin session and CSRF, then addresses only the new worker', async t=>{
+  const pair=await fixtures(t,true);
+  const port=await companion(t,pair);
+  const key='preview-'+ 'a'.repeat(24);
+  const headers={cookie:good,origin,'sec-fetch-site':'same-origin'};
+  const roster=await raw(port,here+'players',{headers});
+  assert.equal(roster.code,200);
+  const listing=JSON.parse(roster.body);
+  assert.deepEqual(listing.players,[{id:key,name:'Alpha',level:28,online:false,state:'ready'}]);
+  const request=(ids,csrf=listing.csrf)=>{const body=JSON.stringify({ids,fillTalents:false});return raw(port,here+'players/unlock',{
+    method:'POST',headers:{...headers,'content-type':'application/json','content-length':Buffer.byteLength(body),
+      'x-florr-instance-csrf':csrf},body});};
+  assert.equal((await request([key],'not-a-token')).code,403);
+  assert.equal((await request([key,key])).code,400);
+  assert.deepEqual(JSON.parse((await request([key])).body),{results:[{id:key,state:'queued'}]});
+  assert.deepEqual(pair.preview.filter(p=>p.path.endsWith('/unlock')).map(p=>p.headers['x-florr-player-ids']),[key]);
+  assert.ok(pair.legacy.every(p=>p.path==='/api' && p.body==='{"action":"catalog"}'));
+});
+
 // Candidate runtime, native legacy auth/old panel and public URL split are all
 // exercised with temporary accounts/local state. Never target a deployed host.
 const real = {
@@ -253,6 +277,30 @@ test('existing native login and independent preview controls share the actual br
     await preview.getByText('已暂停新连接',{exact:true}).waitFor();
     await preview.getByRole('button',{name:'允许新连接',exact:true}).click();
     await preview.locator('#admin-preview-admission-state').getByText('允许新连接',{exact:true}).waitFor();
+    const posts=[];
+    const alpha='preview-'+'a'.repeat(24), beta='preview-'+'b'.repeat(24);
+    await page.route('**/admin/preview/players',r=>r.fulfill({json:{csrf:'1'.repeat(64),players:[
+      {id:alpha,name:'Alpha',level:10,online:true,state:'ready'},
+      {id:beta,name:'Beta',level:20,online:false,state:'unlocked'},
+    ]}}));
+    await page.route('**/admin/preview/players/unlock',r=>{
+      posts.push(r.request().postDataJSON());
+      return r.fulfill({json:{results:[{id:alpha,state:'queued'}]}});
+    });
+    await preview.getByText('批量解锁新服玩家',{exact:true}).click();
+    await preview.getByText('Alpha',{exact:true}).waitFor();
+    const unlock=preview.getByRole('button',{name:'解锁所选玩家'});
+    assert.equal(await unlock.isEnabled(),false,'No default mass selection');
+    await preview.getByRole('button',{name:'补选未解锁'}).click();
+    await preview.getByText('已选 1 / 100',{exact:true}).waitFor();
+    page.once('dialog',d=>d.dismiss());
+    await unlock.click();
+    assert.equal(posts.length,0,'Cancellation submitted a mutation');
+    await preview.getByLabel('同时点满全部天赋').check();
+    page.once('dialog',d=>d.accept());
+    await unlock.click();
+    await preview.getByText('已登记 1 人，跳过 0 人。下次登录生效。',{exact:true}).waitFor();
+    assert.deepEqual(posts,[{ids:[alpha],fillTalents:true}]);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
     await page.getByRole('button',{name:'旧版服务器',exact:true}).click();
     assert.equal(await page.getByRole('heading',{name:'服务器设置',exact:true}).isVisible(),true);

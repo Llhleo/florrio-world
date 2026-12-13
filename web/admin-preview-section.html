@@ -24,5 +24,23 @@
     </div>
     <small>只影响新版的后续连接，已连接玩家和旧版游戏不受影响。</small>
   </div>
-  <p class="admin-preview-capabilities">新版暂无在线人数、Tick、账号/装备管理、怪物编辑、公告或部署接口。旧版仍可使用原来的管理功能。</p>
+  <details class="inset" id="admin-preview-bulk">
+    <summary>批量解锁新服玩家</summary>
+    <p>只处理选中的新服账号，下次重新登录生效，不会踢下线。</p>
+    <label>查找玩家<input id="admin-preview-player-filter" type="search" placeholder="昵称或玩家 ID"></label>
+    <div class="actions">
+      <button id="admin-preview-player-refresh" type="button">刷新列表</button>
+      <button id="admin-preview-player-select" type="button" disabled>补选未解锁</button>
+      <button id="admin-preview-player-clear" type="button" disabled>清空选择</button>
+    </div>
+    <div id="admin-preview-player-list" class="preview-player-grid" aria-label="新服玩家"></div>
+    <p id="admin-preview-player-status" role="status">打开后加载新服玩家。</p>
+    <label class="preview-player-fill"><input id="admin-preview-player-talents" type="checkbox"> 同时点满全部天赋</label>
+    <div class="actions">
+      <button id="admin-preview-player-unlock" type="button" class="primary" disabled>解锁所选玩家</button>
+      <small id="admin-preview-player-count" aria-live="polite">已选 0 / 100</small>
+    </div>
+    <small>升至 200 级，开放 10 主槽与 10 备用槽，每种可用花瓣至少 20 件，TP 上限提高到 993。已有装备和比 20 更多的库存不变。</small>
+  </details>
+  <p class="admin-preview-capabilities">新版暂无在线人数、Tick、单件装备编辑、怪物编辑、公告或部署接口。旧版仍可使用原来的管理功能。</p>
 </section>

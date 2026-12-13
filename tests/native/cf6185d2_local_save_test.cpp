@@ -52,6 +52,54 @@ std::string file_contents(const fs::path& path) {
   check(bool(file),"Cannot read the scratch database");
   return std::string(std::istreambuf_iterator<char>(file),{});
 }
+void check_bulk_restart(const fs::path& root,const fs::path& dir) {
+  using candidate_test::GardenAuthority;
+  using app::candidate::PreviewProgress;
+  GardenAuthority garden(root);
+  auto& world=garden.world();
+  auto catalog=world.catalog();
+  std::string token,id;
+  const auto basic=PreviewProgress::index(world::Petal::basic,world::Rarity::common);
+  {
+    Save save(dir);
+    token=save.authorize("").token;
+    id=save.public_id();
+    check(!save.queue_bulk_grant(true),"Cannot unlock unused/incomplete account");
+    check(save.choose_nickname("Bulk_A"),"Missing display name");
+    garden.prepare_persistent_name("Bulk_A");
+    garden.join(core::ConnectionId(5));
+    const auto snapshot=garden.persistent_snapshot().value();
+    save.record(world,snapshot);
+    auto progress=save.progress(*catalog);
+    progress.inventory[basic]=55;
+    progress.mob_defeats[2]=8;
+    save.record_progress(progress);
+    auto dead=snapshot;
+    dead.health=0;
+    save.record_death(world,dead);
+    check(save.queue_bulk_grant(true) && save.queue_bulk_grant(false) && save.bulk_state().pending==2,
+          "Lower bulk mode replaced a queued full unlock or grant was lost");
+    check(save.actor()->player.level==snapshot.level,"Queue applied before reconnect");
+  }
+  {
+    Save save(dir);
+    check(save.public_id()==id && save.bulk_state().pending==2,"Queue did not survive restart");
+    rejects([&]{save.apply_bulk_grant(*catalog);});
+    check(save.authorize(token).public_id==id && save.apply_bulk_grant(*catalog),"Valid returning player not granted");
+    const auto actor=save.actor().value();
+    const auto progress=save.progress(*catalog);
+    check(actor.dead() && actor.player.level==200 && actor.player.talents.size()==96 &&
+          core::talent_effects(actor.player.talents).slots==10 &&
+          save.bulk_state().applied==2 && !save.has_owner_entitlement() &&
+          progress.inventory[basic]==55 && progress.mob_defeats[2]==8,
+          "Full bulk grant changed death, surplus inventory, counters or owner-only access");
+    check(!save.apply_bulk_grant(*catalog),"An already applied request ran twice");
+  }
+  Save saved(dir);
+  check(saved.actor()->dead() && saved.actor()->player.talents.size()==96 && saved.bulk_state().applied==2,
+        "Applied entitlement did not survive another restart");
+}
+
 // Same authorized owner across three complete gateway lifetimes. The first
 // saves a living critical-health state and then settles death; the second
 // must not revive that stale location/HP; a later living rejoin must not heal.
@@ -965,6 +1013,7 @@ int main(int argc,char** argv) {
       (void)store.authorize(preset_token);
       check(store.talent_presets()==expected_presets,"Account talent presets did not survive restart");
     }
+    check_bulk_restart(argv[1],temporary.directory("bulk-restart"));
     restart_native_settings(temporary.directory("native-settings"));
     restart_after_death(argv[1],temporary.directory("death-restart"));
     gameplay_progress(argv[1],temporary.directory("profile"));

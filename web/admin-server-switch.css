@@ -22,3 +22,22 @@ html[data-admin-instance=preview] body > main { display:none !important; }
 @media(max-width:420px) {
   #admin-preview-workspace .metrics { grid-template-columns:minmax(0,1fr); }
 }
+
+.preview-player-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%, 210px),1fr));
+  gap: .5rem;
+  max-height: 21rem;
+  overflow: auto;
+  margin-block: .6rem;
+}
+.preview-player-row, .preview-player-fill {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .5rem;
+  min-width: 0;
+}
+.preview-player-row { border: 1px solid var(--line, #41464d); border-radius: .45rem; }
+.preview-player-row input, .preview-player-fill input { width: auto; flex: 0 0 auto; }
+.preview-player-row small, .preview-player-row strong { display: block; overflow-wrap: anywhere; }

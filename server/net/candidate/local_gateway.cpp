@@ -34,6 +34,10 @@ namespace limits = florr::net::candidate;
 constexpr std::size_t socket_budget = 24, frame_budget = 8192, max_frames_per_second = 240;
 constexpr std::string_view game_path = "/world/socket/world-map-0";
 constexpr std::string_view latency_path = "/world/socket/world-latency";
+constexpr std::string_view players_path = "/internal/admin/players";
+constexpr std::string_view bulk_path = "/internal/admin/players/unlock";
+constexpr std::string_view ids_header = "x-florr-player-ids";
+constexpr std::string_view talents_header = "x-florr-fill-talents";
 constexpr std::string_view admissions_path = "/internal/admin/admissions";
 constexpr std::string_view admissions_open_path = "/internal/admin/admissions/open";
 constexpr std::string_view admissions_close_path = "/internal/admin/admissions/close";
@@ -149,6 +153,54 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
   bool admissions_open() const { return admissions_open_; }
   void set_admissions(bool opened) { admissions_open_ = opened; }
 
+  std::string player_roster() {
+    std::string json="{\"players\":[";
+    const auto visit=[&](LocalPreviewSave& data,bool online) {
+      const auto state=data.bulk_state();
+      if (json.back()!='[') json+=',';
+      // display_id and public_id have ASCII allowlists in the save reader.
+      json+="{\"id\":\""+data.public_id()+"\",\"name\":\""+data.display_id()+"\",\"level\":"+
+        std::to_string(data.actor()->player.level)+",\"online\":"+(online?"true":"false")+
+        ",\"state\":\""+(state.pending?"queued":(state.applied || data.has_owner_entitlement())?"unlocked":"ready")+"\"}";
+    };
+    visit_saves({},visit);
+    return json+"]}";
+  }
+  static std::optional<std::vector<std::string>> bulk_ids(std::string_view input) {
+    constexpr auto prefix=std::string_view("preview-");
+    if (input.empty() || input.ends_with(',')) return {};
+    std::vector<std::string> targets;
+    std::set<std::string,std::less<>> seen;
+    for (;;) {
+      const auto comma=input.find(',');
+      const auto part=input.substr(0,comma);
+      if (targets.size()>=100 || part.size()!=32 || !part.starts_with(prefix) ||
+          part.substr(prefix.size()).find_first_not_of("0123456789abcdef")!=part.npos ||
+          !seen.emplace(part).second) return {};
+      targets.emplace_back(part);
+      if (comma==input.npos) break;
+      input.remove_prefix(comma+1);
+    }
+    return targets;
+  }
+  std::string queue_bulk(const std::vector<std::string>& targets,bool talents) {
+    std::set<std::string,std::less<>> requested(targets.begin(),targets.end());
+    std::map<std::string,std::string_view,std::less<>> results;
+    visit_saves(requested,[&](LocalPreviewSave& data,bool) {
+      try {
+        results[data.public_id()]=data.queue_bulk_grant(talents)?"queued":"notFound";
+      } catch (const std::exception&) { results[data.public_id()]="unavailable"; }
+    });
+    std::string json="{\"results\":[";
+    for (const auto& id:targets) {
+      if (json.back()!='[') json+=',';
+      const auto result=results.find(id);
+      json+="{\"id\":\""+id+"\",\"state\":\""+
+           std::string(result==results.end()?"notFound":result->second)+"\"}";
+    }
+    return json+"]}";
+  }
+
   tcp::acceptor listener;
   std::map<std::string, Asset, std::less<>> assets;
   std::string host, origin, csp;
@@ -161,6 +213,36 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
     ConnectionId connection;
     std::string new_token;
   };
+  template<typename Visit>
+  void visit_saves(const std::set<std::string,std::less<>>& requested,Visit visit) {
+    std::set<std::string,std::less<>> seen;
+    auto useful=[&](LocalPreviewSave* data,bool online) {
+      if (!data || !data->actor() || data->needs_nickname() ||
+          (!requested.empty() && !requested.contains(data->public_id())) ||
+          !seen.insert(data->public_id()).second) return;
+      visit(*data,online);
+    };
+    useful(owner_.save.get(),owner_.connection.valid());
+    for (auto& [key,member]:guests_) useful(member->save.get(),member->connection.valid());
+    if (!multiplayer()) return;
+    namespace fs=std::filesystem;
+    for (const auto& entry:fs::directory_iterator(guest_directory_)) {
+      const auto key=entry.path().filename().string();
+      if (key.size()!=64 || key.find_first_not_of("0123456789abcdef")!=key.npos ||
+          guests_.contains(key) || (!requested.empty() && !requested.contains("preview-"+key.substr(0,24))) ||
+          !fs::is_directory(entry.symlink_status()) ||
+          !fs::is_regular_file(fs::symlink_status(entry.path()/LocalPreviewSave::database_filename))) continue;
+      // Cached accounts are already using this SQLite handle. Offline
+      // entries can be opened transiently only under the configured guest root.
+      try {
+        LocalPreviewSave saved(entry.path());
+        if (saved.matches_directory(key)) useful(&saved,false);
+      } catch (const std::exception&) {
+        // Fail closed for an unreadable or invalid save; don't expose its filesystem path.
+      }
+    }
+  }
+
   void make_session(Member& member) {
     if (!member.save) {
       member.session=std::make_unique<LocalProofSession>(*member.garden,true,
@@ -172,6 +254,8 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
       [&member](std::string_view token) {
         auto admission=member.save->authorize(token,member.new_token);
         member.new_token.clear();
+        if (member.save->apply_bulk_grant(*member.garden->world().catalog()))
+          member.garden->detach_for_bulk_resume();
         if (!member.garden->player()) {
           if (const auto& actor=member.save->actor())
             member.garden->prepare_persistent_resume(actor->map,actor->map_hash,actor->player);
@@ -180,7 +264,7 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
         return LocalProofSession::GuestProfile{std::move(admission.token),std::move(admission.public_id),
           std::move(admission.display_name),member.save->progress(*member.garden->world().catalog()),
           member.save->needs_nickname(),member.save->full_owner_unlock(),member.save->preferences(),
-          member.save->talent_presets()};
+          member.save->talent_presets(),member.save->bulk_state().applied!=0};
       },
       [&member](const auto& world,const auto& actor){member.save->record(world,actor);},
       [&member](const auto& progress){member.save->record_progress(progress);},
@@ -287,15 +371,27 @@ class Peer : public std::enable_shared_from_this<Peer> {
       return respond(http::status::forbidden);
     }
     const auto target = request.target();
-    if (target == admissions_path || target == admissions_open_path || target == admissions_close_path) {
+    if (target == admissions_path || target == admissions_open_path || target == admissions_close_path ||
+        target==players_path || target==bulk_path) {
       if (!gateway_.admissions_enabled()) return respond(http::status::not_found);
       const auto auth = request[http::field::authorization];
       if (request.count(http::field::origin) || request.count(http::field::upgrade) ||
           request.count(http::field::authorization) != 1 || read_.size() ||
           !gateway_.authenticate_admin(std::string_view(auth.data(),auth.size())))
         return respond(http::status::forbidden);
-      const auto expected = target == admissions_path ? http::verb::get : http::verb::post;
+      const auto expected = target == admissions_path || target==players_path ? http::verb::get : http::verb::post;
       if (request.method() != expected) return respond(http::status::method_not_allowed);
+      if (target==players_path || target==bulk_path) {
+        try {
+          if (target==players_path) return respond_json(gateway_.player_roster());
+          if (request.count(ids_header)!=1 || request.count(talents_header)!=1)
+            return respond(http::status::bad_request);
+          const auto ids=Gateway::bulk_ids(request[ids_header]);
+          const auto talents=request[talents_header];
+          if (!ids || (talents!="0" && talents!="1")) return respond(http::status::bad_request);
+          return respond_json(gateway_.queue_bulk(*ids,talents=="1"));
+        } catch (const std::exception&) { return respond(http::status::service_unavailable); }
+      }
       if (target != admissions_path) gateway_.set_admissions(target == admissions_open_path);
       static const Asset opened{"application/json", R"({"ok":true,"admissionsOpen":true})"};
       static const Asset closed{"application/json", R"({"ok":true,"admissionsOpen":false})"};
@@ -335,6 +431,10 @@ class Peer : public std::enable_shared_from_this<Peer> {
     return respond(http::status::ok, &it->second, request.method() == http::verb::head);
   }
 
+  void respond_json(std::string json) {
+    json_response_=Asset{"application/json",std::move(json)};
+    respond(http::status::ok,&json_response_);
+  }
   void respond(http::status status, const Asset* asset = nullptr, bool head = false) {
     const auto make_headers = [&](auto& res) {
       res.set(http::field::cache_control, "no-store");
@@ -474,6 +574,7 @@ class Peer : public std::enable_shared_from_this<Peer> {
   http::request_parser<http::empty_body> parser_;
   ConnectionId connection_;
   limits::Outbox output_;
+  Asset json_response_;
   std::size_t rate_{};
   bool writing_{};
   const std::chrono::steady_clock::time_point created_ = std::chrono::steady_clock::now();
