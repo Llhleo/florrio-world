@@ -239,3 +239,22 @@ slot talents returns inaccessible petals to their existing owned inventory,
 without editing any of the user's other talent presets. The owner entitlement
 keeps the 993 TP allowance independently of Node/WASM session restarts, and it
 does not grant additional points to ordinary guests.
+
+## Linked equipment presets
+
+The CF Settings field 2 carries twenty petal descriptors, zoom and a
+zero-based associated talent preset for each saved gear row. Saving this
+description does not mutate the flower or award talent points. The equipment
+page and descriptions are private to the authenticated account.
+
+The original L/K request is command 69: a gear index, twenty descriptors, and
+a boolean followed by a 14-byte tree when present. The supplied mask is
+checked against the associated saved tree, available TP and prerequisites.
+Equipment needs owned quantities and must fit the destination tree's slots.
+A joined switch can't overwrite an independent talent edit in the same tick.
+
+After the simulator applies a pair, keep its page separately from the talent
+selector. The stock renderer initializes the page from the flower byte at
++164 (sparse field 19), including on reconnect. Without this restoration the
+native auto-save can silently replace the first preset when returning from
+a different page. Older saves without a page keep the original default.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wire/equipment_projection.hpp"
 #include "wire/reader.hpp"
 #include "wire/writer.hpp"
 
@@ -54,31 +55,72 @@ struct TalentPresetSettings {
   }
 };
 
-// Saving an equipment preset is remote Settings, not an instruction to equip
-// anything. The cf client adds one bounded per-row selector after zoom. Earlier
-// clients/fixtures end the row at zoom. Validate a *whole* homogeneous field in
-// either layout; interpreting the extra zero as a delta desynchronizes the next
-// reliable commands. Receiving metadata alone must not apply a talent tree.
-inline bool valid_equipment_presets(Reader rows,bool with_selector) {
+struct EquipmentPreset {
+  Equipment items{};
+  float zoom{};
+  std::uint8_t talent{};
+  bool operator==(const EquipmentPreset&) const = default;
+};
+struct EquipmentPresets {
+  static constexpr std::size_t count=20;
+  static constexpr std::size_t max_encoded_size=count*(1+20*2+4+1)+1;
+  std::array<std::optional<EquipmentPreset>,count> saved{};
+  // The applied page is a flower entity field, not a Settings field.
+  std::optional<std::uint8_t> active{};
+  bool operator==(const EquipmentPresets&) const = default;
+  [[nodiscard]] bool present() const {
+    return std::ranges::any_of(saved,[](const auto& value){return value.has_value();});
+  }
+  void apply(const EquipmentPresets& updates) {
+    for (std::size_t i=0;i<saved.size();++i)
+      if (updates.saved[i]) saved[i]=updates.saved[i];
+  }
+};
+
+// Settings save a description; they confer neither ownership nor talents.
+inline std::optional<EquipmentPresets> read_equipment_presets(Reader rows,bool with_selector) {
+  EquipmentPresets result;
   try {
     unsigned previous{};
     for (;;) {
       const auto step=rows.varuint()^1u;
-      if (!step) return rows.empty();
-      if (step>20-previous) return false;
+      if (!step) return rows.empty() ? std::optional{std::move(result)} : std::nullopt;
+      if (step>EquipmentPresets::count-previous) return {};
       previous+=step;
-      for (unsigned slot=0;slot<20;++slot) {
-        const auto petal=rows.varuint();
-        if (petal>119 || (petal && rows.u8()>=10)) return false;
+      auto& preset=result.saved[previous-1].emplace();
+      for (auto& item:preset.items) {
+        item.type=rows.varuint();
+        if (item.type>119 || (item.type && (item.rarity=rows.u8())>=10)) return {};
       }
-      const auto zoom=rows.f32();
-      if (!std::isfinite(zoom) || zoom<0) return false;
-      if (with_selector && rows.u8()>=TalentPresetSettings::count) return false;
+      preset.zoom=rows.f32();
+      if (!std::isfinite(preset.zoom) || preset.zoom<0) return {};
+      if (with_selector && (preset.talent=rows.u8())>=TalentPresetSettings::count) return {};
     }
-  } catch (const core::ByteError&) { return false; }
+  } catch (const core::ByteError&) { return {}; }
 }
-
-inline SettingsPreferences read_settings_preferences(Reader& command,TalentPresetSettings* presets=nullptr) {
+inline Writer equipment_presets_body(const EquipmentPresets& presets) {
+  Writer rows;
+  unsigned prior{};
+  for (std::size_t i=0;i<presets.saved.size();++i) {
+    if (!presets.saved[i]) continue;
+    const auto& preset=*presets.saved[i];
+    if (!std::isfinite(preset.zoom) || preset.zoom<0 || preset.talent>=TalentPresetSettings::count)
+      throw std::invalid_argument("Invalid native equipment preset");
+    const auto index=static_cast<unsigned>(i+1);
+    rows.varuint((index-prior)^1u);
+    for (const auto& item:preset.items) {
+      if (item.type>119 || item.rarity>=10 || (!item.type && item.rarity))
+        throw std::invalid_argument("Invalid native equipment preset petal");
+      rows.varuint(item.type);
+      if (item.type) rows.u8(item.rarity);
+    }
+    rows.f32(preset.zoom).u8(preset.talent);
+    prior=index;
+  }
+  return rows.varuint(1);
+}
+inline SettingsPreferences read_settings_preferences(Reader& command,TalentPresetSettings* presets=nullptr,
+                                                    EquipmentPresets* equipment=nullptr) {
   const auto size=command.varuint();
   if (!size || size>4096) throw core::ByteError("Invalid native settings length");
   Reader fields(command.take(size));
@@ -110,7 +152,10 @@ inline SettingsPreferences read_settings_preferences(Reader& command,TalentPrese
       if (present>1) throw core::ByteError("Invalid native settings sync");
       if (present) (void)value.varuint();
     } else if (tag==2) {
-      if (!valid_equipment_presets(value,true) && !valid_equipment_presets(value,false))
+      const auto native=read_equipment_presets(value,true);
+      if (native) {
+        if (equipment) *equipment=*native;
+      } else if (!read_equipment_presets(value,false))
         throw core::ByteError("Invalid native saved equipment presets");
       (void)value.take(value.remaining());
     } else if (tag==26) {
@@ -135,10 +180,16 @@ inline SettingsPreferences read_settings_preferences(Reader& command,TalentPrese
 }
 
 inline Writer settings_preferences_delta(const SettingsPreferences& preferences,
-                                         const TalentPresetSettings& presets={}) {
+                                         const TalentPresetSettings& presets={},
+                                         const EquipmentPresets& equipment={}) {
   if (!preferences.valid()) throw std::invalid_argument("Invalid native preferences");
   Writer fields;
   std::uint32_t previous{};
+  if (equipment.present()) {
+    const auto rows=equipment_presets_body(equipment);
+    fields.varuint(3).varuint(static_cast<std::uint32_t>(rows.size())).append(rows.bytes);
+    previous=2;
+  }
   for (std::uint32_t tag=3;tag<=25;++tag) {
     const auto bit=std::uint32_t{1}<<tag;
     if (!(preferences.present & bit)) continue;

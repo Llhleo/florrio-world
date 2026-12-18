@@ -113,6 +113,11 @@ class LocalPreviewSave {
          "digest TEXT NOT NULL CHECK(typeof(digest)='text' AND length(digest)=64),"
          "active INTEGER NOT NULL CHECK(typeof(active)='integer' AND active BETWEEN 0 AND 4),"
          "saved BLOB NOT NULL CHECK(typeof(saved)='blob' AND length(saved)=71))");
+    exec("CREATE TABLE IF NOT EXISTS cf_preview_equipment_presets("
+         "slot INTEGER PRIMARY KEY CHECK(slot=1) REFERENCES cf_preview_guest(slot),"
+         "digest TEXT NOT NULL CHECK(typeof(digest)='text' AND length(digest)=64),"
+         "saved BLOB NOT NULL CHECK(typeof(saved)='blob' AND length(saved) BETWEEN 1 AND 921),"
+         "active INTEGER CHECK(active IS NULL OR (typeof(active)='integer' AND active BETWEEN 0 AND 19)))");
     read_existing();
     exec("COMMIT");  // Exclusive mode retains SQLite's lock until close.
   }
@@ -471,6 +476,48 @@ class LocalPreviewSave {
     check(sqlite3_bind_text(row.get(),3,digest_.data(),static_cast<int>(digest_.size()),SQLITE_TRANSIENT));
     done(row);
     if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Candidate talent presets lost their owner");
+  }
+
+  using EquipmentPresets=wire::candidate::cf6185d2::EquipmentPresets;
+  [[nodiscard]] EquipmentPresets equipment_presets() const {
+    if (!authorized_) throw std::logic_error("Candidate equipment presets not authorized");
+    auto row=statement("SELECT p.saved,p.active FROM cf_preview_equipment_presets p "
+                       "JOIN cf_preview_guest g USING(slot) WHERE p.slot=1 AND p.digest=g.digest");
+    const auto status=sqlite3_step(row.get());
+    if (status==SQLITE_DONE) return {};
+    const auto size=sqlite3_column_bytes(row.get(),0);
+    const auto* data=static_cast<const std::uint8_t*>(sqlite3_column_blob(row.get(),0));
+    if (status!=SQLITE_ROW || sqlite3_column_type(row.get(),0)!=SQLITE_BLOB || !data ||
+        size<1 || size>static_cast<int>(EquipmentPresets::max_encoded_size))
+      throw std::runtime_error("Invalid candidate equipment presets");
+    auto result=wire::candidate::cf6185d2::read_equipment_presets(
+        wire::Reader(std::span(data,static_cast<std::size_t>(size))),true);
+    if (!result) throw std::runtime_error("Invalid candidate equipment preset blob");
+    if (sqlite3_column_type(row.get(),1)!=SQLITE_NULL) {
+      const auto active=sqlite3_column_int64(row.get(),1);
+      if (sqlite3_column_type(row.get(),1)!=SQLITE_INTEGER || active<0 ||
+          active>=static_cast<sqlite3_int64>(EquipmentPresets::count))
+        throw std::runtime_error("Invalid candidate active equipment page");
+      result->active=static_cast<std::uint8_t>(active);
+    }
+    done(row);
+    return *result;
+  }
+
+  void record_equipment_presets(const EquipmentPresets& value) {
+    if (!authorized_) throw std::logic_error("Candidate equipment presets not authorized");
+    if (value.active && *value.active>=EquipmentPresets::count)
+      throw std::invalid_argument("Invalid candidate active equipment page");
+    const auto packed=wire::candidate::cf6185d2::equipment_presets_body(value);
+    auto row=statement("INSERT INTO cf_preview_equipment_presets(slot,digest,saved,active) "
+                       "SELECT slot,digest,?1,?2 FROM cf_preview_guest WHERE slot=1 AND digest=?3 "
+                       "ON CONFLICT(slot) DO UPDATE SET digest=excluded.digest,saved=excluded.saved,active=excluded.active");
+    check(sqlite3_bind_blob(row.get(),1,packed.bytes.data(),static_cast<int>(packed.size()),SQLITE_TRANSIENT));
+    if (value.active) check(sqlite3_bind_int(row.get(),2,*value.active));
+    else check(sqlite3_bind_null(row.get(),2));
+    check(sqlite3_bind_text(row.get(),3,digest_.data(),static_cast<int>(digest_.size()),SQLITE_TRANSIENT));
+    done(row);
+    if (sqlite3_changes(db_.get())!=1) throw std::runtime_error("Candidate equipment presets lost their owner");
   }
 
   using SettingsPreferences=wire::candidate::cf6185d2::SettingsPreferences;

@@ -353,14 +353,15 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
         return LocalProofSession::GuestProfile{std::move(admission.token),std::move(admission.public_id),
           std::move(admission.display_name),member.save->progress(*member.garden->world().catalog()),
           member.save->needs_nickname(),member.save->full_owner_unlock(),member.save->preferences(),
-          member.save->talent_presets(),member.save->bulk_state().applied!=0};
+          member.save->talent_presets(),member.save->bulk_state().applied!=0,member.save->equipment_presets()};
       },
       [&member](const auto& world,const auto& actor){member.save->record(world,actor);},
       [&member](const auto& progress){member.save->record_progress(progress);},
       [&member](const auto& name){return member.save->choose_nickname(name);},
       [&member](const auto& world,const auto& actor){member.save->record_death(world,actor);},true,
       [&member](const auto& options){member.save->record_preferences(options);},
-      [&member](const auto& presets){member.save->record_talent_presets(presets);});
+      [&member](const auto& presets){member.save->record_talent_presets(presets);},
+      [&member](const auto& presets){member.save->record_equipment_presets(presets);});
     if (multiplayer()) member.session->enable_team_play(
       [this,&member](const auto& chat) { relay_chat(member,chat); });
   }

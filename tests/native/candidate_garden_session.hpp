@@ -62,20 +62,23 @@ class LocalProofSession {
     SettingsPreferences preferences{};
     TalentPresetSettings talent_presets{};
     bool bulk_tp_unlocked{};
+    EquipmentPresets equipment_presets{};
   };
   using ChooseName=std::function<bool(const std::string&)>;
   using AdmitGuest=std::function<GuestProfile(std::string_view)>;
   using SaveActor=std::function<void(const world::WorldInstance&,const world::TransferPlayer&)>;
   using SaveSettings=std::function<void(const SettingsPreferences&)>;
   using SaveTalentPresets=std::function<void(const TalentPresetSettings&)>;
+  using SaveEquipmentPresets=std::function<void(const EquipmentPresets&)>;
   explicit LocalProofSession(candidate_test::GardenAuthority& garden,bool fixed_clock_updates=false,
                              AdmitGuest admit={}, SaveActor save={}, Journal::Commit persist={},
                              ChooseName choose_name={}, SaveActor save_death={},
-                             bool remote_settings=false, SaveSettings save_settings={}, SaveTalentPresets save_talent_presets={})
+                             bool remote_settings=false, SaveSettings save_settings={}, SaveTalentPresets save_talent_presets={},
+                             SaveEquipmentPresets save_equipment_presets={})
       : garden_(garden), fixed_clock_updates_(fixed_clock_updates),
         admit_(std::move(admit)), save_(std::move(save)), choose_name_(std::move(choose_name)),
         save_death_(std::move(save_death)), remote_settings_(remote_settings),
-        save_settings_(std::move(save_settings)),save_talent_presets_(std::move(save_talent_presets)) {
+        save_settings_(std::move(save_settings)),save_talent_presets_(std::move(save_talent_presets)),save_equipment_presets_(std::move(save_equipment_presets)) {
     journal_->commit=std::move(persist);
     if (static_cast<bool>(admit_)!=static_cast<bool>(save_) || ((journal_->commit || save_death_) && !admit_))
       throw std::invalid_argument("Incomplete candidate save configuration");
@@ -113,6 +116,7 @@ class LocalProofSession {
     owner_gallery_unlocked_=admitted.full_owner_unlock;
     preferences_=admitted.preferences;
     talent_presets_=admitted.talent_presets;
+    equipment_presets_=admitted.equipment_presets;
     if (needs_nickname_ && (!choose_name_ || !admit_ || !fixed_clock_updates_ || !garden_.home_map_mask()))
       throw std::logic_error("Incomplete candidate title setup");
     connection_=connection;
@@ -139,6 +143,7 @@ class LocalProofSession {
     pending_talents_.reset();
     projected_loadout_.reset();
     pending_loadout_.reset();
+    pending_equipment_page_.reset();
     public_id_=std::move(admitted.public_id);
     nickname_=std::move(admitted.display_name);
     if (admitted.progress) journal_->progress=*admitted.progress;
@@ -200,7 +205,7 @@ class LocalProofSession {
           if (n<=cursor) continue;
           if (n-cursor!=1) return {};
           const bool passive=observation.control || observation.settings || observation.kind==Kind::renderer_report;
-          const bool edit=observation.equipment || observation.swap || observation.talent || observation.dummy;
+          const bool edit=observation.equipment || observation.swap || observation.preset_selection || observation.talent || observation.dummy;
           if (step==Step::status) {
             if (observation.kind!=Kind::exit_status) return {};
             // Native Desktop uses 3 and portrait touch clients use 4.
@@ -253,14 +258,14 @@ class LocalProofSession {
       }
       // Inventory and tree edits can share the reliable stream with movement.
       // No lifecycle commands, gaps, partial replacements or partial purchases.
-      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment || r.swap || r.talent || r.dummy || r.settings;})) {
+      if (std::any_of(batch.records.begin(),batch.records.end(),[](const auto& r){return r.equipment || r.swap || r.preset_selection || r.talent || r.dummy || r.settings;})) {
         if (batch.command_count!=batch.records.size()) return {};
         auto cursor=latest_accepted_;
         std::optional<std::uint8_t> source_slot;
         std::optional<core::TalentSet> edits;
         bool valid=true;
         for (const auto& item:batch.records) {
-          if (item.epoch!=1 || (!item.control && !item.equipment && !item.swap && !item.talent &&
+          if (item.epoch!=1 || (!item.control && !item.equipment && !item.swap && !item.preset_selection && !item.talent &&
               !item.dummy && !item.settings && item.kind!=Kind::renderer_report &&
               item.kind!=Kind::stale_camera)) return {};
           if (item.tick_or_sequence<=cursor) continue;
@@ -286,6 +291,10 @@ class LocalProofSession {
       const CandidateEquipObservation* source=nullptr;
       auto preferences=preferences_;
       auto presets=talent_presets_;
+      auto gear_presets=equipment_presets_;
+      const bool explicit_tree=std::ranges::any_of(batch.records,[&](const auto& item) {
+        return item.talent && item.tick_or_sequence>latest_accepted_;
+      });
       std::uint32_t ack=0;
       for (auto it=batch.records.begin();it!=batch.records.end();++it) {
         const auto& observation=*it;
@@ -316,6 +325,14 @@ class LocalProofSession {
           ack=n;
           continue;
         }
+        if (observation.preset_selection) {
+          // A joined gear/tree change must not overwrite an independent
+          // edit that the pre-pass already validated for this tick.
+          if (!explicit_tree && !pending_talents_ && !pending_loadout_)
+            (void)select_equipment(*observation.preset_selection,gear_presets,presets);
+          ack=n;
+          continue;
+        }
         if (observation.swap) {
           swap_equipment(*observation.swap);
           ack=n;
@@ -329,6 +346,7 @@ class LocalProofSession {
         }
         if (observation.settings) {
           preferences.apply(*observation.settings);
+          gear_presets.apply(observation.equipment_presets);
           // Native tag 26 only saves a build; it does not apply one.
           // Tag 27 follows the client's acknowledgement of the selected
           // profile. Neither route confers points or changes the live actor.
@@ -358,6 +376,10 @@ class LocalProofSession {
         if (garden_.queue(connection_,{n,static_cast<std::uint8_t>(m.buttons),m.angle,m.distance,m.mode,m.zoom})) ack=n;
       }
       if (!ack) return {};
+      if (gear_presets!=equipment_presets_) {
+        if (save_equipment_presets_) save_equipment_presets_(gear_presets);
+        equipment_presets_=std::move(gear_presets);
+      }
       if (presets!=talent_presets_) {
         if (save_talent_presets_) save_talent_presets_(presets);
         talent_presets_=std::move(presets);
@@ -401,8 +423,8 @@ class LocalProofSession {
         // handshake, when the lobby can accept that reply without deadlock.
         packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,
             full_settings_command,Writer{}.varuint(1).varuint(1).bytes)));
-        if (preferences_.present || talent_presets_.present()) packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,
-            settings_delta_command,settings_preferences_delta(preferences_,talent_presets_).bytes)));
+        if (preferences_.present || talent_presets_.present() || equipment_presets_.present()) packets.push_back(codec_.encode_server(reliable_packet(1,++profile_sequence_,
+            settings_delta_command,settings_preferences_delta(preferences_,talent_presets_,equipment_presets_).bytes)));
       }
       return packets;
     }
@@ -569,6 +591,7 @@ class LocalProofSession {
     destination_tick_=camera_tick_=0;
     camera_shift_={};
     pending_loadout_.reset();
+    pending_equipment_page_.reset();
     pending_talents_.reset();
     projected_loadout_.reset();
     inbox_.clear();
@@ -746,6 +769,54 @@ class LocalProofSession {
       if (const auto slot=storage_slot(i,slots)) native[i]=stored[*slot];
     return native;
   }
+  bool select_equipment(const CandidatePresetSelection& request, const EquipmentPresets& gear,
+                        TalentPresetSettings& talents) {
+    const auto actor=garden_.persistent_snapshot();
+    auto& map=garden_.world();
+    if (!actor || actor->connection!=connection_ || phase_!=Phase::active ||
+        death_published_ || !map.catalog()) return false;
+    const auto& saved=gear.saved[request.index];
+    const auto current=talents.active.value_or(0), selected=saved ? saved->talent : current;
+    const auto& actual=garden_.profile_talents();
+    const auto current_bits=app::candidate::cf6185d2::talent_bits(actual);
+    const auto wanted=selected==current ? current_bits : talents.saved[selected].value_or(CandidateTalentBits{});
+    if (request.linked_tree ? *request.linked_tree!=wanted : wanted!=current_bits) return false;
+    auto validated=app::candidate::cf6185d2::validated_talent_bits(
+        wanted,garden_.profile_level(),full_owner_unlock_,garden_.shared_world()->max_level_tp);
+    if (!validated) return false;
+    const auto slots=core::talent_effects(*validated).slots;
+    const auto old_slots=map.talent_stats(actor->account).slots;
+    const auto old=pending_loadout_.value_or(actor->loadout);
+    world::Loadout next{};
+    for (std::size_t i=0;i<request.items.size();++i) {
+      const auto& item=request.items[i];
+      if (!item.type) continue;
+      const auto slot=storage_slot(i,slots);
+      if (!slot) return false;
+      const auto kind=app::candidate::cf6185d2::preview_petal_from_client(item.type,item.rarity);
+      const auto rank=world::rarity_from_client(item.rarity);
+      if (!kind || !rank) return false;
+      const auto* definition=map.catalog()->find_petal(*kind);
+      if (!definition || !definition->rarities[*rank]) return false;
+      const world::LoadoutPetal wearable{*kind,*rank};
+      next[*slot]=wearable;
+      if (std::count(next.begin(),next.end(),wearable)>
+          journal_->progress.inventory.at(Progress::index(*kind,*rank))) return false;
+    }
+    for (std::size_t i=0;i<old_slots;++i)
+      if (old[i].kind==world::Petal::corruption && (old[i]!=next[i] || *validated!=actual)) return false;
+    if (*validated!=actual)
+      for (std::size_t i=0;i<slots;++i) if (next[i].kind==world::Petal::corruption) return false;
+    if (selected!=current) {
+      talents.saved[current]=current_bits;
+      talents.active=selected;
+      pending_talents_=*validated;
+    }
+    pending_equipment_page_=AppliedEquipmentPage{request.index,next,std::move(*validated)};
+    pending_loadout_=next;
+    return true;
+  }
+
   void swap_equipment(const CandidateSwapObservation& request) {
     const auto actor=garden_.persistent_snapshot();
     if (!actor || actor->connection!=connection_) return;
@@ -957,10 +1028,19 @@ class LocalProofSession {
     previous_position_=actor.position;
     const auto player=player_handle();
     const auto region=handle(3);
+    const auto applied_page=pending_equipment_page_ && snapshot &&
+        snapshot->loadout==pending_equipment_page_->items && snapshot->talents==pending_equipment_page_->tree;
+    if (applied_page) {
+      equipment_presets_.active=pending_equipment_page_->index;
+      pending_equipment_page_.reset();
+      if (save_equipment_presets_) save_equipment_presets_(equipment_presets_);
+    }
     if (spawn) out.entity(player,region,actor);
     else if (!actor.alive) out.status(player,actor);
     else out.move(player,actor).status(player,actor);
     if (spawn) garden_.bind_journal(journal_);
+    if ((spawn || applied_page) && equipment_presets_.active)
+      out.equipment_page(player,*equipment_presets_.active);
     if (talent_change || (spawn && !selected.empty())) {
       out.talents(player,app::candidate::cf6185d2::talent_bits(selected));
       projected_talents_=selected;
@@ -996,6 +1076,14 @@ class LocalProofSession {
   bool remote_settings_{};
   SaveSettings save_settings_;
   SaveTalentPresets save_talent_presets_;
+  SaveEquipmentPresets save_equipment_presets_;
+  EquipmentPresets equipment_presets_{};
+  struct AppliedEquipmentPage {
+    std::uint8_t index;
+    world::Loadout items;
+    core::TalentSet tree;
+  };
+  std::optional<AppliedEquipmentPage> pending_equipment_page_;
   TalentPresetSettings talent_presets_{};
   SettingsPreferences preferences_{};
 

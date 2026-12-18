@@ -272,6 +272,68 @@ void restart_native_settings(const fs::path& state) {
   }
 }
 
+void equipment_preset_roundtrip(const fs::path& first,const fs::path& second) {
+  namespace cf=wire::candidate::cf6185d2;
+  cf::EquipmentPresets want,other;
+  auto& a=want.saved[0].emplace();a.items[0]={1,0};a.zoom=1;
+  auto& b=want.saved[1].emplace();b.items[5]={119,8};b.talent=3;b.zoom=0.625f;
+  other.saved[19].emplace().talent=4;
+  const auto forwarded=cf::settings_preferences_delta({}, {}, want);
+  wire::Reader input(forwarded.bytes);cf::EquipmentPresets restored;
+  check(!cf::read_settings_preferences(input,nullptr,&restored).present && input.empty() && restored==want,
+        "The two native Settings equipment rows did not round trip");
+  const auto command=[](unsigned flag, bool mask) {
+    auto body=wire::Writer{}.varuint(16).varuint(69).u8(3);
+    for (unsigned i=0;i<20;++i) body.u8(0);
+    body.u8(static_cast<std::uint8_t>(flag));
+    if (mask) body.append(cf::CandidateTalentBits{0x80});
+    body.varuint(17).varuint(97).f32(1);
+    cf::transform_reliable_payload(body.bytes);
+    return cf::decode_candidate_observations(
+        wire::Writer{}.u8(1).varuint(1).append(body.bytes).bytes,true,true);
+  };
+  const auto linked=command(1,true), plain=command(0,false);
+  check(linked.complete && linked.records.size()==2 && linked.records[0].preset_selection &&
+        linked.records[0].preset_selection->index==3 &&
+        linked.records[0].preset_selection->linked_tree==cf::CandidateTalentBits{0x80} &&
+        linked.records[1].kind==cf::BootstrapObservation::Kind::renderer_report &&
+        plain.complete && plain.records.size()==2 && plain.records[0].preset_selection &&
+        !plain.records[0].preset_selection->linked_tree && !command(1,false).complete && !command(2,true).complete,
+        "Linked 69 did not preserve optional tree and following command framing");
+  const auto wire_packet=cf::WorldProjection(1,1,0).equipment_page(32769,1).packet();
+  wire::Reader head(wire_packet);
+  check(head.u8()==1 && head.varuint()==1 && head.varuint()==1 && head.varuint()==0,"Unexpected test snapshot header");
+  wire::Reader entity(head.take(head.varuint()));
+  check(entity.varuint()==0 && entity.u16()==0 && entity.u8()==0 && entity.u32()==32769 &&
+        entity.u8()==156 && entity.varuint()==1 && (entity.varuint()^1)==19 &&
+        entity.u8()==1 && entity.varuint()==1 && entity.u32()==0 && entity.empty(),
+        "Native page is field 19 with one byte, not field 20's float");
+  std::string owner,guest;
+  {
+    Save save(first), visit(second);
+    rejects([&]{(void)save.equipment_presets();});
+    rejects([&]{save.record_equipment_presets(want);});
+    owner=save.authorize("").token;
+    guest=visit.authorize("").token;
+    check(save.equipment_presets()==cf::EquipmentPresets{},"New/legacy save should not override the stock default");
+    want.active=1;
+    auto bad=want;bad.active=20;
+    rejects([&]{save.record_equipment_presets(bad);});
+    save.record_equipment_presets(want);
+    visit.record_equipment_presets(other);
+    check(!save.actor() && !visit.actor(),"Preset metadata changed an actor");
+  }
+  {
+    Save save(first), visit(second);
+    rejects([&]{(void)save.authorize(guest);});
+    rejects([&]{(void)visit.authorize(owner);});
+    (void)save.authorize(owner);
+    (void)visit.authorize(guest);
+    check(save.equipment_presets()==want && visit.equipment_presets()==other,
+          "Equipment presets or applied page did not survive isolated owner restarts");
+  }
+}
+
 void restart_after_death(const fs::path& root,const fs::path& state) {
   namespace cf=wire::candidate::cf6185d2;
   using wire::Writer;
@@ -1064,7 +1126,43 @@ void talent_progress(const fs::path& root,const fs::path& state) {
       step(20,{7,12,13},true);
       (void)send(Writer{}.varuint(21).varuint(36).u8(5).varuint(world::client_petal(world::Petal::basic)).u8(0));
       step(21,{7,12,13},false);
-      (void)send(refund(22,7)); // no tick, not ACKed, no change even on close
+      EquipmentPresets gear;
+      gear.saved[0].emplace().talent=0;
+      auto& build=gear.saved[1].emplace();
+      build.talent=4;
+      build.items[5]={1,0};
+      (void)send(Writer{}.varuint(22).varuint(settings_delta_command)
+          .append(settings_preferences_delta({}, {}, gear).bytes));
+      step(22,{7,12,13},false);
+      const auto select=[](unsigned n,std::uint8_t index,unsigned petal,int slot,
+                           const std::optional<CandidateTalentBits>& mask) {
+        auto command=Writer{}.varuint(n).varuint(69).u8(index);
+        for (int i=0;i<20;++i) {
+          command.varuint(slot==i?petal:0);
+          if (petal && slot==i) command.u8(0);
+        }
+        command.u8(mask.has_value() ? 1 : 0);
+        if (mask) command.append(*mask);
+        return command;
+      };
+      const auto starting=garden.persistent_snapshot()->loadout;
+      (void)send(select(23,0,119,0,CandidateTalentBits{}));
+      step(23,{7,12,13},false);
+      (void)send(select(24,0,0,-1,bits({7,12,13,14,15})));
+      step(24,{7,12,13},false);
+      (void)send(select(25,0,0,-1,std::nullopt));
+      step(25,{7,12,13},false);
+      check(garden.persistent_snapshot()->loadout==starting && store.talent_presets().active==4,
+            "Unowned gear or invalid/absent linked tree changed one part of the pair");
+      (void)send(select(26,0,0,-1,CandidateTalentBits{}));
+      step(26,{},true);
+      check(garden.persistent_snapshot()->loadout==world::Loadout{} && store.talent_presets().active==0,
+            "Valid linked reset did not change equipment and tree together");
+      (void)send(select(27,1,1,5,bits({7,12,13})));
+      step(27,{7,12,13},true);
+      check(garden.persistent_snapshot()->loadout[5].kind==world::Petal::basic &&
+            store.talent_presets().active==4,"Linked tree did not unlock its gear before applying it");
+      (void)send(refund(28,7)); // no tick, not ACKed, no change even on close
     }
     session.close(peer);
   }
@@ -1145,6 +1243,7 @@ int main(int argc,char** argv) {
     check_admin_guards(argv[1],temporary.directory("admin-edits"));
     check_bulk_restart(argv[1],temporary.directory("bulk-restart"));
     restart_native_settings(temporary.directory("native-settings"));
+    equipment_preset_roundtrip(temporary.directory("equipment-owner"),temporary.directory("equipment-guest"));
     restart_after_death(argv[1],temporary.directory("death-restart"));
     gameplay_progress(argv[1],temporary.directory("profile"));
     talent_progress(argv[1],temporary.directory("talents"));

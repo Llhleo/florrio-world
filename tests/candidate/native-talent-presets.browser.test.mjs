@@ -7,13 +7,13 @@ import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { startCandidateLocalGateway } from '../../tools/candidate/local-gateway.mjs';
 
-const inputs={assets:process.env.WORLD_CANDIDATE_ASSETS,binary:process.env.WORLD_CANDIDATE_GATEWAY_BINARY};
+const inputs={assets:process.env.WORLD_CANDIDATE_ASSETS,binary:process.env.WORLD_CANDIDATE_GATEWAY_BINARY,startupTimeoutMs:45000};
 const enabled=Boolean(inputs.assets && inputs.binary && process.env.WORLD_BROWSER);
 
 // Disposable single owner, private loopback process and synthetic touch input.
 // The real cf6185d2 client receives every state change through the gateway.
-test('native five-slot presets auto-save and reload the full owner allocation after a restart', {
-  skip:!enabled,timeout:150000,
+test('native independent and equipment-linked talent presets survive a restart', {
+  skip:!enabled,timeout:220000,
 },async t=>{
   const saveDirectory=await mkdtemp(path.join(tmpdir(),'cf-talent-test-'));
   const db=path.join(saveDirectory,'cf6185d2-preview.sqlite3');
@@ -90,7 +90,7 @@ test('native five-slot presets auto-save and reload the full owner allocation af
     await page.touchscreen.tap(x,y);
     await wait(400);
   };
-  const ready=async level=>{
+  const ready=async (level,expectBasic=true)=>{
     await painted('Ready');
     await wait(700); // native title transitions before enabling its hit box
     for (let attempt=0;attempt<3;++attempt) {
@@ -100,7 +100,7 @@ test('native five-slot presets auto-save and reload the full owner allocation af
       await wait(500);
     }
     await painted(level);
-    await painted('Basic');
+    if(expectBasic) await painted('Basic');
   };
   const stop=async()=>{await page.goto('about:blank');await gateway.close();};
   const resume=async(enter=true)=>{
@@ -140,6 +140,13 @@ test('native five-slot presets auto-save and reload the full owner allocation af
     const x=503,y=295+21.5*index;
     await page.touchscreen.tap(x,y);
   };
+  const equipmentPage=index=>until(index=>{
+    const heap=window.Module.HEAPU8,view=new DataView(heap.buffer);
+    const ptr=p=>p>0 && p+4<=heap.length ? view.getUint32(p,true):0;
+    const camera=ptr(4575800)?ptr(ptr(4575808)):0;
+    const actor=camera && ptr(camera+96),flower=actor && ptr(actor+76);
+    return flower && heap[flower+164]===index;
+  },index,'Wrong active native equipment page: '+index,6000);
   const stored=async(index,ids)=>{
     const expected=Array(14).fill(0);
     for(const id of ids) expected[id>>3]|=1<<(id&7);
@@ -174,6 +181,7 @@ with sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True) as db:
   await field.fill('Preset_Proof');
   await tap('OK');
   await ready('Lvl 1');
+  await equipmentPage(0);
   await stop();
   execFileSync('python3',['tools/candidate/set_owner_test_level.py','--nickname','Preset_Proof','--apply',db]);
   const grant=JSON.parse(execFileSync('python3',[
@@ -216,5 +224,40 @@ with sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True) as db:
   await slot(0);
   await active(0);
   await verify(0,all);
+
+  // A=five Basics/full tree, B=empty equipment/empty tree. Verify both
+  // linked switches without clicking talents, then reconnect with B active.
+  const gear=(filled,note)=>until(filled=>{
+    const heap=Module.HEAPU8,d=new DataView(heap.buffer),p=k=>d.getUint32(k,true);
+    const actor=p(p(p(4575808))+96),flower=actor && p(actor+76);
+    return flower && [...Array(20).keys()].every(i=>heap[flower+24+i*2] === (filled && i<5 ? 1 : 0));
+  },filled,note,6500);
+  const load=async num=>{
+    await page.keyboard.down('l');await wait(300);
+    await page.keyboard.press(num,{delay:110});await wait(180);
+    await page.keyboard.up('l');await wait(800);
+  };
+  const closeTree=async()=>{await page.touchscreen.tap(29,640);await wait(650);};
+  const openTree=async()=>{await page.touchscreen.tap(29,640);await painted('Talents');await wait(450);};
+  const saveGear=async()=>{await page.keyboard.press('o',{delay:110});await wait(850);};
+  await gear(true,'Initial gear did not restore');
+  await closeTree();await saveGear();
+  await load('2');await gear(false,'Native L+2 did not apply the empty gear preset');
+  await openTree();await slot(1);await active(1);await verify(993,[]);
+  await closeTree();await saveGear();
+  const verifyPair=async(index,worn)=>{
+    await load(String(index+1));await gear(worn,'Native gear for paired slot '+index);
+    await active(index);await equipmentPage(index);await openTree();await verify(worn?0:993,worn?all:[]);
+    await closeTree();
+  };
+  await verifyPair(0,true);await verifyPair(1,false);
+  await stop();
+  assert.equal(execFileSync('python3',['-c',`
+import sqlite3,sys
+with sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True) as db:
+    print(db.execute('SELECT active FROM cf_preview_equipment_presets WHERE slot=1').fetchone()[0])
+`,db],{encoding:'utf8'}).trim(),'1','Wrong durable active page');
+  await resume(false);await ready('Lvl 200',false);await active(1);await equipmentPage(1);
+  await verifyPair(0,true);await verifyPair(1,false);
   assert.deepEqual(errors,[]);
 });

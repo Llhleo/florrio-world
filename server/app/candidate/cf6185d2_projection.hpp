@@ -170,6 +170,15 @@ class WorldProjection {
     return append(fields);
   }
 
+  // Native f1460 field 19 writes the flower byte at +164. On entry f4586
+  // initializes its O/L/K page from this value so auto-save knows its source.
+  WorldProjection& equipment_page(std::uint32_t handle, std::uint8_t index) {
+    if (index>=EquipmentPresets::count) throw std::invalid_argument("Invalid native equipment page");
+    Sparse fields(handle);
+    fields.tag(19).u8(index);
+    return append(fields);
+  }
+
   // Field 14 is an independently terminated sparse array of one-based
   // descriptors. This only reflects equipment already accepted by the caller.
   WorldProjection& equipped(std::uint32_t handle, std::size_t slot, std::uint32_t type,

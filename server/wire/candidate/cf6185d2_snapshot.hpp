@@ -50,6 +50,11 @@ struct CandidateTalentObservation {
   CandidateTalentBits bits{};
 };
 
+struct CandidatePresetSelection {
+  std::uint8_t index{};
+  Equipment items{};
+  std::optional<CandidateTalentBits> linked_tree{};
+};
 struct CandidateDummyObservation {
   std::optional<std::uint8_t> damage, armor, attack, body;
 };
@@ -74,6 +79,8 @@ struct BootstrapObservation {
   std::optional<CandidateSwapObservation> swap{};
   std::optional<SettingsPreferences> settings{};
   TalentPresetSettings talent_presets{};
+  EquipmentPresets equipment_presets{};
+  std::optional<CandidatePresetSelection> preset_selection{};
   std::optional<CandidateChat> chat{};
 };
 
@@ -191,7 +198,7 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
         case settings_delta_command: { // f2013: tagged RemoteSettings updates.
           if (!observe_home && !observe_lifecycle) return result;
           BootstrapObservation event{Kind::settings_request,epoch,sequence};
-          event.settings=read_settings_preferences(command,&event.talent_presets);
+          event.settings=read_settings_preferences(command,&event.talent_presets,&event.equipment_presets);
           result.records.push_back(event);
           break;
         }
@@ -247,6 +254,24 @@ inline CandidateObservations decode_candidate_observations(std::span<const std::
           const auto action=id==71 ? Action::purchase : id==8 ? Action::refund : Action::reset;
           BootstrapObservation event{Kind::talent_request,epoch,sequence};
           event.talent=CandidateTalentObservation{action,id==20 ? 0u : command.varuint()};
+          result.records.push_back(std::move(event));
+          break;
+        }
+        case 69: { // Native page, 20 descriptors, boolean and optional linked tree.
+          if (!observe_equipment) return result;
+          CandidatePresetSelection selection;
+          selection.index=command.u8();
+          if (selection.index>=EquipmentPresets::count) return result;
+          for (auto& item:selection.items) {
+            item.type=command.varuint();
+            if (item.type>candidate_last_petal || (item.type && (item.rarity=command.u8())>=10)) return result;
+          }
+          const auto has_tree=command.u8();
+          if (has_tree>1) return result;
+          if (has_tree)
+            std::ranges::copy(command.take(CandidateTalentBits{}.size()),selection.linked_tree.emplace().begin());
+          BootstrapObservation event{Kind::swap_request,epoch,sequence};
+          event.preset_selection=selection;
           result.records.push_back(std::move(event));
           break;
         }
