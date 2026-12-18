@@ -172,6 +172,7 @@ void WorldInstance::update_petals(double dt) {
   const auto disable_slot = [&](PetalSlot& slot) {
     if (slot.disabled) return;
     slot.disabled = true;
+    slot.healing_ready = false;
     // Disabling is not a petal death: Egg summons and break explosions must
     // not trigger when entering a shortcut or suppressing a redundant copy.
     remove_petal_summons(slot);
@@ -254,12 +255,14 @@ void WorldInstance::update_petals(double dt) {
     }
     const auto& life_stats = stats(player->life);
     const auto talents = talent_stats(player->account);
-    // Yucca and Starfish keep healing during destruction/recharge of their sprite.
-    // Apply it before the missing-body path, once per equipped slot.
-    const bool equipped_healing = (slot.kind == Petal::yucca && player->defend) ||
+    // Ordinary damage can break a sprite without turning off an equipped heal.
+    // Never credit time before a newly equipped or forcibly disabled slot is ready.
+    const bool gated_heal = combat_rules_.continuous_heal_readiness;
+    const bool equipped_healing = (gated_heal && slot.kind == Petal::leaf) ||
+        (slot.kind == Petal::yucca && player->defend) ||
         (slot.kind == Petal::starfish &&
          owner_profile->health < owner_profile->max_health * 0.75);
-    if (equipped_healing && slot.copy_index == 0 &&
+    if (equipped_healing && (!gated_heal || slot.healing_ready) && slot.copy_index == 0 &&
         owner_profile->status.burrow_until <= elapsed_ &&
         owner_profile->health < owner_profile->max_health) {
       const auto* rules = definition_for_rarity(slot.kind, slot.rarity);
@@ -1088,7 +1091,8 @@ void WorldInstance::update_petals(double dt) {
       case PetalAbility::heal_aura: {
         body->position =
             advance_orbit_spring(body->position, orbit_target, value->orbit_velocity, dt);
-        if (slot.kind == Petal::yucca || slot.kind == Petal::starfish) {
+        if (slot.kind == Petal::yucca || slot.kind == Petal::starfish ||
+            (combat_rules_.continuous_heal_readiness && slot.kind == Petal::leaf)) {
           break;
         }
         double healing_seconds = dt;

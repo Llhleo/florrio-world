@@ -98,6 +98,68 @@ void sustained_interest(const char* root) {
   check(std::ranges::count(read(swap,1053).deleted,*pinned)==1,"map swap did not erase old generation");
 }
 
+// Each viewer's native dummy total is accumulated from the numeric commands
+// in that connection's snapshots. Nearby teammates should still see hit flashes.
+void personal_dummy_numbers(const char* root) {
+  candidate_test::GardenAuthority a(root, false, false, std::nullopt, true);
+  candidate_test::GardenAuthority b(a.shared_world(), core::AccountId(2));
+  candidate_test::GardenAuthority spectator(a.shared_world(), core::AccountId(3));
+  auto av = a.join(core::ConnectionId(10));
+  auto bv = b.join(core::ConnectionId(11));
+  auto sv = spectator.join(core::ConnectionId(12));
+  auto& map = a.world();
+  map.enqueue_loadout(av.owner, {});
+  map.enqueue_loadout(bv.owner, {});
+  map.enqueue_loadout(sv.owner, {});
+  a.tick();
+  map.bodies().find(bv.id)->position = av.position + core::Vec2{0, 85};
+  map.bodies().find(sv.id)->position = av.position + core::Vec2{0, 170};
+  const auto p = av.position + core::Vec2{115, 0};
+  const auto dummy = map.spawn_entity(world::EntityKind::mob, "Dummy", p, 10, 1e8);
+  map.profile(dummy)->map_object = world::MapObjectKind::target_dummy;
+  candidate_test::GardenInterest first, second, observing;
+  unsigned tick = 3;
+  const auto project = [&](auto& interest, const auto& viewer) {
+    cf::WorldProjection frame(1, tick, 6);
+    interest.append(frame, map, viewer, cf::fixture_region, cf::fixture_player, true);
+    return read(frame, tick++);
+  };
+  project(first, a.player().value()); project(second, b.player().value());
+  project(observing, spectator.player().value());
+  check(first.handle(dummy) && second.handle(dummy) && observing.handle(dummy),
+        "Both attackers and the spectator must see the same trainer");
+  const auto cursor = map.event_cursor();
+  // Real physical projectile contacts, deliberately different amounts per owner.
+  for (const auto& [who, amount] : {std::pair{av, 13.}, std::pair{bv, 37.}}) {
+    const auto shot = map.spawn_entity(world::EntityKind::projectile, "Training shot", p, 1, 100,
+                                       who.owner, who.life);
+    auto* hit = map.profile(shot);
+    hit->petal = world::Petal::missile;
+    hit->damage = amount;
+    hit->lifetime = map.elapsed() + .2;
+  }
+  a.tick();
+  const auto check_personal = [&](auto& interest, const auto& viewer, float self, float other) {
+    const auto frame = project(interest, viewer);
+    const auto target = interest.handle(dummy).value();
+    const auto hits = std::count_if(map.events_after(cursor), map.events().end(), [&](const auto& hit) {
+      return hit.type == "health-change" && hit.entity == dummy && hit.value < 0 &&
+             hit.owner == viewer.owner && hit.hit_damage == self;
+    });
+    check(hits > 0 && std::ranges::count(frame.numbers, Number{target, 0, self}) == hits &&
+              std::ranges::count(frame.numbers, Number{target, 0, other}) == 0,
+          "Dummy showed another account's damage or lost the attacker's own hit");
+    check(frame.flashes.contains(target), "Shared dummy hit reaction was lost");
+    check(project(interest, viewer).numbers.empty(), "Personal dummy totals double-counted a hit");
+  };
+  check_personal(first, a.player().value(), 13, 37);
+  check_personal(second, b.player().value(), 37, 13);
+  const auto watch = project(observing, spectator.player().value());
+  const auto target = observing.handle(dummy).value();
+  check(std::ranges::none_of(watch.numbers, [&](const Number& n){ return n.handle == target; }) &&
+            watch.flashes.contains(target), "Spectator should get only the shared dummy hit reaction");
+}
+
 void feedback(const char* root) {
   candidate_test::GardenAuthority garden(root);
   auto& map=garden.world();
@@ -326,6 +388,7 @@ int main(int argc,char** argv) {
   namespace cf=wire::candidate::cf6185d2;
   if (argc!=2) return 2;
   orbit_motion(argv[1]);
+  personal_dummy_numbers(argv[1]);
   feedback(argv[1]);
   sustained_interest(argv[1]);
   functional_petals(argv[1]);

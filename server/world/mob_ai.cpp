@@ -1229,6 +1229,8 @@ void WorldInstance::update_mob_attack(core::EntityId entity, EntityProfile& mob,
               continue;
             }
             remove_petal_summons(slot);
+            // Psionic suppression also cancels an aura surviving an ordinary break.
+            slot.healing_ready = false;
             if (slot.reload_remaining > 0) {
               continue;
             }

@@ -1,3 +1,4 @@
+#include "app/candidate/cf6185d2_mechanics.hpp"
 #include "core/json.hpp"
 #include "world/world_catalog.hpp"
 #include "world/world_instance.hpp"
@@ -687,6 +688,59 @@ void leaf_rate_and_owner() {
                attribute(w::Petal::leaf, rarity, "heal_per_second")),
           "Leaf heals its owner at the exported rarity-specific rate over real elapsed time");
     check(near(world->profile(ally)->health, 10), "Leaf does not heal another nearby flower");
+  }
+}
+
+// A swapped-out or suppressed petal is not the same as damage breaking
+// an already active one. Check the current m28 rules through public world steps.
+void m28_equipped_healing_lifecycle() {
+  for (const auto kind : {w::Petal::leaf, w::Petal::yucca, w::Petal::starfish}) {
+    auto world = make_world();
+    world->set_combat_rules(florr::app::candidate::cf6185d2::local_mechanic_rules(world->combat_rules()));
+    const auto body = player(*world).body;
+    auto* hp = world->profile(body);
+    const double rate = attribute(kind, w::Rarity::common, "heal_per_second");
+    const std::string label(w::petal_sid(kind));
+    w::Loadout equipped{};
+    equipped[0] = {kind, w::Rarity::common};
+    action(*world, 1, sim::input_defend_bit);
+    world->enqueue_loadout(core::AccountId(1), equipped);
+    hp->health = 10;
+    world->step(.05);
+
+    const auto awaiting = [&](const char* reason) {
+      const auto has_body = [&]() {
+        const auto states = world->petal_states();
+        return !states.empty() && states[0].entity.valid();
+      };
+      const std::string why = label + " " + reason;
+      check(!has_body(), why + " starts in recharge");
+      for (unsigned t = 0; t < 500 && !has_body(); ++t) world->step(.05);
+      check(has_body() && near(hp->health, 10),
+            why + " must finish charging without crediting pre-ready time");
+      world->step(.05);
+      check(near(hp->health, 10 + .05 * rate), why + " heals at exported rate once ready");
+    };
+    awaiting("loadout swap");
+    const auto petal = world->petal_states()[0].entity;
+    if (auto* profile = world->profile(petal)) profile->health = 0;
+    hp->health = 10;
+    steps(*world, 5);
+    check(!world->profile(petal) && !world->petal_states()[0].entity.valid() &&
+              near(hp->health, 10 + .25 * rate), label + " ordinary break keeps one aura active");
+
+    // Suppress while already on an ordinary reload, not only while a body is present.
+    hp->status.burrow_until = world->elapsed() + 1;
+    hp->health = 10;
+    world->step(.05);
+    hp->status.burrow_until = 0;
+    world->step(.05);
+    awaiting("suppression release");
+    world->enqueue_loadout(core::AccountId(1), {});
+    hp->health = 10;
+    steps(*world, 5);
+    check(world->petal_states().empty() && near(hp->health, 10),
+          label + " unequip ends healing immediately");
   }
 }
 
@@ -1626,6 +1680,7 @@ int main() {
   leaf_rate_and_owner();
   basil_passive_healing_recipients();
   disc_collision_damage_resistance();
+  m28_equipped_healing_lifecycle();
   yucca_stance_and_cooldown();
   starfish_threshold_and_recharge();
   fang_waits_for_a_hit();

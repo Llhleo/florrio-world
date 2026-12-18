@@ -1477,6 +1477,7 @@ core::EntityId WorldInstance::materialize_petal(PetalSlot& slot) {
     value.slow_seconds = behavior_value.param("slowSeconds", 1.0);
   }
   slot.entity = entity;
+  slot.healing_ready = true;
   if (slot.kind == Petal::beetle_egg || slot.kind == Petal::ant_egg) {
     slot.entering_orbit = true;
   }

@@ -47,6 +47,7 @@ inline world::CombatRules local_mechanic_rules(
   base.full_respawn_guard = true;
   base.bubble_controls = true;
   base.precise_magic_petals = true;
+  base.continuous_heal_readiness = true;
   return base;
 }
 

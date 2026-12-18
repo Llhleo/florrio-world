@@ -88,7 +88,8 @@ class GardenInterest {
           if (const auto* remote=world.players().find_life(actor.owner_life); remote && now.contains(remote->body))
             owner=handles_.at(remote->body).handle;
         out.entity(*slot,region,actor,owner,leader);
-        handles_.emplace(actor.id,TrackedEntity{*slot,actor.kind,actor.max_health});
+        handles_.emplace(actor.id,TrackedEntity{*slot,actor.kind,actor.max_health,
+            actor.map_object==world::MapObjectKind::target_dummy});
       }
       now.insert(actor.id);
     };
@@ -128,8 +129,12 @@ class GardenInterest {
         if (!feedback_amount(amount)) continue;
         const std::uint8_t kind=event->damage_kind==world::DamageKind::poison ? 1 :
             event->damage_kind==world::DamageKind::lightning ? 2 : 0;
-        ++emitted;
-        out.combat_number(handle,amount,kind);
+        // Each recipient's native dummy meter accumulates the numeric commands it
+        // sees. Only report this viewer's own dummy hits; the flash remains shared.
+        if (own || !known->second.training_dummy || event->owner==viewer.owner) {
+          ++emitted;
+          out.combat_number(handle,amount,kind);
+        }
         if (maximum>0 && std::isfinite(maximum) && flashed.insert(handle).second)
           out.hit_flash(handle,amount,maximum);
       } else if (feedback_amount(event->value)) {
@@ -179,6 +184,7 @@ class GardenInterest {
     std::uint32_t handle;
     world::EntityKind kind;
     double max_health;
+    bool training_dummy{};
     double retiring_until{};
   };
   std::map<core::EntityId,TrackedEntity> handles_;

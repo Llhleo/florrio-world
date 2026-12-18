@@ -91,6 +91,8 @@ struct CombatRules {
   // Keep legacy hosts on their existing Bubble/magic activation policy.
   bool bubble_controls{};
   bool precise_magic_petals{};
+  // m28: native slot readiness gates the owner-only continuous healing effects.
+  bool continuous_heal_readiness{};
 };
 
 struct SpongeDamage {
@@ -696,6 +698,8 @@ class WorldInstance {
     double reload_remaining{};
     double reload_duration{};
     bool swapped_reload{};
+    // Set by successful materialization; survives ordinary contact breakage only.
+    bool healing_ready{};
     double active_seconds{};
     double attack_timer{};
     double ability_timer{};
