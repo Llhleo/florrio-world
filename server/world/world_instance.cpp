@@ -614,6 +614,7 @@ bool WorldInstance::accept_transfer(const TransferPlayer& incoming, core::Vec2 p
   mana_[result.life] = incoming.mana;
   equip_initial_petals(result.life);
   recompute_player_stats(result.life);
+  recharge_continuous_healers(result.life);
   mana_[result.life] = std::clamp(mana_[result.life], 0.0, player_stats(result.life).max_mana);
   input_queue_.erase(incoming.connection);
   record("transfer-accepted", result.body, result.life, position, 0, map_->map_id());
@@ -807,6 +808,7 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
     profiles_[result.body] = std::move(profile_value);
     equip_initial_petals(result.life);
     recompute_player_stats(result.life);
+    recharge_continuous_healers(result.life);
     profiles_.at(result.body).health = profiles_.at(result.body).max_health;
   }
   const auto* body = store_.find(result.body);
@@ -1244,6 +1246,27 @@ void WorldInstance::equip_initial_petals(core::LifeId life) {
   space_equipped_petals(life, 0);
   resolve_mimics(life);
 }
+void WorldInstance::recharge_continuous_healers(core::LifeId life) {
+  if (!combat_rules_.continuous_heal_readiness) return;
+  const auto reload = player_stats(life).reload_multiplier;
+  for (auto& slot : petal_slots_) {
+    if (slot.owner_life != life ||
+        (slot.kind != Petal::leaf && slot.kind != Petal::yucca && slot.kind != Petal::starfish)) {
+      continue;
+    }
+    // Force a new charge on this life/transfer/talent boundary. This is not
+    // an ordinary combat break and must not reset unrelated equipment.
+    erase_entity(slot.entity);
+    slot.entity = {};
+    slot.reload_duration = slot.reload_seconds * reload;
+    slot.reload_remaining = slot.reload_duration;
+    slot.swapped_reload = false;
+    slot.healing_ready = false;
+    slot.active_seconds = 0;
+    slot.entering_orbit = true;
+  }
+}
+
 void WorldInstance::resolve_mimics(core::LifeId life) {
   const auto* player = players_.find_life(life);
   if (!player) return;
@@ -2221,6 +2244,7 @@ void WorldInstance::step(double dt) {
         resolve_mimics(life);
       }
       recompute_player_stats(life);
+      recharge_continuous_healers(life);
     }
   }
   pending_talents_.clear();

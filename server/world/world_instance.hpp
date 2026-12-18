@@ -745,6 +745,7 @@ class WorldInstance {
   void advance_held_movement(double dt);
   [[nodiscard]] double movement_speed(core::LifeId life) const;
   void equip_initial_petals(core::LifeId life);
+  void recharge_continuous_healers(core::LifeId life);
   void equip_slot(core::LifeId life, std::size_t index, const LoadoutPetal& item,
                   core::Vec2 position, bool swapped);
   [[nodiscard]] unsigned petal_copies(core::LifeId life, Petal kind, Rarity rarity,
