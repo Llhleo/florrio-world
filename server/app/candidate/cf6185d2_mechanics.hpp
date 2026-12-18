@@ -56,6 +56,7 @@ inline world::CombatRules local_mechanic_rules(
   base.claw_contact_bonus = true;
   base.relic_wearer_healing = true;
   base.wild_beetle_undead = true;
+  base.crown_bound_summons = true;
   return base;
 }
 

@@ -438,10 +438,214 @@ void orbit_motion(const std::filesystem::path& root) {
   measure(sim::input_defend_bit,255,-6.);
 }
 
+namespace {
+std::vector<core::EntityId> actors_of(const world::WorldInstance& w, core::AccountId account,
+                                      world::EntityKind kind, world::Petal petal, world::Mob mob) {
+  std::vector<core::EntityId> result;
+  for(const auto& actor:w.visible_entities()) {
+    if(actor.alive && actor.kind==kind && actor.owner==account &&
+       (petal==world::Petal::none || actor.petal==petal) &&
+       (mob==world::Mob::none || actor.mob==mob)) result.push_back(actor.id);
+  }
+  return result;
+}
+
+core::Vec2 fixture_space(const world::GardenMap& map) {
+  for(int x=-5;x<=5;++x) {
+    for(int y=-5;y<=5;++y) {
+      const auto center=map.spawn_point()+core::Vec2{128.*x,128.*y};
+      const auto open=[&](core::Vec2 p){
+        return !map.blocked(p,100)&&!map.petals_disabled(p)&&!map.shortcut(p);
+      };
+      if(open(center)&&open(center-core::Vec2{225,0})&&open(center+core::Vec2{225,0}))return center;
+    }
+  }
+  throw std::runtime_error("Need one clear local venue for both owners and their summons");
+}
+
+struct PairedActors {
+  candidate_test::GardenAuthority first,second;
+  world::WorldInstance* instance{};
+  core::EntityId a,b;
+  core::AccountId owner_a{1},owner_b{2};
+  core::Vec2 center;
+  PairedActors(const char* root,bool hel,unsigned second_level,
+               const world::Loadout& gear_a,const world::Loadout& gear_b,bool legacy=false)
+    :first(root,false,true,std::nullopt,true),second(first.shared_world(),core::AccountId(2)) {
+    const core::ConnectionId conn_a(7),conn_b(8);
+    if(hel){first.start_selected(conn_a,4);second.start_selected(conn_b,4);}
+    if(legacy)first.world().set_combat_rules(world::CombatRules{});
+    first.world().enqueue_loadout(owner_a,gear_a);
+    second.world().enqueue_loadout(owner_b,gear_b);
+    a=first.join(conn_a).id;
+    b=second.join(conn_b).id;
+    instance=&first.world();
+    check(instance==&second.world() && instance->map().map_id()==(hel?"hel":"garden"),
+          "Both local actors must enter the same intended WorldInstance");
+    instance->enqueue_level(owner_a,60);
+    instance->enqueue_level(owner_b,second_level);
+    center=fixture_space(instance->map());
+    for(const auto [actor,offset]:{std::pair{a,-225.},std::pair{b,225.}}) {
+      instance->bodies().find(actor)->position=center+core::Vec2{offset,0};
+      auto& status=instance->profile(actor)->status;
+      status.invulnerable_until=status.spawn_protected_until=0;
+    }
+  }
+};
+
+void corruption_equipped_summons(const char* root) {
+  // A true equipped slot hatches each local entity. The test stages just the
+  // egg's final HP and where the resulting collision occurs, not the result,
+  // relation, summoned entity, visible handle or damage event.
+  for(const auto [hel,corrupted,level,enemy]:
+      {std::tuple{false,false,20u,false},std::tuple{false,true,19u,false},
+       std::tuple{false,true,20u,true},std::tuple{true,false,20u,true}}) {
+    world::Loadout gear{},other{};
+    gear[0]=other[0]={world::Petal::beetle_egg,world::Rarity::ultra};
+    if(corrupted)gear[1]={world::Petal::corruption,world::Rarity::super};
+    PairedActors pair(root,hel,level,gear,other);
+    auto& w=*pair.instance;
+    const auto eggs=[&](auto owner){return actors_of(w,owner,world::EntityKind::petal,world::Petal::beetle_egg,world::Mob::none);};
+    std::vector<core::EntityId> left,right;
+    for(int tick=0;tick<300;++tick) {
+      pair.first.tick();
+      left=eggs(pair.owner_a);right=eggs(pair.owner_b);
+      if(left.size()==1 && right.size()==1)break;
+    }
+    check(left.size()==1 && right.size()==1,"Both real equipped Beetle Eggs should fully recharge");
+    w.profile(left.front())->health=w.profile(right.front())->health=0;
+    pair.first.tick();
+    const auto species_a=corrupted||hel?world::Mob::beetle_hel:world::Mob::beetle;
+    const auto species_b=hel?world::Mob::beetle_hel:world::Mob::beetle;
+    const auto born_a=actors_of(w,pair.owner_a,world::EntityKind::mob,world::Petal::beetle_egg,species_a);
+    const auto born_b=actors_of(w,pair.owner_b,world::EntityKind::mob,world::Petal::beetle_egg,species_b);
+    check(born_a.size()==1 && born_b.size()==1,"Each real egg must hatch the intended owned species once");
+    const auto first=born_a.front(),second=born_b.front();
+    const auto va=w.view(first).value(),vb=w.view(second).value();
+    check(va.owner_life==pair.first.player()->life && vb.owner_life==pair.second.player()->life &&
+          va.radius==80 && vb.radius==80 && va.collision_radius==80 && vb.collision_radius==80,
+          "Born beetles must use their exact owner life and compact paired hit/display radius");
+    for(const auto id:{first,second}) {
+      // Guarantee that the first strike in each direction is separable from
+      // lethal removal (without changing catalogue damage or allegiance).
+      auto* p=w.profile(id);
+      p->health=p->max_health=1e7;
+      p->status.shock_until=w.elapsed()+2;
+      w.bodies().find(id)->position=pair.center;
+    }
+    candidate_test::GardenInterest view_a,view_b;
+    unsigned seq=10;
+    const auto project=[&](auto& view,auto& one) {
+      cf::WorldProjection frame(1,seq,6);
+      view.append(frame,w,one.player().value(),cf::fixture_region,cf::fixture_player,true);
+      return read(frame,seq++);
+    };
+    project(view_a,pair.first);project(view_b,pair.second);
+    check(view_a.handle(first) && view_a.handle(second) && view_b.handle(first) && view_b.handle(second),
+          "Both real native streams must include their own and other player's summon");
+    const auto hits=[&](auto from,auto to,std::uint64_t cursor){
+      return std::count_if(w.events_after(cursor),w.events().end(),[&](const auto& e){
+        return e.type=="health-change" && e.attacker==from && e.entity==to && e.value<0;
+      });
+    };
+    const auto scope=w.event_cursor();
+    pair.first.tick();
+    check(hits(first,second,scope)==int(enemy) && hits(second,first,scope)==int(enemy),
+          "Friendly/neutral summoned beetles must not trade; each hostile direction must hit once");
+    const auto rendered_a=project(view_a,pair.first),rendered_b=project(view_b,pair.second);
+    for(const auto& [rendered,viewer]:{std::pair{&rendered_a,&view_a},std::pair{&rendered_b,&view_b}}) {
+      for (const auto id:{first,second}) {
+        const auto handle=viewer->handle(id).value();
+        check(std::ranges::count_if(rendered->numbers,[=](const auto& n){return n.handle==handle;})==int(enemy),
+              "Each real hit must also publish exactly one number to each viewer");
+      }
+    }
+    check(project(view_a,pair.first).numbers.empty() && project(view_b,pair.second).numbers.empty(),
+          "A second snapshot must not replay the same damage number");
+    w.bodies().find(first)->position=w.bodies().find(pair.a)->position;
+    w.bodies().find(second)->position=w.bodies().find(pair.b)->position;
+    const auto own=w.event_cursor();
+    pair.first.tick();
+    check(!hits(first,pair.a,own) && !hits(pair.a,first,own) &&
+          !hits(second,pair.b,own) && !hits(pair.b,second,own),"A real summoned beetle and its own flower are immune to each other");
+    const auto first_a=view_a.handle(first).value(), first_b=view_b.handle(first).value();
+    gear[0]={};
+    w.enqueue_loadout(pair.owner_a,gear);
+    pair.first.tick();
+    const auto removed_a=project(view_a,pair.first),removed_b=project(view_b,pair.second);
+    check(!w.view(first) && w.view(second) && !view_a.handle(first) && !view_b.handle(first) &&
+          view_a.handle(second) && view_b.handle(second) &&
+          std::ranges::count(removed_a.deleted,first_a)==1 && std::ranges::count(removed_b.deleted,first_b)==1,
+          "Unequipping one real Egg must clean exactly its own summon from both live views");
+    std::cout<<(hel?"Hel":"Garden")<<" corruption="<<corrupted<<" second level="<<level
+             <<" native summon events in both directions="<<int(enemy)<<'\n';
+  }
+}
+
+void crown_source_cleanup(const char* root,bool legacy=false) {
+  world::Loadout gears{};
+  gears[0]={world::Petal::pharaoh_crown,world::Rarity::common};
+  PairedActors pair(root,false,60,gears,gears,legacy);
+  auto& w=*pair.instance;
+  const auto beetles=[&](auto owner){return actors_of(w,owner,world::EntityKind::mob,
+                                                      world::Petal::none,world::Mob::beetle_mummy);};
+  std::vector<core::EntityId> left,right;
+  for(int tick=0;tick<240;++tick) {
+    pair.first.tick();
+    left=beetles(pair.owner_a);right=beetles(pair.owner_b);
+    if(!left.empty()&&!right.empty())break;
+  }
+  check(left.size()==1&&right.size()==1,"Both genuine equipped Pharaoh Crowns must each summon one Mummy");
+  const auto first=left.front(),second=right.front();
+  const auto* minion=w.profile(first);
+  check(minion->owner_life==pair.first.player()->life&&minion->health==1&&minion->lifetime>w.elapsed()+5.5,
+        "Crown minion must originate from the local catalogue-duration activation");
+  for(const auto [id,offset]:{std::pair{first,-110.},std::pair{second,110.}}) {
+    w.bodies().find(id)->position=pair.center+core::Vec2{offset,0};
+    w.profile(id)->status.shock_until=w.elapsed()+2;
+  }
+  candidate_test::GardenInterest one,two;
+  cf::WorldProjection a_view(1,10,6),b_view(1,11,6);
+  one.append(a_view,w,pair.first.player().value(),cf::fixture_region,cf::fixture_player,true);
+  two.append(b_view,w,pair.second.player().value(),cf::fixture_region,cf::fixture_player,true);
+  const auto one_handle=one.handle(first).value(), two_handle=two.handle(first).value();
+  const auto changed=world::Loadout{};
+  w.enqueue_loadout(pair.owner_a,changed);
+  pair.first.tick();
+  cf::WorldProjection first_after(1,12,6),second_after(1,13,6);
+  one.append(first_after,w,pair.first.player().value(),cf::fixture_region,cf::fixture_player,true);
+  two.append(second_after,w,pair.second.player().value(),cf::fixture_region,cf::fixture_player,true);
+  check(w.view(second) && one.handle(second) && two.handle(second),
+        "Another player's Crown summon must not be removed");
+  if(legacy) {
+    check(w.view(first).has_value(),"Old policy no longer allows the Crown minion to time out naturally");
+  } else {
+    check(!w.view(first) && !one.handle(first) && !two.handle(first) &&
+          std::ranges::count(read(first_after,12).deleted,one_handle)==1 &&
+          std::ranges::count(read(second_after,13).deleted,two_handle)==1,
+          "A live Crown minion persisted after its owner unequipped the source");
+  }
+}
+} // namespace
+
 int main(int argc,char** argv) {
   using namespace florr;
   namespace cf=wire::candidate::cf6185d2;
-  if (argc!=2) return 2;
+  if (argc==3 && std::string_view(argv[2])=="--summon-lifecycle") {
+    corruption_equipped_summons(argv[1]);
+    crown_source_cleanup(argv[1],true);
+    crown_source_cleanup(argv[1]);
+    return 0;
+  }
+  if (argc==3 && std::string_view(argv[2])=="--crown-source") {
+    crown_source_cleanup(argv[1],true);
+    crown_source_cleanup(argv[1]);
+    return 0;
+  }
+  if(argc!=2)return 2;
+  corruption_equipped_summons(argv[1]);
+  crown_source_cleanup(argv[1],true);
+  crown_source_cleanup(argv[1]);
   orbit_motion(argv[1]);
   personal_dummy_numbers(argv[1]);
   feedback(argv[1]);

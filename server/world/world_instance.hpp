@@ -109,6 +109,8 @@ struct CombatRules {
   bool relic_wearer_healing{};
   // Candidate only: a wild Mummy/Pharaoh spends its catalog-duration Undead life.
   bool wild_beetle_undead{};
+  // Candidate only: Crown-created Mummies belong to the worn source slot.
+  bool crown_bound_summons{};
 };
 
 struct SpongeDamage {

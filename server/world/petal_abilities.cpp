@@ -913,6 +913,13 @@ void WorldInstance::update_petals(double dt) {
                 minion.owner_life = slot.owner_life;
                 minion.health = 1;
                 minion.lifetime = elapsed_ + 6.0;
+                if (combat_rules_.crown_bound_summons) {
+                  // Same owner-life/source cleanup as other worn summoners.
+                  // Leave the Crown's cap, natural timeout and damage alone.
+                  if (slot.loadout_slot < active_loadout_slots)
+                    minion.summon_loadout_slot = slot.loadout_slot;
+                  slot.summons.push_back(summoned);
+                }
                 record("petal-summon", summoned, slot.owner_life, minion.previous_position, 1, "pharaoh-crown");
               }
             }
