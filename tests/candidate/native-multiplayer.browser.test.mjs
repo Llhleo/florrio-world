@@ -3,6 +3,7 @@ import { mkdtemp,mkdir,readdir,readFile,rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
+import https from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -14,13 +15,17 @@ const assets=process.env.WORLD_CANDIDATE_ASSETS, binary=process.env.WORLD_CANDID
 const executablePath=process.env.WORLD_BROWSER;
 // The test hostname stays on the reserved .localhost loopback domain. The
 // native startup compatibility is required for both IP and domain names.
-for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.localhost',true]])
+const scenarios=[['localhost',false],['127.0.0.1',true],['m28.localhost',true]];
+if(process.env.WORLD_CANDIDATE_CAPACITY==='1') scenarios.push(['m28.localhost',true,true]);
+for (const [host,publicAccess,exerciseCapacity] of scenarios)
   test((publicAccess?'Public '+host:'Invited')+
-    ': two isolated native clients meet and chat without replacing either save', {
+    (exerciseCapacity?': nine native players coexist through admission pause and reconnect':
+      ': two isolated native clients meet and chat without replacing either save'), {
   skip:!assets||!binary||!executablePath, timeout:195000,
 }, async t=>{
   // The custom localhost hostname also covers the real native map picker.
-  const exerciseMapIsolation=host==='m28.localhost';
+  const exerciseMapIsolation=host==='m28.localhost'&&!exerciseCapacity;
+  const desktop=exerciseMapIsolation||exerciseCapacity;
   const data=await mkdtemp(join(tmpdir(),'cf-multi-'));
   const saveDirectory=join(data,'owner'), guestDirectory=join(data,'guests');
   await mkdir(saveDirectory,{mode:0o700});
@@ -35,10 +40,11 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
     '-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',key,'-out',cert],{stdio:'ignore'});
   const tls={key:await readFile(key),cert:await readFile(cert)}, code=randomBytes(24).toString('base64url');
+  const adminToken=exerciseCapacity?randomBytes(32).toString('hex'):undefined;
   let gateway,edge;
   const start=async()=>{
     gateway=await startCandidateLocalGateway({assets,binary,saveDirectory,guestDirectory,betaOrigin:url,publicAccess,
-      privateHttpsStartup:publicAccess,startupTimeoutMs:30000});
+      privateHttpsStartup:publicAccess,adminToken,startupTimeoutMs:30000});
     assert.equal((await (await fetch(gateway.url+'/healthz')).json()).singleGuest,false);
     edge=await createPrivateBetaEdge({origin:url,gateway:gateway.url,code:publicAccess?undefined:code,port,tls,multiplayer:true,publicAccess});
   };
@@ -48,8 +54,8 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
   const browser=await chromium.launch({ executablePath,args:['--no-proxy-server','--disable-quic',
     '--host-resolver-rules=MAP m28.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'] });
   t.after(()=>browser.close());
-  async function client(name) {
-    const context=await browser.newContext({serviceWorkers:'block',locale:'en-US',ignoreHTTPSErrors:true,viewport:{width:1280,height:720},hasTouch:!exerciseMapIsolation,isMobile:!exerciseMapIsolation,deviceScaleFactor:1});
+  async function client(name,extra=false) {
+    const context=await browser.newContext({serviceWorkers:'block',locale:'en-US',ignoreHTTPSErrors:true,viewport:extra?{width:840,height:500}:{width:1280,height:720},hasTouch:!desktop,isMobile:!desktop,deviceScaleFactor:1});
     await context.route('**/*',r=>new URL(r.request().url()).origin===url?r.continue():r.abort());
     const socketOrigin=url.replace(/^https/,'wss');
     await context.routeWebSocket('**/*',route=>{
@@ -65,8 +71,9 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
         const own=ptr(view+96), chunk=ptr(4574888+1512);
         if (!own || !chunk) return [];
         const read=entity=>{
-          const t=ptr(entity+68), handle=ptr(entity+28);
-          return t && ptr(entity+76) && handle ? {handle, x:d.getFloat32(t+40,true),y:d.getFloat32(t+36,true)} : null;
+          const t=ptr(entity+68),handle=ptr(entity+28),hp=ptr(entity+84);
+          return t&&ptr(entity+76)&&handle?{handle,x:d.getFloat32(t+40,true),y:d.getFloat32(t+36,true),
+            health:hp?h[hp+12]:0}:null;
         };
         const peers=[];
         for (let i=16;i<125;i++) {
@@ -135,7 +142,7 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
       await visible(label);
       await page.waitForTimeout(400);
       const {x,y}=await visible(label);
-      if (exerciseMapIsolation) {
+      if (desktop) {
         await page.mouse.move(x,y);
         await page.waitForTimeout(85);
         await page.mouse.click(x,y,{delay:60});
@@ -189,7 +196,7 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
       assert.deepEqual(errors,[]);
     }
     await enter(true);
-    return {page,visible,click,enter,ready,world,abandon,errors,until,connections:()=>gameSockets};
+    return {page,context,name,visible,click,enter,ready,world,abandon,errors,until,connections:()=>gameSockets};
   }
   const a=await client('Multi_A'), b=await client('Multi_B');
   const identity=player=>player.page.evaluate(async()=>{
@@ -239,6 +246,99 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
   }
   await send(a,b,'hello from alpha');
   await send(b,a,'你好，来自乙');
+  if(exerciseCapacity) {
+    // This is nine actual browser-supplied account profiles and Ready
+    // actions, not nine upgrades or a network-capacity/load estimate.
+    const clients=[a,b];
+    for (const group of [[3,4,5],[6,7,8,9]]) {
+      clients.push(...await Promise.all(group.map(i=>client('CapSeat_'+i,true))));
+    }
+    const born=await Promise.all(clients.map(async c=>{
+      await c.visible(c.name);
+      const own=await c.world(1);
+      assert.ok(own.health>0&&Number.isFinite(own.x)&&Number.isFinite(own.y));
+      return own;
+    }));
+    const proof=await Promise.all(clients.map(identity));
+    const guestDirectories=await readdir(guestDirectory);
+    assert.equal(new Set(proof).size,9);
+    assert.ok(proof.every(x=>x&&guestDirectories.includes(x)));
+    assert.equal(guestDirectories.length,9);
+    assert.deepEqual(clients.map(c=>c.connections()),Array(9).fill(1));
+
+    const auth={Authorization:'Bearer '+adminToken};
+    const admin=async(path,method='GET')=>{
+      const response=await fetch(gateway.url+'/internal/admin/'+path,
+        {headers:auth,method,signal:AbortSignal.timeout(6000),redirect:'error'});
+      assert.equal(response.status,200);
+      return response.json();
+    };
+    const assertNine=async ()=>{
+      const {players}=await admin('players');
+      assert.deepEqual(players.filter(p=>p.online).map(p=>p.name).sort(),clients.map(c=>c.name).sort());
+    };
+    await assertNine();
+
+    const returnMoving=async()=>{
+      const before=await a.world(1);
+      const seen=await near(b,before);
+      await a.page.mouse.move(640,360);
+      await a.page.keyboard.down('a');
+      try {
+        await a.until(x=>{const p=readFlowers()[0];return p?.health>0&&p.x<x-24;},before.x,
+          'First guest no longer controls the original flower',8500);
+        await b.until(({x,id})=>readFlowers().slice(1).some(p=>p.handle===id&&p.health>0&&p.x<x-14),
+          {x:before.x,id:seen.handle},'Second guest did not receive real post-admission movement',8500);
+      } finally {await a.page.keyboard.up('a');}
+      await a.page.mouse.move(640,360);
+    };
+    const pausedProbe=()=>new Promise((resolve,reject)=>{
+      // Deliberately a single read of the local synthetic upgrade status.
+      // Use the isolated test certificate; no external origin is involved.
+      const request=https.get({host:'127.0.0.1',port,path:'/world/socket/world-map-0',agent:false,
+        rejectUnauthorized:false,headers:{Host:new URL(url).host,Origin:url,Connection:'Upgrade',
+          Upgrade:'websocket','Sec-WebSocket-Version':'13',
+          'Sec-WebSocket-Key':randomBytes(16).toString('base64')}});
+      request.once('response',r=>{r.resume();resolve(r.statusCode);});
+      request.once('upgrade',(r,socket)=>{socket.destroy();resolve(r.statusCode);});
+      request.once('error',reject);
+      request.setTimeout(6000,()=>request.destroy(Error('Paused local upgrade did not respond')));
+    });
+    assert.deepEqual(await admin('admissions/close','POST'),{ok:true,admissionsOpen:false});
+    assert.equal(await pausedProbe(),503);
+    await returnMoving();
+    await send(a,b,'at nine, still nearby');
+    await send(b,a,'九人时也能附近聊天');
+    await assertNine();
+    assert.deepEqual(await admin('admissions/open','POST'),{ok:true,admissionsOpen:true});
+
+    const exiting=clients.at(-1);
+    await exiting.page.goto('about:blank');
+    const deadline=Date.now()+7000;
+    let departed=false;
+    do {
+      const {players}=await admin('players');
+      departed=players.filter(p=>p.online).length===8&&players.some(p=>p.name===exiting.name&&!p.online);
+      if(!departed)await new Promise(resolve=>setTimeout(resolve,100));
+    }while(!departed&&Date.now()<deadline);
+    assert.ok(departed,'Leaving a single guest did not keep the other eight online');
+    await exiting.enter(false);
+    await exiting.visible(exiting.name);
+    const rejoined=await exiting.world(1);
+    assert.ok(rejoined.health>0);
+    assert.equal(await identity(exiting),proof.at(-1));
+    assert.equal(exiting.connections(),2);
+    assert.deepEqual(await readdir(guestDirectory),guestDirectories);
+    await assertNine();
+    await returnMoving();
+    await send(a,b,'both original clients survived');
+    assert.deepEqual([a.connections(),b.connections()],[1,1]);
+    assert.deepEqual((await Promise.all([a.world(1),b.world(1)])).map(p=>p.handle),born.slice(0,2).map(p=>p.handle));
+    assert.deepEqual(clients.flatMap(c=>c.errors),[]);
+    t.diagnostic(JSON.stringify({maxActiveNative:9,identityCount:9,offlineAfterOneLeft:1,
+      pausedNewUpgrade:503,firstPairSockets:[1,1],lastSeatSockets:exiting.connections(),liveMovementAndNearbyChat:true}));
+    return;
+  }
   if(exerciseMapIsolation) {
     await Promise.all([a.world(1),b.world(1)]);
     assert.match(await send(a,b,'!map m28同图广播','m28同图广播'),/^\[Map\] Multi_A \(#/);
