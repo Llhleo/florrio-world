@@ -12,7 +12,7 @@ import { adaptNativePreview, candidateIdentity, mapCandidateGuestUrl, verifyCand
 import { adaptCandidateDustDamage } from './native-dust-damage.mjs';
 
 const ORIGIN = 'http://localhost:17897';
-const mapLabels = Object.freeze({0:'Training Grounds',1:'Garden',2:'Desert',3:'Ocean',4:'Jungle',7:'Ant Hell',16:'Hel',17:'Sewers',19:'Factory'});
+const mapLabels = Object.freeze({0:'Training Grounds',1:'Garden',2:'Desert',3:'Ocean',4:'Jungle',7:'Ant Hell',16:'Hel',17:'Sewers',19:'Factory',20:'Pyramid'});
 const shell = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;overflow:hidden}#canvas{position:fixed;inset:0;width:100vw;height:100vh}</style>

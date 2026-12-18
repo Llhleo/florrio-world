@@ -80,7 +80,7 @@ function input(path,limit) {
   return readFileSync(path);
 }
 
-function sample(module,cfg,seed) {
+function sample(module,cfg,seed,wallObserver) {
   assert.ok(Number.isInteger(seed)&&seed>=0&&seed<=0xffffffff);
   let x;
   const imports={a:{}};
@@ -108,6 +108,8 @@ function sample(module,cfg,seed) {
     const data=u32(p+8),size=63*63*4; assert.ok(data>0&&data+size<=mem().length);
     const buf=Buffer.from(x.Of.buffer,data,size);
     let nonempty=0;for(let k=0;k<size;k+=4) if(buf.readUInt32LE(k)) ++nonempty;
+    // Offline physics fixture only; hand over only this bounded wall layer.
+    if(offset===24 && wallObserver) wallObserver(seed,Buffer.from(buf));
     return {sha:sha(buf),nonempty};
   };
   const total=u32(wrapper+396),rp=u32(wrapper+404);
@@ -122,12 +124,12 @@ function sample(module,cfg,seed) {
   return {seed,floor:layer(0),walls:layer(24),regions};
 }
 
-export function loadPyramidSamples(baseAssets,modernAssets,seeds=pyramidSeeds) {
+export function loadPyramidSamples(baseAssets,modernAssets,seeds=pyramidSeeds,modernWallObserver) {
   assert.ok(Array.isArray(seeds)&&seeds.length>0&&seeds.length<=16);
   return configurations.map((cfg,i)=>{
     const dir=i?modernAssets:baseAssets;
     assert.equal(sha(input(join(dir,'client.js'),2<<20)),cfg.pin.js);
     const module=instrumentPinnedMap(input(join(dir,'client.wasm'),16<<20),cfg);
-    return seeds.map(seed=>sample(module,cfg,seed));
+    return seeds.map(seed=>sample(module,cfg,seed,i ? modernWallObserver : null));
   });
 }

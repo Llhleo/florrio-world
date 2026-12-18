@@ -64,3 +64,38 @@ for (const [map, kind] of cases) {
     assert.ok(report.snapshotObservation.includes('receipt 1 4'));
   });
 }
+
+test('candidate visual proof only: stock CF renders a seeded Pyramid region',testOptions,async ()=>{
+  const point=[16128,16128];
+  const v=await runNativeBrowserFixture({directory,executablePath,guest:true,guestBootstrap:{
+    expectedStage:'scene',mapKind:20,observeWithExecutable:decoder,createFrames:()=>mapFrames('pyramid',...point),
+  }});
+  assert.deepEqual(v.errors,[]);assert.equal(v.continuedNetworkRequests,0);
+  assert.equal(v.lobbyObservation.regionKind,20);assert.equal(v.sceneObservation.regionKind,20);
+  assert.equal(v.sceneObservation.regionSeed,1);assert.equal(v.sceneObservation.stage,'player');
+  assert.deepEqual(v.sceneObservation.playerPosition,{x:16128,y:16128});
+  assert.ok(v.mapBodyPixels>100);assert.ok(v.snapshotObservation.includes('receipt 1 3'));
+});
+
+for(const [from,to] of [['desert','pyramid'],['pyramid','desert']]){
+  test('candidate visual proof only: stock CF switches '+from+' to '+to+' on one map socket',testOptions,async ()=>{
+    // Synthetic stand-ins at the known Desert entrance and inside the maze, not a portal hit.
+    const map={desert:{kind:2,at:[22528,13550]},pyramid:{kind:20,at:[16128,16128]}};
+    const a=map[from], b=map[to];
+    const view=await runNativeBrowserFixture({directory,executablePath,guest:true,guestBootstrap:{
+      expectedStage:'scene',mapKind:a.kind,switchMapKind:b.kind,observeWithExecutable:decoder,
+      createFrames:()=>mapFrames(from,...a.at,to,...b.at),
+    }});
+    assert.deepEqual(view.errors,[]);assert.equal(view.continuedNetworkRequests,0);
+    const swap=view.mapSwitchObservation;
+    assert.equal(swap.mapSockets,1);
+    assert.deepEqual(swap.handlesBefore,{camera:32770,actor:32769,region:32771});
+    assert.deepEqual(swap.handlesAfter,{camera:32770,actor:65537,region:65539});
+    for(const [scene,state] of [[swap.before,a],[swap.after,b]]){
+      assert.equal(scene.stage,'player');
+      assert.equal(scene.regionKind,state.kind);assert.equal(scene.regionSeed,1);
+      assert.deepEqual(scene.playerPosition,{x:state.at[0],y:state.at[1]});
+    }
+    assert.ok(swap.bodyPixels>100);assert.ok(view.snapshotObservation.includes('receipt 1 4'));
+  });
+}
