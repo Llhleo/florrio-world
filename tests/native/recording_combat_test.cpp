@@ -329,6 +329,115 @@ void sewers_second_chance_and_sponge_swap() {
         "cleared Sponge damage does not return after Second Chance expires");
 }
 
+void second_chance_ten_second_enable_gate() {
+  using florr::app::candidate::cf6185d2::local_mechanic_rules;
+  const core::AccountId account(1);
+  constexpr double sample = .001;
+  const auto modern_world = [&] {
+    auto world = make_world();
+    world->set_combat_rules(local_mechanic_rules(world->combat_rules()));
+    return world;
+  };
+  const auto advance_to = [](w::WorldInstance& world, double until) {
+    while (world.elapsed() + 1e-10 < until)
+      world.step(std::min(1.0, until - world.elapsed()));
+  };
+  const auto enable = [&](w::WorldInstance& world) {
+    world.enqueue_talents(account, {68});
+    world.step(.05);
+    return world.elapsed();
+  };
+  const auto attack_at = [&](w::WorldInstance& world, double when, bool enabled, const char* reason) {
+    advance_to(world, when - sample);
+    const auto id = player(world).body;
+    world.profile(id)->health = 10;
+    const auto cursor = world.event_cursor();
+    hostile_hit(world, 100);
+    world.step(sample);
+    const bool triggered = std::any_of(world.events_after(cursor), world.events().end(),
+        [](const auto& event) { return event.type == "second-chance"; });
+    check(triggered == enabled && (enabled
+        ? player(world).phase == sim::PlayerPhase::alive && near(world.profile(id)->health, 1)
+        : player(world).phase == sim::PlayerPhase::dead), reason);
+  };
+
+  auto legacy = make_world();
+  attack_at(*legacy, enable(*legacy) + .05, true, "Legacy Second Chance is immediately available");
+  auto early = modern_world();
+  attack_at(*early, enable(*early) + 10 - sample, false, "Second Chance cannot trigger one millisecond early");
+  auto exact = modern_world();
+  const auto first = enable(*exact);
+  advance_to(*exact, first + 5);
+  exact->enqueue_talents(account, {68});
+  exact->step(.05);
+  exact->enqueue_talents(account, {22, 68, 84});
+  exact->step(.05);
+  w::Loadout other{};
+  other[1] = {w::Petal::basic, w::Rarity::common};
+  exact->enqueue_loadout(account, other);
+  exact->step(.05);
+  attack_at(*exact, first + 10, true, "Exact 10s counts despite no-op, other talents, rank and equipment edits");
+  check(near(exact->profile(player(*exact).body)->status.second_chance_until - exact->elapsed(), 1.5),
+        "Talent upgrade during warm-up still uses the upgraded immunity");
+  // A reset of the talent never cancels an already-running longer cooldown.
+  advance_to(*exact, first + 12);
+  exact->enqueue_talents(account, {});
+  exact->step(.05);
+  const auto reenabled_after_use = enable(*exact);
+  attack_at(*exact, reenabled_after_use + 10, false, "Re-enabling cannot shorten a true Second Chance cooldown");
+
+  for (bool after : {false, true}) {
+    auto toggled = modern_world();
+    const auto start = enable(*toggled);
+    advance_to(*toggled, start + 3);
+    toggled->enqueue_talents(account, {});
+    toggled->step(.05);
+    advance_to(*toggled, start + 5);
+    const auto second_enable = enable(*toggled);
+    attack_at(*toggled, second_enable + 10 - (after ? 0 : sample), after,
+              "Only actual disabling and re-enabling starts a new ten-second gate");
+  }
+
+  auto reconnect = modern_world();
+  const auto rebind_begin = enable(*reconnect);
+  const auto held_life = player(*reconnect).life;
+  advance_to(*reconnect, rebind_begin + 4);
+  reconnect->enqueue_leave(core::ConnectionId(1), sim::LeaveKind::disconnected);
+  reconnect->step(.05);
+  reconnect->enqueue_join(account, core::ConnectionId(2));
+  reconnect->step(.05);
+  check(player(*reconnect).life == held_life, "Fixture rebind keeps the same live simulation actor");
+  attack_at(*reconnect, rebind_begin + 10, true, "Same live account rebind does not count as new enable");
+
+  auto source = modern_world();
+  const auto started = enable(*source);
+  advance_to(*source, started + 4.5);
+  const auto incoming = source->transfer_snapshot(account);
+  check(incoming.has_value() && near(incoming->second_chance_remaining, 5.5),
+        "Existing authoritative readiness carries unchanged over transfer/save");
+  if (incoming) {
+    auto other_map = modern_world();
+    other_map->expire_account(account);
+    check(other_map->accept_transfer(*incoming, {3000, 3000}),
+          "A true world transfer restores the account readiness");
+    attack_at(*other_map, other_map->elapsed() + 5.5, true, "Transfer keeps remaining readiness");
+
+    // Cold restore of a previously learned talent is not a new toggle.
+    // Retain ordinary five-second respawn protection as an independent gate.
+    auto dead_actor = *incoming;
+    dead_actor.health = 0;
+    dead_actor.second_chance_remaining = 0;
+    auto cold = modern_world();
+    cold->expire_account(account);
+    check(cold->stage_saved_respawn(dead_actor), "Saved death restore staged");
+    cold->step(.05);
+    const auto boundary = cold->elapsed();
+    check(near(cold->profile(player(*cold).body)->status.spawn_protected_until - boundary, 5),
+          "Ordinary respawn protection still lasts five seconds after cold restore");
+    attack_at(*cold, boundary + 5.05, true, "Restore of an already enabled talent doesn't add a fresh warm-up");
+  }
+}
+
 void sequential_contacts() {
   auto world = make_world();
   const auto point = core::Vec2{3500, 3000};
@@ -1171,6 +1280,7 @@ int main() {
   sewers_nazar_three_charges();
   sewers_bulb_exported_radius_and_activation();
   sewers_second_chance_and_sponge_swap();
+  second_chance_ten_second_enable_gate();
   sequential_contacts();
   petal_health_scaled_contacts();
   mitigated_mob_armor();

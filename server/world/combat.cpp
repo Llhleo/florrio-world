@@ -2279,7 +2279,9 @@ void WorldInstance::apply_health_changes() {
     const auto before = value->health;
     if (value->kind == EntityKind::player && amount >= before) {
       const auto talent = talent_stats(value->owner);
-      if (talent.second_chance_seconds > 0 && second_chance_ready_[value->owner] <= elapsed_) {
+      const auto readiness_clock = elapsed_ +
+          (combat_rules_.second_chance_enable_warmup ? 1e-9 : 0.0);
+      if (talent.second_chance_seconds > 0 && second_chance_ready_[value->owner] <= readiness_clock) {
         second_chance_ready_[value->owner] = elapsed_ + talent.second_chance_cooldown;
         value->status.invulnerable_until = elapsed_ + talent.second_chance_seconds;
         value->status.second_chance_until = value->status.invulnerable_until;

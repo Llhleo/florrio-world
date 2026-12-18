@@ -97,6 +97,8 @@ struct CombatRules {
   bool preserve_mounted_missile_health{};
   // Public 35adb4f catalog observations; preserve the legacy profile by default.
   bool modern_rock_fly_balance{};
+  // New candidate only: Second Chance must be continuously enabled for 10s.
+  bool second_chance_enable_warmup{};
 };
 
 struct SpongeDamage {

@@ -516,6 +516,12 @@ bool WorldInstance::stage_saved_respawn(const TransferPlayer& saved) {
   enqueue_name(saved.account, saved.name);
   enqueue_level(saved.account, saved.level);
   enqueue_talents(saved.account, saved.talents);
+  if (combat_rules_.second_chance_enable_warmup) {
+    // The inactive account's previously committed talents are being restored,
+    // not newly enabled. Keep the snapshot's existing readiness timer.
+    talents_[saved.account] = std::move(pending_talents_.at(saved.account));
+    pending_talents_.erase(saved.account);
+  }
   enqueue_loadout(saved.account, saved.loadout);
   if (saved.checkpoint) restore_checkpoint(saved.account, *saved.checkpoint);
   second_chance_ready_[saved.account] = elapsed_ + saved.second_chance_remaining;
@@ -2132,10 +2138,18 @@ void WorldInstance::step(double dt) {
     if (talents_[account] == talents) continue;
     const auto previous_effects = talent_stats(account);
     talents_[account] = talents;
+    const auto effects = talent_stats(account);
+    if (combat_rules_.second_chance_enable_warmup &&
+        previous_effects.second_chance_seconds <= 0 && effects.second_chance_seconds > 0) {
+      // 35adb4f public changelog: wait ten seconds after enabling Second
+      // Chance. Reuse the authoritative readiness timer so a living rebind,
+      // map move or saved restart cannot shorten the remaining delay.
+      auto& ready = second_chance_ready_[account];
+      ready = std::max(ready, elapsed_ + 10.0);
+    }
     if (const auto* player = players_.find_account(account);
         player && player->phase == sim::PlayerPhase::alive) {
       const auto life = player->life;
-      const auto effects = talent_stats(account);
       for (std::size_t index = effects.slots; index < previous_effects.slots; ++index) {
         remove_slot_summons(life, index);
       }
