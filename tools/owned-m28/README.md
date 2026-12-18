@@ -1,8 +1,8 @@
-# Owned m28 Garden lab
+# Owned m28 World lab
 This is an independent, **loopback-only** playtest on a documented new protocol
 `m28-owned-v1`. It does not use or emulate the official JS/Wasm, use anyone's
 official account, load the m28 live database, or replace the native client.
-The Garden map, controls, collisions, NPCs, petals, health and simulation ticks
+The maps, authored portal charge, controls, collisions, NPCs, petals, health and simulation ticks
 come from the project's existing C++ authority. Canvas and original sprites
 are written for this lab; no external assets are distributed or fetched.
 Each scratch guest is assigned a temporary room cookie and can reconnect
@@ -29,9 +29,28 @@ after stale input. The host does not publish any third-party assets or commit
 to any official client handshake. The 35adb4f official native integration is
 still blocked before profile.
 
-This slice verifies one map and real input/render/room flow; it is not the
-latest complete game. It does not implement the new catalog entities yet,
-new sounds/settings, menus/loadouts, persistent progress, multi-map portals,
-full combat parity or physical iPhone Safari acceptance. The host is not a
-production transport and should not be exposed as one. Integrating the
-approved latest content requires separate schema and matching-authority work.
+## Authored route proof
+Movement into a real portal begins the simulation's one-second charge. Leave
+the trigger to cancel it. Arrival is allocated by the existing WorldRouter,
+not by the browser. The HTTP protocol accepts no map target, direct position
+or teleport request; snapshots contain only the authoritative map of the
+requesting synthetic guest. The canvas shows projected entrance markers and
+per-map colors, not the original art or an abstract fake map selector.
+
+The command-line `--verify-authored-routes` option stages a synthetic guest
+just **outside** each authored entrance for faster testing, then controls it
+through the actual collision geometry and at least one second of charge.
+It checks Garden → Desert → Garden → Ocean → Jungle → Garden,
+out-and-back Sewers / Ant Hell / Factory, with a
+second alive Garden guest unaffected. A separate no-ecology physics scene
+uses the dimensions of one authored Garden wall to verify collision without
+mob contact or knockback. It does not claim a handheld
+start-to-portal expedition or that every map has full ecology/visual parity.
+There is no direct authored Desert → Ocean gate. Enabled Hell (Hel) and the
+training area have no tested ordinary portal route here; nested worlds and
+Rift modes remain outside coverage.
+
+This lab does not implement the new catalog entities yet, new sounds/settings,
+menus/loadouts, persistent progress, full combat parity or physical iPhone
+Safari acceptance. The host is not a production transport and should not be
+exposed as one. The official client's profile handshake remains unimplemented.

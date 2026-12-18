@@ -5,6 +5,13 @@ let width,height,scale=1,joy={id:null,x:0,y:0,dx:0,dy:0};
 const down=new Set();
 const smooth=new Map(), active=new Set();
 const directions=['w','a','s','d','arrowup','arrowleft','arrowdown','arrowright',' '];
+const mapStyle={
+  garden:['Garden','#456d43','#2e533d','#62865b'],desert:['Desert','#987644','#66502c','#aa8b5f'],
+  ocean:['Ocean','#3d7386','#2c5262','#6ba4a8'],jungle:['Jungle','#355749','#23433b','#598473'],
+  sewers:['Sewers','#435952','#253a35','#5d746b'],ant_hell:['Ant Hell','#725047','#503731','#926b53'],
+  factory:['Factory','#4e505c','#333442','#787887'],
+};
+const mapLook=()=>mapStyle[state?.map]??mapStyle.garden;
 const palette=['#87bd73','#a5dae6','#c1b2f3','#e9c76c','#ff8a77','#c4e694','#ef85b9','#d36de8','#f6c75a'];
 function resize(){
   width=innerWidth;height=innerHeight;
@@ -41,9 +48,10 @@ function viewStatus() {
   $('health').hidden=false;$('controls').hidden=p.phase!=='alive';
   $('player').textContent='Bloom_'+p.id;
   $('hp').max=Math.max(p.maxHp??100,1);$('hp').value=Math.max(p.hp??0,0);
-  status.textContent=p.phase==='alive'?'Garden · '+state.players.filter(q=>q.phase==='alive').length+' 人':
+  status.textContent=p.phase==='alive'?mapLook()[0]+' · '+state.players.filter(q=>q.phase==='alive').length+' 人'+
+    (p.charging?' · 传送充能中':''):
     p.phase==='dead'?'已倒下 · 可重生':'生成中';
-  status.dataset.phase=p.phase;
+  status.dataset.phase=p.phase;status.dataset.map=state.map;
   status.dataset.tick=String(state.tick);
   if(p.phase==='alive'){status.dataset.x=String(p.x);status.dataset.y=String(p.y);}
   $('ready').textContent=p.phase==='dead'?'重生':'访客进入';
@@ -51,7 +59,12 @@ function viewStatus() {
 async function pull(){
   if(!ready||stopped||document.hidden||stateBusy)return;
   stateBusy=true;
-  try{state=await request('/api/state');viewStatus();}
+  try{
+    const previous=state?.map;
+    state=await request('/api/state');
+    if(previous&&previous!==state.map) {smooth.clear(); resetInput();}
+    viewStatus();
+  }
   catch(e){status.textContent='连接中断 · '+e.message;if(e.message==='Join the local room first'){
     ready=false;state=undefined;$('gate').hidden=false;$('controls').hidden=true;$('notice').textContent='本地房间已超时，请重新进入。';
   }}finally{stateBusy=false;}
@@ -115,7 +128,7 @@ function pos(key,x,y){
   point.x+=(x-point.x)*.32;point.y+=(y-point.y)*.32;return point;
 }
 function stemField(camera){
-  ctx.fillStyle='#456d43';ctx.fillRect(0,0,width,height);
+  ctx.fillStyle=mapLook()[1];ctx.fillRect(0,0,width,height);
   const grid=50*scale, offsetX=((-camera.x*scale+width/2)%grid+grid)%grid,offsetY=((-camera.y*scale+height/2)%grid+grid)%grid;
   ctx.lineWidth=1;ctx.strokeStyle='#a4bc7235';ctx.beginPath();
   for(let x=offsetX;x<width;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,height);}
@@ -129,7 +142,7 @@ function paint(){
   const p=me();
   const camera=p?.phase==='alive'?pos('camera',p.x,p.y):{x:0,y:0};
   stemField(camera);
-  ctx.fillStyle='#2e533d';ctx.strokeStyle='#62865b';ctx.lineWidth=2;
+  ctx.fillStyle=mapLook()[2];ctx.strokeStyle=mapLook()[3];ctx.lineWidth=2;
   for(const wall of state?.walls??[]){
     ctx.beginPath();
     for(let i=0;i<wall.length;i+=2){
@@ -137,6 +150,14 @@ function paint(){
       if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
     }
     ctx.closePath();ctx.fill();ctx.stroke();
+  }
+  for(const portal of state?.portals??[]){
+    const x=(portal.x-camera.x)*scale+width/2,y=(portal.y-camera.y)*scale+height/2;
+    if(x< -100||y< -100||x>width+100||y>height+100)continue;
+    const r=96*scale;
+    disc(x,y,r,'#e8ef8a38','#e5e898a8');
+    ctx.font='600 13px system-ui';ctx.textAlign='center';ctx.fillStyle='#fbf7d5';
+    ctx.fillText('→ '+(mapStyle[portal.to]?.[0]??portal.to),x,y+4);
   }
   const entities=state?.entities??[];
   for(const e of entities){

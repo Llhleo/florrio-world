@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import { chromium } from 'playwright-core';
-import { startOwnedM28 } from '../../tools/owned-m28/serve.mjs';
+import { projectOwnedZone, startOwnedM28 } from '../../tools/owned-m28/serve.mjs';
 
 const binary=process.env.WORLD_OWNED_M28_BINARY, exe=process.env.WORLD_BROWSER;
 
@@ -14,6 +16,30 @@ async function until(page, predicate, argument) {
   } while(Date.now()<deadline);
   throw Error('Owned native UI state did not advance');
 }
+test('zone projection contains only the map assigned by authority',()=>{
+  const snapshot={tick:7,zones:[
+    {map:'garden',players:[{id:1},{id:2}],entities:[{key:'1-2-1'}],walls:[[0,0,8,0,4,10]],portals:[{to:'desert'}]},
+    {map:'desert',players:[{id:3}],entities:[{key:'2-8-2'}],walls:[],portals:[{to:'garden'}]},
+  ]};
+  assert.deepEqual(projectOwnedZone(snapshot,1),{v:1,tick:7,self:1,...snapshot.zones[0]});
+  assert.deepEqual(projectOwnedZone(snapshot,3),{v:1,tick:7,self:3,...snapshot.zones[1]});
+  assert.deepEqual(projectOwnedZone(snapshot,4),{v:1,tick:7,self:4,map:null,players:[],entities:[],walls:[],portals:[]});
+});
+
+test('authored map replay uses live collisions and charges with an unchanged second guest',{
+  skip:!binary,timeout:90000,
+},async()=>{
+  const exec=promisify(execFile);
+  const {stdout}=await exec(binary,['data/maps/garden.compiled.json','data/catalog/catalog.json',
+    'data/maps/index.json','--verify-authored-routes'],{timeout:80000,maxBuffer:16*1024});
+  const observed=stdout.trim().split('\n');
+  assert.deepEqual(observed.slice(0,-1).map(line=>line.split(' | ')[0]),[
+    'garden -> desert','desert -> garden','garden -> ocean','ocean -> jungle','jungle -> garden',
+    'garden -> sewers','sewers -> garden','garden -> ant_hell','ant_hell -> garden','garden -> factory','factory -> garden',
+  ]);
+  assert.match(observed.at(-1),/^Garden wall slice \| stopped on correct side$/);
+});
+
 test('owned endpoint requires loopback host, same-origin posts and a fresh room cookie',{
   skip:!binary,timeout:30000,
 },async t=>{
@@ -34,6 +60,7 @@ test('owned endpoint requires loopback host, same-origin posts and a fresh room 
   assert.equal((await post('/api/input',{angle:0,distance:1000,flags:0},cookie.split(';')[0])).status,400);
   assert.equal((await post('/api/input',{angle:0,distance:250,flags:0},cookie.split(';')[0])).status,200);
   assert.equal((await post('/api/respawn',{},cookie.split(';')[0])).status,409);
+  assert.equal((await post('/api/map',{map:'desert'},cookie.split(';')[0])).status,404);
   for(const route of ['/api/admin','/api/inspect','/client.wasm','/world/socket/world-map-0']) {
     assert.equal((await fetch(server.url+route)).status,404);
   }
@@ -70,6 +97,8 @@ test('original owned web UI: desktop and touch enter the same authoritative room
   const read=page=>page.evaluate(async()=>fetch('/api/state').then(r=>r.json()));
   const many=await read(desktop), local=await read(touch);
   assert.notEqual(many.self,local.self);
+  assert.equal(many.map,'garden');assert.equal(local.map,'garden');
+  assert.deepEqual(many.portals.map(p=>p.to).sort(),['ant_hell','desert','factory','jungle','ocean','sewers']);
   assert.deepEqual(many.players.map(p=>p.id),local.players.map(p=>p.id));
   assert.ok(many.entities.some(e=>e.kind==='petal'&&e.owner===many.self));
   assert.ok(Array.isArray(many.walls)&&many.walls.every(wall=>wall.length>=6&&wall.length%2===0));

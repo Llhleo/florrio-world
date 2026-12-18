@@ -34,15 +34,23 @@ function payload(req) {
   });
 }
 
+// The client's map field is never accepted as an authority decision.
+export function projectOwnedZone(snapshot,id) {
+  const zone=snapshot.zones.find(m=>m.players.some(p=>p.id===id));
+  return {v:1,tick:snapshot.tick,self:id,map:zone?.map??null,
+    players:zone?.players??[],entities:zone?.entities??[],
+    walls:zone?.walls??[],portals:zone?.portals??[]};
+}
+
 export async function startOwnedM28({binary,port=0}={}) {
   if(!binary||!Number.isInteger(port)||port<0||port>65535) throw Error('Expected authority executable and optional TCP port');
   // No user-provided map, catalog, DB or path can enter through HTTP.
   const worker=spawn(path.resolve(binary),[path.join(root,'data/maps/garden.compiled.json'),
-    path.join(root,'data/catalog/catalog.json')],{stdio:['pipe','pipe','inherit']});
+    path.join(root,'data/catalog/catalog.json'),path.join(root,'data/maps/index.json')],{stdio:['pipe','pipe','inherit']});
   worker.stdin.on('error',()=>{});
   const readers=createInterface({input:worker.stdout});
   const sessions=new Map();
-  let cached={v:1,tick:0,players:[],entities:[],walls:[]};
+  let cached={v:1,tick:0,zones:[]};
   let up=false, ready=false, awaiting=false, issueId=1, lastSnapshot=0, timer, server;
   const closed=new Promise(resolve=>worker.once('close',resolve));
   const close=async()=>{
@@ -55,13 +63,13 @@ export async function startOwnedM28({binary,port=0}={}) {
   };
   try {
     await new Promise((resolve,reject)=>{
-      const deadline=setTimeout(()=>reject(Error('Owned authority startup timeout')),8000);
+      const deadline=setTimeout(()=>reject(Error('Owned authority startup timeout')),25000);
       const failed=()=>{clearTimeout(deadline);reject(Error('Owned authority exited before initialization'));};
       worker.once('error',failed);
       worker.once('close',failed);
       readers.on('line',row=>{
         try {
-          if(row.length>256*1024) throw Error('Authority state exceeds local limit');
+          if(row.length>512*1024) throw Error('Authority state exceeds local limit');
           const frame=JSON.parse(row);
           if(frame.v!==1) throw Error('Unexpected authority protocol version');
           if(!ready) {
@@ -69,9 +77,12 @@ export async function startOwnedM28({binary,port=0}={}) {
             clearTimeout(deadline); up=ready=true; lastSnapshot=Date.now(); resolve(); return;
           }
           if(!Number.isSafeInteger(frame.tick)||frame.tick<=cached.tick||
-             !Array.isArray(frame.players)||frame.players.length>maxPlayers||
-             !Array.isArray(frame.entities)||frame.entities.length>450||
-             !Array.isArray(frame.walls)||frame.walls.length>96)
+             !Array.isArray(frame.zones)||frame.zones.length>maxPlayers||
+             frame.zones.some(z=>!(/^[a-z_]+$/.test(z.map))||
+               !Array.isArray(z.players)||z.players.length>maxPlayers||
+               !Array.isArray(z.entities)||z.entities.length>140||
+               !Array.isArray(z.walls)||z.walls.length>48||
+               !Array.isArray(z.portals)||z.portals.length>32))
             throw Error('Invalid authority state');
           awaiting=false;cached=frame;lastSnapshot=Date.now();
         } catch(error) {up=false;worker.kill();if(!ready){clearTimeout(deadline);reject(error);}}
@@ -108,7 +119,7 @@ export async function startOwnedM28({binary,port=0}={}) {
       if(route==='/api/state'&&req.method==='GET') {
         if(!session)return json(401,{error:'Join the local room first'});
         session.seen=Date.now();
-        return json(200,{...cached,self:session.id});
+        return json(200,projectOwnedZone(cached,session.id));
       }
       if(req.method!=='POST'||!['/api/join','/api/input','/api/respawn'].includes(route)) return json(404,{error:'Not found'});
       if(req.headers.origin!==origin) return json(403,{error:'Wrong origin'});
@@ -137,7 +148,7 @@ export async function startOwnedM28({binary,port=0}={}) {
           return json(200,{accepted:true});
         }
         if(route==='/api/respawn'&&keysOk(body,[])) {
-          if(!cached.players.some(p=>p.id===session.id&&p.phase==='dead'))return json(409,{error:'Not dead'});
+          if(!projectOwnedZone(cached,session.id).players.some(p=>p.id===session.id&&p.phase==='dead'))return json(409,{error:'Not dead'});
           session.seen=now;send('respawn '+session.id);return json(200,{accepted:true});
         }
         return json(400,{error:'Invalid request'});

@@ -11,6 +11,7 @@ target_include_directories(m28_owned_authority PRIVATE "${root}/server")
 target_link_libraries(m28_owned_authority PRIVATE Threads::Threads)
 target_compile_options(m28_owned_authority PRIVATE -Wall -Wextra -Wpedantic)
 target_sources(m28_owned_authority PRIVATE
+  ${root}/server/app/world_router.cpp
   ${root}/server/core/clock.cpp ${root}/server/core/hash.cpp ${root}/server/core/json.cpp
   ${root}/server/core/rng.cpp ${root}/server/core/spatial.cpp
   ${root}/server/sim/authority.cpp ${root}/server/sim/entity_store.cpp ${root}/server/sim/replay.cpp
