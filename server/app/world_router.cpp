@@ -251,6 +251,16 @@ bool WorldRouter::restore_map(core::AccountId account, const std::string& map) {
   remember(account, *destination);
   return true;
 }
+bool WorldRouter::restore_checked(core::AccountId account, const std::string& map,
+                                  const std::function<bool(const world::WorldInstance&)>& accept) {
+  if (!account.valid() || !accept || stepping_) return false;
+  const auto prior = owners_.find(account);
+  auto* next = prior == owners_.end() ? ensure_world(map) : prior->second;
+  if (!next || next->map().map_id() != map || !accept(*next)) return false;
+  if (prior == owners_.end()) owners_.emplace(account, next);
+  return true;
+}
+
 bool WorldRouter::select_start_map(core::AccountId account, const std::string& map) {
   auto* destination = ensure_world(map);
   if (!destination) return false;

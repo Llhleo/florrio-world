@@ -58,6 +58,10 @@ class WorldRouter {
   [[nodiscard]] const auto& operations() const { return operations_; }
   void remember(core::AccountId account, world::WorldInstance& world);
   bool restore_map(core::AccountId account, const std::string& map);
+  // A saved route is not installed until its resource, geometry and actor
+  // invariants pass. Do not move a live or already selected account.
+  bool restore_checked(core::AccountId account, const std::string& map,
+                       const std::function<bool(const world::WorldInstance&)>& accept);
   // Release only a previously persisted, disconnected guest, including
   // stale routes on maps entered earlier in that guest's session.
   void retire_persisted_account(core::AccountId account) {

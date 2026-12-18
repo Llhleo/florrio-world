@@ -523,6 +523,12 @@ GardenMap GardenMap::load_from_text(std::string_view text_value, std::string_vie
   return map;
 }
 
+std::string GardenMap::resume_hash() const {
+  if (map_id_ != "pyramid") return source_sha256_;
+  return core::sha256_hex("world.pyramid-save/v1:" + source_sha256_ + ":" +
+                          std::to_string(region_seed_));
+}
+
 GardenMap::CellRange GardenMap::collision_cells(const core::Aabb& area) const {
   const auto coordinate = [this](double value, double origin, std::size_t count) {
     return static_cast<std::size_t>(

@@ -250,13 +250,19 @@ class GardenAuthority {
   void prepare_persistent_resume(const std::string& map_id,std::string_view map_hash,
                                  const world::TransferPlayer& saved) {
     if (connection_.valid() || player()) throw std::logic_error("Preview player is already present");
-    if ((shared_->router && !shared_->router->restore_map(account_,map_id)) || world().map().map_id()!=map_id ||
-        world().map().source_sha256()!=map_hash ||
-        (saved.health!=0 && !world().can_receive_transfer(account_,saved.position)))
-      throw std::invalid_argument("Saved candidate map or location no longer matches");
-    for (const auto& item:saved.loadout) if (item.kind!=world::Petal::none &&
-        !world().catalog()->petal(item.kind).rarities[item.rarity])
-      throw std::invalid_argument("Saved loadout no longer matches the candidate catalog");
+    const auto matches=[&](const world::WorldInstance& target) {
+      if (target.map().map_id()!=map_id || target.map().resume_hash()!=map_hash ||
+          (saved.health!=0 && !target.can_receive_transfer(account_,saved.position))) return false;
+      for (const auto& item:saved.loadout) {
+        if (item.kind==world::Petal::none) continue;
+        const auto* definition=target.catalog()->find_petal(item.kind);
+        if (!definition || !definition->rarities[item.rarity]) return false;
+      }
+      return true;
+    };
+    // Failed proof must not commit or reassign world ownership.
+    if (shared_->router ? !shared_->router->restore_checked(account_,map_id,matches) : !matches(world()))
+      throw std::invalid_argument("Saved candidate resource, location or loadout no longer matches");
     entry_name_=saved.name;
     pending_resume_=saved;
   }

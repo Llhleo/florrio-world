@@ -98,6 +98,9 @@ class GardenMap {
 
   [[nodiscard]] const std::string& map_id() const { return map_id_; }
   [[nodiscard]] std::uint32_t region_seed() const { return region_seed_; }
+  // The private save boundary identifies geometry and generation seed, not
+  // just a resource name. Ordinary maps retain their original digest.
+  [[nodiscard]] std::string resume_hash() const;
   [[nodiscard]] const std::string& source_sha256() const { return source_sha256_; }
   [[nodiscard]] int width() const { return width_; }
   [[nodiscard]] int height() const { return height_; }

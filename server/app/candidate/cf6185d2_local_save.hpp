@@ -576,7 +576,7 @@ class LocalPreviewSave {
     if (digest_.empty() || !player.account.valid() || !player.connection.valid() ||
         !player.life.valid() || player.name!=display_name())
       throw std::logic_error("Candidate save lacks an authorized live actor");
-    Actor value{world.map().map_id(), world.map().source_sha256(), player};
+    Actor value{world.map().map_id(), world.map().resume_hash(), player};
     const auto bytes=encode(value,false);
     if (bytes==encoded_ && actor_ && !actor_->dead()) return;
     // Update only an already-created row. Persist before replacing the
@@ -592,7 +592,7 @@ class LocalPreviewSave {
   void record_death(const world::WorldInstance& world, const world::TransferPlayer& player) {
     if (!authorized_ || !player.account.valid() || !player.life.valid() || player.name!=display_name())
       throw std::logic_error("Candidate save lacks an authorized dead actor");
-    Actor value{world.map().map_id(), world.map().source_sha256(), player};
+    Actor value{world.map().map_id(), world.map().resume_hash(), player};
     const auto bytes=encode(value,true);
     auto row=statement("INSERT INTO cf_preview_death(slot,actor) "
                        "SELECT slot,?1 FROM cf_preview_guest WHERE slot=1 "
@@ -740,7 +740,9 @@ class LocalPreviewSave {
   static void validate(const Actor& data,bool dead) {
     const auto& p=data.player;
     const auto finite_stat=[](double n) {return std::isfinite(n) && n>=0 && n<=1e9;};
-    if (!resource(data.map) || !hexadecimal(data.map_hash,64) || !p.position.finite() ||
+    // A private seeded actor may be persisted even though public routing
+    // and Pyramid checkpoint records are not enabled by this whitelist.
+    if ((!resource(data.map) && data.map!="pyramid") || !hexadecimal(data.map_hash,64) || !p.position.finite() ||
         std::abs(p.position.x)>1e8 || std::abs(p.position.y)>1e8 || p.level<1 || p.level>200 ||
         !finite_stat(p.health) || !finite_stat(p.max_health) || !(p.max_health>0) ||
         (p.health==0)!=dead || p.health>p.max_health ||

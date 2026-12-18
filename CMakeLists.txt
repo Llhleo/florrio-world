@@ -163,6 +163,8 @@ if(BUILD_TESTING)
   target_link_libraries(world_m28_pyramid_walk_fixture PRIVATE world_core)
   add_executable(world_m28_pyramid_transfer_fixture tests/native/m28_pyramid_transfer_fixture.cpp)
   target_link_libraries(world_m28_pyramid_transfer_fixture PRIVATE world_server)
+  add_executable(world_m28_pyramid_resume_fixture tests/native/m28_pyramid_resume_fixture.cpp)
+  target_link_libraries(world_m28_pyramid_resume_fixture PRIVATE world_server)
 
   add_executable(world_cf6185d2_garden_authority_test tests/native/cf6185d2_garden_authority_test.cpp)
   target_link_libraries(world_cf6185d2_garden_authority_test PRIVATE world_server)
