@@ -72,6 +72,15 @@ template <class Kind, std::size_t Size>
 inline constexpr ContentIdentity<Petal> preview_fossil{static_cast<Petal>(119), "fossil", 119};
 static_assert(!detail::from_client(petal_registry, preview_fossil.client_id));
 
+// Read-only identity markers for the isolated modern-content rehearsal, not
+// entries in the old input/output registry. CF must reject all three.
+inline constexpr ContentIdentity<Mob> trial_scarab{static_cast<Mob>(85), "scarab", 85};
+inline constexpr ContentIdentity<Mob> trial_scarab_golden{static_cast<Mob>(86), "scarab_golden", 86};
+inline constexpr ContentIdentity<Petal> trial_crystal_shard{static_cast<Petal>(120), "crystal", 120};
+static_assert(!detail::from_client(mob_registry, trial_scarab.client_id) &&
+              !detail::from_client(mob_registry, trial_scarab_golden.client_id) &&
+              !detail::from_client(petal_registry, trial_crystal_shard.client_id));
+
 // Only package, persistence and protocol boundaries use raw ids or sids.
 [[nodiscard]] constexpr auto petal_from_client(std::int64_t id) {
   return detail::from_client(petal_registry, id);

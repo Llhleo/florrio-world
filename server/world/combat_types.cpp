@@ -49,6 +49,10 @@ CombatTypes catalog_combat_types(Petal kind, Rarity rarity) {
   return lookup(kind, rarity, petal_labels);
 }
 CombatTypes catalog_combat_types(Mob kind, Rarity rarity) {
+  // The stock 35 preview only certifies these Common rows here; no default
+  // server catalog can create the QA identities.
+  if (rarity == Rarity::common && (kind == trial_scarab.kind || kind == trial_scarab_golden.kind))
+    return {AttackType::normal, BodyType::armored};
   return lookup(kind, rarity, mob_labels);
 }
 
