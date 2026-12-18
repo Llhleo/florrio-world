@@ -54,6 +54,30 @@ struct TalentPresetSettings {
   }
 };
 
+// Saving an equipment preset is remote Settings, not an instruction to equip
+// anything. The cf client adds one bounded per-row selector after zoom. Earlier
+// clients/fixtures end the row at zoom. Validate a *whole* homogeneous field in
+// either layout; interpreting the extra zero as a delta desynchronizes the next
+// reliable commands. Receiving metadata alone must not apply a talent tree.
+inline bool valid_equipment_presets(Reader rows,bool with_selector) {
+  try {
+    unsigned previous{};
+    for (;;) {
+      const auto step=rows.varuint()^1u;
+      if (!step) return rows.empty();
+      if (step>20-previous) return false;
+      previous+=step;
+      for (unsigned slot=0;slot<20;++slot) {
+        const auto petal=rows.varuint();
+        if (petal>119 || (petal && rows.u8()>=10)) return false;
+      }
+      const auto zoom=rows.f32();
+      if (!std::isfinite(zoom) || zoom<0) return false;
+      if (with_selector && rows.u8()>=TalentPresetSettings::count) return false;
+    }
+  } catch (const core::ByteError&) { return false; }
+}
+
 inline SettingsPreferences read_settings_preferences(Reader& command,TalentPresetSettings* presets=nullptr) {
   const auto size=command.varuint();
   if (!size || size>4096) throw core::ByteError("Invalid native settings length");
@@ -86,20 +110,9 @@ inline SettingsPreferences read_settings_preferences(Reader& command,TalentPrese
       if (present>1) throw core::ByteError("Invalid native settings sync");
       if (present) (void)value.varuint();
     } else if (tag==2) {
-      unsigned preset{};
-      for (;;) {
-        const auto step=value.varuint()^1u;
-        if (!step) break;
-        if (step>20-preset) throw core::ByteError("Invalid native saved preset index");
-        preset+=step;
-        for (unsigned slot=0;slot<20;++slot) {
-          const auto petal=value.varuint();
-          if (petal>119 || (petal && value.u8()>=10))
-            throw core::ByteError("Invalid native saved preset petal");
-        }
-        const auto zoom=value.f32();
-        if (!std::isfinite(zoom) || zoom<0) throw core::ByteError("Invalid native saved preset zoom");
-      }
+      if (!valid_equipment_presets(value,true) && !valid_equipment_presets(value,false))
+        throw core::ByteError("Invalid native saved equipment presets");
+      (void)value.take(value.remaining());
     } else if (tag==26) {
       // Native sparse talent preset delta. Saving a preset is separate
       // from applying a tree to the authoritative actor.

@@ -187,6 +187,16 @@ with sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True) as db:
   await resume();
   await verify(0,all);
   await active(0);
+  // Saving the current equipment with the real O shortcut emits a Settings
+  // row with one extra byte after zoom on this pinned build. It used to
+  // poison the reliable queue and prevent later talent updates taking effect.
+  await page.touchscreen.tap(29,640);
+  await wait(550);
+  await page.keyboard.press('o',{delay:100});
+  await wait(750);
+  await page.touchscreen.tap(29,640);
+  await painted('Talents');
+  await wait(450);
   // The native button switches to a new allocation and remembers the edited
   // old allocation. No HTML override or test writes to the browser heap.
   await slot(1);

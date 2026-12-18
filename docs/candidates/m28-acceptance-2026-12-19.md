@@ -38,7 +38,7 @@ as if it were a matching live release.
 | Sound | 257 original MP3 resources decoded with the browser audio stack. The official title settings showed Game, Graphics, Controls and Credits; no Audio tab was visible before entering a match. | Active game event playback, audible mix and per-category persistence on desktop and physical Safari. |
 | Rock, Fly, Dust, Claw, Second Chance | Pinned catalog comparison plus candidate engine coverage; Claw/Second Chance independently exercise exact boundaries. | Matching official server damage, especially how hidden shields, critical values and rounding settle. |
 | Existing equipment persistence | In touch Chromium with an iPhone-sized viewport, drag-and-drop Fossil/Dust, swap, and restart/leave-reenter preserved the actual worn equipment. | Physical Safari and the newly linked gear/talent feature are separate. |
-| Petal preset → talent association | Both pinned changelog files were read, and only the newer file documents association. The compatible client showing separate talent slots is not proof of an associated switch. | Two distinct linked loadouts must cause the expected gear and talents both directions, plus reconnect and account isolation. Do not invent a wire field or a separate unlink button. |
+| Petal preset → talent association | Both pinned changelog files were read, and only the newer file documents association. In cf6185d2, saving equipment originally retried the same Settings field and blocked subsequent talent commands; the candidate now recognizes the extra bounded per-row value without applying a tree. A real O hotkey save followed by a talent switch failed on the baseline and passed on the patched local gateway (including save/restart). Separate slots or a save acknowledgment are not proof of an associated switch. | Two distinct linked loadouts must cause the expected gear and talents both directions, plus reconnect and account isolation. Do not invent a wire field or a separate unlink button. |
 | Guild officers / Unique announcements | Official text and changelog are evidence of interfaces and templates only. | Actual invite/removal permissions and native valid named/unnamed announcement trigger. |
 | Guest account link | Real official changelog confirms the high-level link prompt and later gate. Private-server open guest policy intentionally differs. | A normal supported guest entrance for the pinned build, without transplanting identity from an older client. |
 
@@ -50,7 +50,9 @@ as if it were a matching live release.
   directories, Chromium and the repository-built bootstrap fixture. The
   grouped rerun was **7/7, no skips**; the stock guest rejection is a
   negative control, not a successful 35adb4f match.
-- The final Relic engine patch passed its ten paired-healing cases and four
+- Six compiled baseline engine suites passed on 3693a59, including
+  Second Chance, combat, maps and copied storage. The final Relic engine
+  patch separately passed its ten paired-healing cases and four
   related combat/Jungle/talent/petal regressions. This is isolated world
   settlement, not native 35adb4f multiplayer.
 - The matched offline map/resource/preset evidence tests were **7/7**, no

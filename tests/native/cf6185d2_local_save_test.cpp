@@ -226,6 +226,36 @@ void restart_native_settings(const fs::path& state) {
     check(cf::settings_preferences_delta({},settings).bytes==native,
           "Server preset restoration does not use the original client field lengths");
   }
+  {
+    // Synthetic five-Basic starter row matching the ordinary cf O action:
+    // index delta, 20 petal descriptors, zoom, extra selector, terminator.
+    const auto row=[](std::uint8_t delta,int selector) {
+      auto r=wire::Writer{}.u8(delta);
+      for (int slot=0;slot<20;++slot) {
+        r.varuint(slot<5?1:0);
+        if (slot<5) r.u8(0);
+      }
+      r.f32(1.0);
+      if(selector>=0) r.u8(static_cast<std::uint8_t>(selector));
+      return r;
+    };
+    const auto settings=[](auto rows) {
+      auto fields=wire::Writer{}.u8(3).varuint(static_cast<unsigned>(rows.bytes.size())).append(rows.bytes)
+          .u8(24).u8(1).u8(1).u8(1); // independent tag 27, active talent 1
+      return wire::Writer{}.varuint(static_cast<unsigned>(fields.bytes.size())).append(fields.bytes);
+    };
+    for(auto rows:{row(0,0).u8(1),row(0,-1).u8(1),row(0,0).append(row(3,1).bytes).u8(1)}) {
+      const auto packet=settings(rows);
+      Reader input(packet.bytes);
+      cf::TalentPresetSettings presets;
+      check(!cf::read_settings_preferences(input,&presets).present && input.empty() &&
+            presets.active==1 && !presets.saved[0],"Gear Settings blocked following native talent selection");
+    }
+    for(auto rows:{row(0,5).u8(1), row(0,0).u8(1).u8(9), row(0,0)}) {
+      const auto packet=settings(rows);
+      rejects([&]{Reader r(packet.bytes); (void)cf::read_settings_preferences(r);});
+    }
+  }
   std::string token;
   {
     Save save(state);
