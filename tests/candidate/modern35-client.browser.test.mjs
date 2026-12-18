@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { verifyModernDisplayCatalog } from '../../tools/candidate/modern35-sync.mjs';
 import { inspectModernClient, verifyModernClient } from '../../tools/candidate/dec18-native-smoke.mjs';
 
 const latest=process.env.WORLD_MODERN35_ASSETS, baseline=process.env.WORLD_CANDIDATE_ASSETS;
@@ -34,18 +35,10 @@ test('stock desktop/portrait modern guest and baseline desktop emit their own ex
   assert.deepEqual(extra(a.petals,b.petals),[[120,'crystal']]);
   assert.deepEqual(extra(a.mobs,b.mobs),[[85,'scarab'],[86,'scarab_golden']]);
   assert.deepEqual(extra(b.petals,a.petals),[]);assert.deepEqual(extra(b.mobs,a.mobs),[]);
-  const crystal=lookup(b.petals,'crystal');
-  for(const r of rankIndices){
-    assert.deepEqual(tooltip(crystal,r,'Petal/Attribute/Health'),[5*3**r,'normal']);
-    assert.deepEqual(tooltip(crystal,r,'Petal/Attribute/Damage'),[10*3**r,'normal']);
-  }
-  assert.equal(crystal.rarities[0].reloadTime,2500);
-  for(const [sid,count] of [['scarab',1],['scarab_golden',10]]) {
-    const row=lookup(b.mobs,sid);
-    assert.deepEqual(row.drops.find(x=>x.type===120),{type:120,baseChance:1,count});
-    assert.deepEqual(tooltip(row,0,'Mob/Attribute/Health'),[20,'armored']);
-    assert.deepEqual(tooltip(row,0,'Mob/Attribute/Damage'),[10,'normal']);
-  }
+  assert.deepEqual(verifyModernDisplayCatalog(b),{displayRowsVerified:3,liveBehaviorVerified:false});
+  const changed=structuredClone(b);
+  lookup(changed.mobs,'scarab_golden').drops.find(d=>d.type===120).count=1;
+  assert.throws(()=>verifyModernDisplayCatalog(changed),/Wrong displayed Crystal drop fields/);
   // Compare *all* common rows, with only observed public catalog deltas
   // removed from the comparison. No drop-rate/AI claim is made.
   for(const older of a.petals) {

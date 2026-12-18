@@ -1,3 +1,4 @@
+#include "app/candidate/cf6185d2_mechanics.hpp"
 #include "world/world_catalog.hpp"
 #include "world/world_instance.hpp"
 
@@ -483,6 +484,108 @@ void mitigated_mob_armor() {
     check(recorded == (applied > 0 ? 3 : 0),
           "mitigated hits record only their actual health loss for native feedback and credit");
   }
+}
+
+void modern_rock_and_fly_balance() {
+  using florr::app::candidate::cf6185d2::local_mechanic_rules;
+  std::vector<bool> dodges[2];
+  for (const bool modern : {false, true}) {
+    auto world = make_world();
+    auto rules = world->combat_rules();
+    if (modern) rules = local_mechanic_rules(rules);
+    // Compare actual settled values with an identical chart, not menu labels.
+    rules.matchups.set(w::AttackType::normal, w::BodyType::armored, 1);
+    rules.matchups.set(w::AttackType::blunt, w::BodyType::armored, 1.3);
+    world->set_combat_rules(rules);
+    const auto point = center(*world) + core::Vec2{650, 0};
+    for (const auto& rank : w::rarity_registry) {
+      if (rank.kind == w::Rarity::unique) continue;  // No authoritative stats.
+      const auto fly = world->spawn_mob_from_catalog(w::Mob::fly, rank.kind, point);
+      const auto original = *catalog()->mob(w::Mob::fly).rarities[rank.kind];
+      const auto* f = world->profile(fly);
+      check(w::client_mob(f->mob) == 42 && f->rarity == rank.kind &&
+                near(f->max_health, *original.health * (modern ? 4 : 1)) &&
+                near(f->health, f->max_health) && near(f->evasion, modern ? .60 : .90) &&
+                near(f->damage, *original.damage) && near(f->armor, *original.armor),
+            "Fly spawn uses its own rank HP and evasion override without changing damage/armor");
+      world->erase_entity(fly);
+
+      // Test the actual Rock contact at all nine observed ranks. The player's
+      // armored Rock petal has its own descriptor and stays a distinct class.
+      const auto rock = world->spawn_mob_from_catalog(w::Mob::rock, rank.kind, point);
+      const auto armored = contact_petal(*world, w::Petal::rock, point);
+      const auto base = world->profile(rock)->damage;
+      const auto cursor = world->event_cursor();
+      world->step(.05);
+      const auto hit = std::find_if(world->events_after(cursor), world->events().end(),
+          [&](const auto& event) {
+            return event.type == "health-change" && event.attacker == rock && event.entity == armored;
+          });
+      check(hit != world->events().end() && hit->body_type == w::BodyType::armored &&
+                hit->attack_type == (modern ? w::AttackType::normal : w::AttackType::blunt) &&
+                near(hit->hit_damage, base * (modern ? 1 : 1.3)),
+            "Rock contact reaches an armored entity as normal only in m28");
+      world->erase_entity(armored);
+      world->erase_entity(rock);
+    }
+    const auto related_name = world->spawn_mob_from_catalog(w::Mob::firefly, w::Rarity::common, point);
+    const auto* firefly = world->profile(related_name);
+    check(w::client_mob(firefly->mob) == 54 && near(firefly->max_health, 40) &&
+                near(firefly->evasion, 0), "Firefly is not Fly");
+    world->erase_entity(related_name);
+    // An explicit fixture health value is not a request for catalog health.
+    const auto explicit_health = world->spawn_mob(w::Mob::fly, point, 14, 99);
+    check(near(world->profile(explicit_health)->health, 99), "explicit HP is left intact");
+    world->erase_entity(explicit_health);
+    const auto fly = world->admin_spawn_mob(w::Mob::fly, w::Rarity::common, point);
+    auto* f = world->profile(fly);
+    check(f && near(f->health, modern ? 20 : 5), "admin catalog spawning uses the same rule");
+    if (!f) continue;
+    f->status.shock_until = world->elapsed() + 60;
+    f->armor = 0;
+    for (int i = 0; i < 96; ++i) {
+      const auto shot = world->spawn_entity(w::EntityKind::projectile, "Evasion fixture",
+          world->bodies().find(fly)->position, 2, 1, player(*world).account, player(*world).life);
+      auto* projectile = world->profile(shot);
+      projectile->petal = w::Petal::pollen;
+      projectile->damage = .08;
+      projectile->lifetime = .5;
+      const auto cursor = world->event_cursor();
+      world->step(.05);
+      const auto evades = std::count_if(world->events_after(cursor), world->events().end(),
+          [&](const auto& event) { return event.entity == fly && event.type == "damage-dodged"; });
+      const auto damage = std::count_if(world->events_after(cursor), world->events().end(),
+          [&](const auto& event) { return event.entity == fly && event.type == "health-change"; });
+      check(evades + damage == 1, "one normal hit makes exactly one Fly evasion decision");
+      dodges[modern].push_back(evades == 1);
+    }
+    const auto previous_health = f->health;
+    f->status.poison_dps = 4;
+    f->status.poison_until = world->elapsed() + .1;
+    f->status.poison_life = player(*world).life;
+    world->step(.05);
+    check(f->health < previous_health, "Fly never applies physical evasion to poison");
+    world->erase_entity(fly);
+    // The ordinary in-game Fly comes from Garbage. Verify it uses the same
+    // catalog policy, without altering the existing hatch timing or species.
+    const auto bag = world->spawn_mob_from_catalog(w::Mob::garbage, w::Rarity::common, {1600, 1600});
+    const auto cursor = world->event_cursor();
+    for (int i = 0; i < 51; ++i) world->step(.20);
+    const auto hatch = std::find_if(world->events_after(cursor), world->events().end(),
+        [](const auto& event) { return event.type == "mob-summon" && event.cause == "fly"; });
+    const auto* child = hatch == world->events().end() ? nullptr : world->profile(hatch->entity);
+    check(world->profile(bag) && child && child->mob == w::Mob::fly &&
+              child->rarity == w::Rarity::common && near(child->max_health, modern ? 20 : 5) &&
+              near(child->evasion, modern ? .60 : .90),
+          "Garbage's timed Fly hatch gets the same HP and evasion policy");
+
+  }
+  const auto legacy = std::count(dodges[0].begin(), dodges[0].end(), true);
+  const auto modern = std::count(dodges[1].begin(), dodges[1].end(), true);
+  check(legacy > 74 && legacy < 96 && modern > 43 && modern < 73 &&
+            dodges[0].size() == dodges[1].size() &&
+            std::ranges::equal(dodges[1], dodges[0], [](bool a, bool b) { return !a || b; }),
+        "fixed-seed normal-hit rolls distinguish the two thresholds without changing draw order");
 }
 
 void damaged_petal_projectile() {
@@ -1071,6 +1174,7 @@ int main() {
   sequential_contacts();
   petal_health_scaled_contacts();
   mitigated_mob_armor();
+  modern_rock_and_fly_balance();
   damaged_petal_projectile();
   lightning_factions_and_projectile_bounces();
   battery_does_not_stop_moving_targets();

@@ -1,0 +1,53 @@
+{
+  "schema": "florr.m28/official-client-sync-plan/1",
+  "targetBuild": "35adb4f26da97ae97769676c24d3f4136108e638",
+  "baselineBuild": "cf6185d2dc13ee53eb001bc77cf608c2106c6e61",
+  "canActivate": false,
+  "profileAndWorldRoundTrip": false,
+  "displayCatalog": {
+    "crystalShard": {
+      "id": 120,
+      "sid": "crystal",
+      "name": "Crystal Shard",
+      "bodyType": "normal",
+      "damageType": "normal",
+      "commonHp": 5,
+      "commonDamage": 10,
+      "commonCooldownMs": 2500,
+      "numericRanks": 9,
+      "hpAndDamageRankMultiplier": 3
+    },
+    "scarabs": [
+      {"id": 85, "sid": "scarab", "commonHp": 20, "bodyType": "armored", "commonDamage": 10, "damageType": "normal", "commonArmor": 1, "crystalDropBaseChance": 1, "crystalDropCount": 1},
+      {"id": 86, "sid": "scarab_golden", "commonHp": 20, "bodyType": "armored", "commonDamage": 10, "damageType": "normal", "commonArmor": 1, "crystalDropBaseChance": 1, "crystalDropCount": 10}
+    ],
+    "source": "stock-browser-tooltip-and-catalog",
+    "provesLiveBehavior": false
+  },
+  "resources": {
+    "baselineEntries": 272,
+    "targetEntries": 529,
+    "changedCommonEntries": 68,
+    "unchangedCommonEntries": 204,
+    "mapsUnchanged": 29,
+    "mp3Count": 257,
+    "mp3Bytes": 896884,
+    "musicOrEffectsPlaybackVerifiedInGame": false,
+    "audioSettingsLocales": ["en_US", "ja_JP", "pt_BR", "ru_RU", "vi_VN", "zh_CN", "zh_TW"],
+    "audioSettingsGroups": ["Crafting", "Defeats", "Drops", "Flower", "Hits", "Mobs", "Petals", "Projectiles", "UI", "World"]
+  },
+  "features": [
+    {"id": "crystal-scarabs", "officialEvidence": "native-catalog", "releaseGate": "Draw native sprites and tooltips, exercise equip, pickup, damage, inventory, spawn and saves in the isolated native client. Verify spawn rules instead of inferring them from labels."},
+    {"id": "scarab-drop-counts", "officialEvidence": "native-catalog", "releaseGate": "Prove pickup and inventory of distinct 1/10 count cases; do not treat baseChance 1 as an unconditional kill reward."},
+    {"id": "audio-and-settings", "officialEvidence": "native-media-and-localization", "releaseGate": "Trigger native attack, damage, drop, chat, craft and map events; verify audible non-muted output and category persistence after restart on desktop and physical iOS Safari."},
+    {"id": "rock-fly-dust", "officialEvidence": "native-catalog", "releaseGate": "Verify displayed type and combat match Rock, Fly and Dust on target; preserve existing Dust alignment."},
+    {"id": "relic-heal-share", "officialEvidence": "localization", "releaseGate": "Compare two wearers and unrelated player, healing received, damage received, overheal and nesting; do not infer formulas from text."},
+    {"id": "second-chance-warmup", "officialEvidence": "embedded-changelog", "releaseGate": "Test before, at and after the announced 10-second warm-up, and verify re-equipping/reset separately."},
+    {"id": "linked-talent-loadouts", "officialEvidence": "embedded-changelog", "releaseGate": "Switch linked pairs, unlink, reconnect and restore from separate synthetic accounts on desktop and touch."},
+    {"id": "body-shapes-type-multipliers-dummy", "officialEvidence": "embedded-changelog", "releaseGate": "Preserve earlier m28 work: native type tooltips, body shapes, Target Dummy controls and hitbox regression including hot Starfish. Check actual damage separately."},
+    {"id": "guild-officers", "officialEvidence": "embedded-changelog", "releaseGate": "Verify invite and ordinary-member removal by officers, and role/permission isolation without using real accounts."},
+    {"id": "unique-discovery-announcements", "officialEvidence": "localization", "releaseGate": "Verify named and unnamed native chat templates; do not change the pre-existing Unique forge rule based on this alone."},
+    {"id": "map-art-crystal-room-and-rift", "officialEvidence": "byte-identical-maps", "releaseGate": "Keep prior portal routes and per-map playable regression. Crystal Room is not new; Rift anonymity/squad merge/trash shortcut are historical backfilled notes."},
+    {"id": "guest-account-linking", "officialEvidence": "embedded-changelog", "releaseGate": "Known intentional m28 difference: preserve open guest access; verify the separately authorized candidate guest flow without changing existing identity safeguards."}
+  ]
+}

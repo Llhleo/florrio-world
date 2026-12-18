@@ -95,6 +95,8 @@ struct CombatRules {
   bool continuous_heal_readiness{};
   // Mounted Hornet, Scorpion and Wasp shots keep previous damage on release.
   bool preserve_mounted_missile_health{};
+  // Public 35adb4f catalog observations; preserve the legacy profile by default.
+  bool modern_rock_fly_balance{};
 };
 
 struct SpongeDamage {

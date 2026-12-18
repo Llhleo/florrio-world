@@ -2680,7 +2680,11 @@ core::EntityId WorldInstance::spawn_mob_with_radius(Mob kind, Rarity rarity, cor
                                 std::string(mob_sid(kind)));
   }
   const auto& rules = *definition.rarities[rarity];
-  const double health = rules.health.value_or(1.0);
+  // The new native catalog shows 4x HP and 60% evasion on Fly (ID 42),
+  // Common through Eternal only. Keep authored movement and other species.
+  const bool modern_fly = combat_rules_.modern_rock_fly_balance && kind == Mob::fly &&
+                         rarity <= Rarity::eternal && rules.health.has_value();
+  const double health = rules.health.value_or(1.0) * (modern_fly ? 4.0 : 1.0);
   const auto entity = spawn_mob(kind, position, radius, health);
   if (index) {
     index->insert(entity.slot, core::aabb_around(position, radius));
@@ -2699,7 +2703,8 @@ core::EntityId WorldInstance::spawn_mob_with_radius(Mob kind, Rarity rarity, cor
   if (behavior_value.defined) {
     if (behavior_value.mechanic("noContactDamage", 0) != 0) value.damage = 0;
     if (behavior_value.defends(MobDefenseKind::evasion)) {
-      value.evasion = std::clamp(behavior_value.mechanic("evasion", 0.9), 0.0, 1.0);
+      value.evasion = modern_fly ? 0.60 :
+          std::clamp(behavior_value.mechanic("evasion", 0.9), 0.0, 1.0);
     }
     value.invisible = behavior_value.defends(MobDefenseKind::invisible);
     if (behavior_value.defends(MobDefenseKind::immune_poison) ||

@@ -49,6 +49,7 @@ inline world::CombatRules local_mechanic_rules(
   base.precise_magic_petals = true;
   base.continuous_heal_readiness = true;
   base.preserve_mounted_missile_health = true;
+  base.modern_rock_fly_balance = true;
   return base;
 }
 

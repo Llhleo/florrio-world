@@ -35,7 +35,8 @@ CombatTypes primary_combat_types(const EntityProfile* entity) {
 }
 
 std::optional<AttackType> hit_attack_type(const DamageEvent& change,
-                                         const EntityProfile* source) {
+                                         const EntityProfile* source,
+                                         const CombatRules& rules) {
   if (change.kind == DamageKind::poison && change.cause == "poison")
     return AttackType::poison;
   if (change.kind == DamageKind::lightning && change.cause == "lightning")
@@ -45,6 +46,12 @@ std::optional<AttackType> hit_attack_type(const DamageEvent& change,
       change.cause != "body-contact") return std::nullopt;
   if (change.kind == DamageKind::physical) {
     const auto attack = primary_combat_types(source).attack;
+    // Only the Rock mob's existing contact classification changed in the
+    // new display evidence. Leave its own armored body and the Rock petal alone.
+    if (rules.modern_rock_fly_balance && attack == AttackType::blunt && source &&
+        source->kind == EntityKind::mob && source->mob == Mob::rock &&
+        source->map_object == MapObjectKind::none && source->rarity <= Rarity::eternal)
+      return AttackType::normal;
     if (attack != AttackType::lightning ||
         (source && source->map_object == MapObjectKind::target_dummy)) return attack;
   }
@@ -1911,7 +1918,7 @@ void WorldInstance::apply_health_changes() {
     if (value->kind == EntityKind::mob && value->mob == Mob::beetle_mummy &&
         value->owner.valid() && value->lifetime > elapsed_) continue;
     double amount = -change.amount * damage_multiplier;
-    const auto attack_type = hit_attack_type(change, profile(change.attacker));
+    const auto attack_type = hit_attack_type(change, profile(change.attacker), combat_rules_);
     const auto body_type = primary_combat_types(value).body;
     // One settlement point for each damage packet; the separate poison DPS
     // payload below remains unscaled until its own periodic event is applied.
