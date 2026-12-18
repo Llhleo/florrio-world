@@ -17,3 +17,8 @@ This is a compatibility report, not an official-server match result or deploymen
 - Local cap/replay: m28 already retains damaged player Missile health; five hostile projectile types with 100 HP touching a 10-damage Basic disappear early, and pre-damaged Hornet windup shots restore HP on release (62.5→125 and 312.5→625). These gaps are not fixed in this branch, and not measured on the official server.
 - Pyramid, NPC trading/crafting, reconnect/death loot ownership, and server load changes are separate candidates. Keep existing save compatibility and rehearse migration/rollback before considering NPC changes. Do not assume upstream’s 900s natural-Super cooldown or 10× Eternal/Unique rolls are official.
 - Already tested in this branch: max-health ratio after loadout changes, Leaf/Yucca/Starfish recharge gates, and per-attacker numeric Dummy damage. No production changes.
+
+## Additional offline checks
+
+- All seven supported locales carry the ten grouped sound labels. No actual audio start was observed from the guest button in the isolated harness; successful sampled decoding is not event-playback evidence.
+- The original client drop-rate function was called across 21 existing catalog base rates × 9 mob ranks × 9 drop ranks. All 1,701 numerical results matched. This does not establish server drop eligibility or quantity. The Assembler preview returned placeholders, which cannot prove crafting recipes are unchanged.
