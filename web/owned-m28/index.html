@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>m28 自有实验服</title>
+<link rel="stylesheet" href="/play.css">
+<canvas id="arena" aria-label="Garden 游戏地图"></canvas>
+<header>
+  <strong>m28 / GARDEN LAB</strong>
+  <span>自有本地客户端 · 非官方游戏客户端</span>
+</header>
+<div id="health" class="hud" hidden>
+  <strong id="player">访客</strong><meter id="hp" min="0" max="100" value="100"></meter>
+  <span id="status" role="status">正在连接</span>
+</div>
+<main id="gate">
+  <p>香港 m28 · 本地联调</p>
+  <h1>Garden</h1>
+  <p>真实模拟引擎，同房多人。临时访客，不写正式存档。</p>
+  <button id="ready">访客进入</button>
+  <small id="notice">WASD / 方向键移动，空格伸展花瓣。触屏可拖动摇杆。</small>
+</main>
+<footer id="controls" hidden>
+  <button id="stick" type="button" aria-label="移动摇杆"><i></i></button>
+  <button id="action" type="button" aria-label="伸展花瓣">伸展</button>
+</footer>
+<script type="module" src="/play.mjs"></script>
+</html>

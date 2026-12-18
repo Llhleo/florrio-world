@@ -1,0 +1,16 @@
+*{box-sizing:border-box} [hidden]{display:none!important}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;background:#263f36;color:#fff8e9;font:16px system-ui,sans-serif}
+#arena{width:100%;height:100%;display:block;touch-action:none} body {position:fixed;inset:0}
+header{position:absolute;top:max(12px,env(safe-area-inset-top));left:16px;right:16px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;text-shadow:0 1px 5px #13261e;pointer-events:none}
+header strong{letter-spacing:.12em}header span{color:#d5e9ce}
+#gate {position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:min(90vw,380px);padding:25px;border:1px solid #f1e5b659;border-radius:18px;background:#172d23de;box-shadow:0 20px 65px #0006;text-align:center}
+h1{font-family:Georgia,serif;font-size:clamp(40px,13vw,64px);margin:-6px 0 9px;letter-spacing:-.04em}p{font-size:14px;color:#d4ead7}small{display:block;margin-top:13px;min-height:2lh;color:#c8dcc8}
+button {border:0;border-radius:10px;padding:12px 20px;font:700 15px system-ui;cursor:pointer;color:#202b20;background:#f8dc88}
+button:focus-visible {outline:3px solid white;outline-offset:3px}button:disabled{opacity:.5}
+.hud{position:absolute;top:55px;left:16px;min-width:154px;display:grid;gap:4px;padding:8px 10px;background:#172d23db;border-radius:8px;font-size:13px;pointer-events:none}
+meter{width:100%;accent-color:#a6da78}
+#controls{position:absolute;left:clamp(18px,7vw,72px);right:clamp(18px,7vw,72px);bottom:max(27px,env(safe-area-inset-bottom));display:flex;justify-content:space-between;align-items:flex-end;pointer-events:none}
+#action,#stick{pointer-events:auto;touch-action:none;user-select:none;border-radius:50%;width:74px;height:74px;box-shadow:0 2px 8px #0007}
+#stick{display:grid;place-items:center;background:#a6daad45;border:1px solid #e0f3ac9e;width:92px;height:92px;padding:0}
+#stick i {pointer-events:none;display:block;border-radius:50%;width:34px;height:34px;transform:translate(var(--dx,0px),var(--dy,0px));background:#b1df89}
+#action:active{background:#ffe8aa}
