@@ -14,7 +14,7 @@ const expected = {
     database:'/var/lib/florr-stable/guests.sqlite', service:'florr.service' },
   preview: { publicOrigin:'https://preview.example.test', loopbackPort:18490,
     releaseDir:'/opt/florr-preview', stateDir:'/var/lib/florr-preview',
-    database:'/var/lib/florr-preview/guests.sqlite', service:'florr-preview.service' },
+    database:'/var/lib/florr-preview/cf6185d2-preview.sqlite3', service:'florr-preview.service' },
 };
 test('two independent origins, listeners, releases and SQLite targets are required', () => {
   const plan = planCoexistence(expected);
@@ -50,7 +50,7 @@ test('filesystem aliases fail closed even when the configured names differ', asy
   const legacy = {...expected.legacy, releaseDir:path.join(directory,'release-a'),
     stateDir:path.join(directory,'state-a'), database:path.join(directory,'state-a','a.sqlite')};
   const preview = {...expected.preview, releaseDir:path.join(directory,'release-b'),
-    stateDir:path.join(directory,'state-b'), database:path.join(directory,'state-b','b.sqlite')};
+    stateDir:path.join(directory,'state-b'), database:path.join(directory,'state-b','b.sqlite3')};
   await Promise.all([legacy.releaseDir,legacy.stateDir,preview.releaseDir,preview.stateDir].map(dir=>mkdir(dir)));
   await writeFile(legacy.database, 'fixture, never read as a database');
   const plan = planCoexistence({legacy,preview});

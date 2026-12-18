@@ -50,7 +50,7 @@ function validateInstance(input, label) {
   const releaseDir = normalizedAbsolute(input.releaseDir, label + ' releaseDir');
   const stateDir = normalizedAbsolute(input.stateDir, label + ' stateDir');
   const database = normalizedAbsolute(input.database, label + ' database');
-  if (path.posix.dirname(database) !== stateDir || !/^[A-Za-z0-9_-]+\.sqlite$/.test(path.posix.basename(database)))
+  if (path.posix.dirname(database) !== stateDir || !/^[A-Za-z0-9_-]+\.sqlite3?$/.test(path.posix.basename(database)))
     throw new Error(label + ': SQLite database must be a direct child of its dedicated state directory');
   if (input.bind !== undefined && input.bind !== '127.0.0.1')
     throw new Error(label + ': a loopback bind is required');

@@ -1,7 +1,8 @@
 // This launcher never references the deployed host.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -95,7 +96,18 @@ async function stageAssets(source, directory, betaOrigin, privateHttpsStartup, d
   ].map(([name, bytes]) => writeFile(path.join(directory, name), bytes, { mode: 0o600, flag: 'wx' })));
 }
 
-export async function startCandidateLocalGateway({ assets, binary, port = 0, adminToken, saveDirectory, guestDirectory, betaOrigin, privateHttpsStartup=false,
+async function checkExecutablePin(file, expected) {
+  if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected))
+    throw new Error('Invalid candidate server executable pin');
+  const status=await lstat(file);
+  if (!status.isFile() || status.nlink!==1 || status.size<1 || status.size>128*1024*1024)
+    throw new Error('Candidate server executable must be one bounded regular file');
+  const bytes=await readFile(file);
+  if (bytes.length!==status.size || createHash('sha256').update(bytes).digest('hex')!==expected)
+    throw new Error('Candidate server executable SHA-256 mismatch');
+}
+
+export async function startCandidateLocalGateway({ assets, binary, binarySha256, port = 0, adminToken, saveDirectory, guestDirectory, betaOrigin, privateHttpsStartup=false,
   startupTimeoutMs=8000, publicAccess=process.env.FLORR_PUBLIC_MULTIPLAYER==='1' } = {}) {
   if (typeof publicAccess!=='boolean' || (publicAccess && (!guestDirectory || !betaOrigin)))
     throw new Error('Public multiplayer needs a dedicated guest directory and HTTPS origin');
@@ -118,6 +130,11 @@ export async function startCandidateLocalGateway({ assets, binary, port = 0, adm
   if (betaOrigin !== undefined &&
       (new URL(betaOrigin).protocol !== 'https:' || new URL(betaOrigin).origin !== betaOrigin))
     throw new Error('Expected one canonical HTTPS beta origin');
+  const executable=path.resolve(binary);
+  // Optional rehearsal pin for a dedicated release directory. It does not
+  // authorize a new public address and is not protection against concurrent
+  // privileged changes to the release tree.
+  if (binarySha256!==undefined) await checkExecutablePin(executable,binarySha256);
   const stage = await mkdtemp(path.join(tmpdir(), 'florr-candidate-loopback-'));
   let worker, exited, closed, lines;
   const close = () => closed ??= (async () => {
@@ -131,7 +148,8 @@ export async function startCandidateLocalGateway({ assets, binary, port = 0, adm
     const args = [root, stage, String(port)];
     if (saveDirectory) args.push(path.resolve(saveDirectory));
     if (guestDirectory) args.push(path.resolve(guestDirectory));
-    worker = spawn(path.resolve(binary), args, {
+    if (binarySha256!==undefined) await checkExecutablePin(executable,binarySha256);
+    worker = spawn(executable, args, {
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env,
     });
     exited = new Promise(resolve => {
