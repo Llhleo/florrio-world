@@ -48,6 +48,7 @@ inline world::CombatRules local_mechanic_rules(
   base.bubble_controls = true;
   base.precise_magic_petals = true;
   base.continuous_heal_readiness = true;
+  base.preserve_mounted_missile_health = true;
   return base;
 }
 

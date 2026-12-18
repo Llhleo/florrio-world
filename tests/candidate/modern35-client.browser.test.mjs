@@ -80,3 +80,7 @@ test('stock desktop/portrait modern guest and baseline desktop emit their own ex
   }
   assert.equal(explicitCounts,174);
 });
+
+test('mixed-version probe refuses any reply other than the synthetic CF identity before launch',async()=>{
+  await assert.rejects(inspectModernClient({syntheticCfIdentity:Buffer.alloc(19)}),/locally generated CF synthetic identity/);
+});

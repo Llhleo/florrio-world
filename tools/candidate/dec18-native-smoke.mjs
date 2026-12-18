@@ -1,5 +1,6 @@
-// A fresh, in-memory browser origin. No real network, game-server replies, saved
-// profiles, client rewrites, or CF-version protocol transforms are involved.
+// A fresh, in-memory browser origin. No real network, saved profiles, client
+// rewrites, or CF-version transformations. The optional negative control
+// can deliver exactly one repository-generated synthetic old-build frame.
 import { readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -18,17 +19,27 @@ export function verifyModernClient(js,wasm) {
     throw Error('Unrecognized '+key+' identity for '+modernClient.build);
 }
 const ORIGIN='http://localhost:17898';
+// Hash of the single, stock --bootstrap identity response. Never accept a
+// captured frame or test any real account, profile, or resume identity.
+const syntheticCfIdentitySha='bdf52d762736bf4db8d0875c36a151e122cfdf598730c37454dd4ba58dcef688';
 const shell=`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>*{margin:0}#canvas{position:fixed;inset:0;width:100vw;height:100vh}</style>
 <div id="preroll"></div><div id="xsolla-container" hidden><div id="xsolla-container2"><div id="xsolla-close"></div></div></div>
 <div id="status-container"><span id="loading">Loading</span><span id="unsupported" hidden>Unsupported</span><span id="errorDialog" hidden>Failed</span></div>
 <canvas id="canvas"></canvas><div id="textInputContainer"></div><script src="/bootstrap.js"></script><script src="/client.js"></script>`;
 const bootstrap=identity=>`window.cp6={};window.baseHref='/';window.versionHash='${identity.build}';
+window.sawConnecting=false;
 window.Module={canvas:document.getElementById('canvas'),locateFile:name=>'/'+name,onRuntimeInitialized(){window.booted=true},onAbort(){window.aborted=true}};
 const fill=CanvasRenderingContext2D.prototype.fillText;
 CanvasRenderingContext2D.prototype.fillText=function(text,x,y,...extra){const result=fill.call(this,text,x,y,...extra);
+if(text==='Connecting...')window.sawConnecting=true;
 if(text==='Play as guest'){const p=new DOMPoint(x,y).matrixTransform(this.getTransform());window.guest={x:p.x,y:p.y};}return result;};`;
-export async function inspectModernClient({directory,executablePath,portrait=false,baseline=false}) {
+export async function inspectModernClient({directory,executablePath,portrait=false,baseline=false,syntheticCfIdentity}) {
+  if(syntheticCfIdentity!==undefined &&
+      (!Buffer.isBuffer(syntheticCfIdentity)||syntheticCfIdentity.length!==19||
+       digest(syntheticCfIdentity)!==syntheticCfIdentitySha))
+    throw Error('Only the locally generated CF synthetic identity is accepted');
+  const fixture=syntheticCfIdentity!==undefined?Buffer.from(syntheticCfIdentity):null;
   const readBounded=(name,max)=>{
     const file=path.join(directory,name),stats=statSync(file);
     if(!stats.isFile()||stats.size<1||stats.size>max) throw Error('Invalid '+name+' size');
@@ -53,9 +64,9 @@ export async function inspectModernClient({directory,executablePath,portrait=fal
       if(u.origin!==ORIGIN||u.search||u.username||u.password||u.hash||route.request().method()!=='GET'||!match) return route.abort();
       return route.fulfill({contentType:match[0],body:match[1],headers:{'content-security-policy':csp}});
     });
-    // Consume only local fresh-guest output and discard it without echoing or
-    // persisting. The client cannot connect outward; no server version gate is changed.
-    let greeting;
+    // The only optional reply is a fixed synthetic identity, issued solely
+    // after matching the exact fresh anonymous hello for the input build.
+    let greeting, syntheticReply=null;
     await context.routeWebSocket('**/*',socket=>{
       if (['ws://world-latency.s.m28n.net/','wss://world-latency.s.m28n.net/'].includes(socket.url())) {
         seen.add('local latency fixture');
@@ -65,10 +76,18 @@ export async function inspectModernClient({directory,executablePath,portrait=fal
       if(!['ws://127.0.0.1:443/','ws://world-map-0.s.m28n.net/','wss://world-map-0.s.m28n.net/'].includes(socket.url())) return socket.close();
       seen.add('local socket fixture');
       socket.onMessage(msg=>{
-        if(greeting!==undefined) return;
+        if(greeting!==undefined) {
+          if(syntheticReply && syntheticReply.subsequentBinaryMessages<255 && Buffer.isBuffer(msg))
+            ++syntheticReply.subsequentBinaryMessages;
+          return;
+        }
         if(!Buffer.isBuffer(msg)) {greeting={matchesCurrentAnonymousBuild:false};return;}
         const expected=Buffer.from((baseline?'1-dbd70a553b6bda0a9a40426b3809296750122561':'1-d17d3240106b46a2fd738e7aede632c5f74ea624')+'\0\0'+identity.build+'\0','ascii');
         greeting={length:msg.length,matchesCurrentAnonymousBuild:msg[0]===48 && msg.length===expected.length+1 && msg.subarray(1).equals(expected),type:msg[0]};
+        if(greeting.matchesCurrentAnonymousBuild && fixture) {
+          syntheticReply={sent:true,subsequentBinaryMessages:0};
+          socket.send(fixture);
+        }
       });
     });
     const page=await context.newPage(),errors=[];
@@ -94,7 +113,20 @@ export async function inspectModernClient({directory,executablePath,portrait=fal
     });
     if(portrait)await page.touchscreen.tap(guest.x,guest.y); else await page.mouse.click(guest.x,guest.y);
     for(let i=0;i<100&&!greeting&&!errors.length;i++) await page.waitForTimeout(50);
+    if(syntheticReply) {
+      for(let i=0;i<100&&!errors.length;i++) {
+        const matched=await page.evaluate(()=>localStorage.getItem('cp6_player_id')==='cf-test-guest');
+        if(matched || syntheticReply.subsequentBinaryMessages>=3) break;
+        await page.waitForTimeout(50);
+      }
+      syntheticReply.identityState=await page.evaluate(()=>{
+        const id=localStorage.getItem('cp6_player_id');
+        return id==='cf-test-guest'?'synthetic':!id?'absent':'unexpected';
+      });
+      syntheticReply.sawConnecting=await page.evaluate(()=>window.sawConnecting);
+    }
     if(errors.length) throw Error('Native runtime errors: '+JSON.stringify(errors));
-    return {build:identity.build,portrait,syntheticRoutes:[...seen].sort(),guestTitle:true,greeting:greeting??null,catalog};
+    return {build:identity.build,portrait,syntheticRoutes:[...seen].sort(),guestTitle:true,greeting:greeting??null,catalog,
+      ...(fixture?{syntheticReply}:{} )};
   } finally {await browser.close();}
 }

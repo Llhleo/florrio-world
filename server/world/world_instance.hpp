@@ -93,6 +93,8 @@ struct CombatRules {
   bool precise_magic_petals{};
   // m28: native slot readiness gates the owner-only continuous healing effects.
   bool continuous_heal_readiness{};
+  // Mounted Hornet, Scorpion and Wasp shots keep previous damage on release.
+  bool preserve_mounted_missile_health{};
 };
 
 struct SpongeDamage {

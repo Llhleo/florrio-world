@@ -1,3 +1,4 @@
+#include "app/candidate/cf6185d2_mechanics.hpp"
 #include "sim/player_input.hpp"
 #include "world/garden_map.hpp"
 #include "world/world_catalog.hpp"
@@ -957,6 +958,48 @@ void hornet_prediction_and_recoil() {
       checked = true;
     }
     check(checked, "Hornet completes its recording-derived firing lifecycle");
+  }
+}
+
+// This covers the same re-used native entity, not a replacement projectile.
+void mounted_missile_release_keeps_health_only_on_m28() {
+  for (const auto mob_kind : {w::Mob::hornet, w::Mob::scorpion, w::Mob::wasp}) {
+    for (const bool modern : {false, true}) {
+      auto world = calibration_world();
+      if (modern)
+        world->set_combat_rules(florr::app::candidate::cf6185d2::local_mechanic_rules(
+            world->combat_rules()));
+      const auto flower = player(*world).body;
+      world->enqueue_loadout(player(*world).account, {});
+      world->profile(flower)->status.spawn_protected_until = 0;
+      world->profile(flower)->status.invulnerable_until = 100;
+      step(*world, 1);
+      const auto mob = world->spawn_mob_from_catalog(mob_kind, w::Rarity::legendary, {3400, 3000});
+      step(*world, 1);
+      const auto visible = world->visible_entities();
+      const auto found = std::ranges::find_if(visible, [&](const auto& shot) {
+        return shot.projectile_attached && shot.projectile_source == mob;
+      });
+      const std::string label = std::string(w::mob_sid(mob_kind)) + (modern ? " m28" : " legacy");
+      check(found != visible.end(), label + " creates a fresh mounted missile");
+      if (found == visible.end()) continue;
+      const auto id = found->id;
+      const double full = world->profile(id)->max_health;
+      check(full > 0 && world->profile(id)->health == full, label + " starts at its catalog HP");
+      world->profile(id)->health = full * .5;
+      bool released = false;
+      for (unsigned tick = 0; tick < 150 && !released; ++tick) {
+        world->bodies().find(flower)->position = {3000, 3000};
+        world->bodies().find(mob)->position = {3400, 3000};
+        step(*world, 1);
+        const auto* shot = world->profile(id);
+        if (!shot || shot->projectile_attached) continue;
+        released = true;
+        check(shot->max_health == full && shot->health == full * (modern ? .5 : 1),
+              label + " preserves expected health policy on the same flying missile");
+      }
+      check(released, label + " completed the actual launch");
+    }
   }
 }
 
@@ -2366,6 +2409,7 @@ int main() {
     buried_worm_does_not_attract_petals();
     hornet_tracks_flower_without_strafing();
     hornet_prediction_and_recoil();
+    mounted_missile_release_keeps_health_only_on_m28();
     dandelion_finite_spiral_and_death_burst();
     dandelion_seeds_take_contact_damage();
     garden_spider_weaving_and_speed();
