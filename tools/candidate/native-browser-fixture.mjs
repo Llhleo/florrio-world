@@ -12,7 +12,7 @@ import { adaptNativePreview, candidateIdentity, mapCandidateGuestUrl, verifyCand
 import { adaptCandidateDustDamage } from './native-dust-damage.mjs';
 
 const ORIGIN = 'http://localhost:17897';
-const mapLabels = Object.freeze({0:'Training Grounds',1:'Garden',2:'Desert',3:'Ocean',4:'Jungle',7:'Ant Hell',16:'Hel',17:'Sewers',19:'Factory',20:'Pyramid'});
+const mapLabels = Object.freeze({0:'Training Grounds',1:'Garden',2:'Desert',3:'Ocean',4:'Jungle',7:'Ant Hell',16:'Hel',17:'Sewers',19:'Factory',20:'Pyramid',21:'Crystal Room'});
 const shell = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;overflow:hidden}#canvas{position:fixed;inset:0;width:100vw;height:100vh}</style>
@@ -629,7 +629,7 @@ export async function runNativeBrowserFixture({ directory, executablePath, guest
 function authorityPipe(binary, sourceRoot, lifecycle = false, map = null, portalProfile = 'wild', pyramidPath) {
   const modes={wild:'--portal-stdio',isolated:'--portal-isolated-stdio',experienced:'--portal-experienced-stdio'};
   if(!Object.hasOwn(modes,portalProfile))throw Error('Unknown private portal test profile');
-  const mode=pyramidPath?'--pyramid-stdio':map?modes[portalProfile]:
+  const mode=pyramidPath?'--pyramid-stdio':map==='crystal_room'?'--crystal-room-stdio':map?modes[portalProfile]:
     lifecycle?'--lifecycle-stdio':'--stdio';
   const child = spawn(binary, pyramidPath ? [sourceRoot,mode,pyramidPath] : [sourceRoot,mode], {stdio:['pipe','pipe',map?'inherit':'ignore']});
   const lines = createInterface({input:child.stdout, crlfDelay:Infinity});
@@ -683,13 +683,13 @@ async function waitForNativePhase(read, label, failures, attempts = 150) {
   throw new Error(`Native candidate ${label} not observed: ${JSON.stringify(failures)}`);
 }
 
-// After the one setup outside the Desert gate, only native mouse controls and
+// After one setup outside an authored gate, only native mouse controls and
 // ordinary authority ticks are used. No actor repositioning or frame fixtures.
-async function runPyramidWalk(page,{arrival,stage,initial,tick,until,watching,errors,pyramidSeed}) {
+async function runClosedMapWalk(page,{arrival,stage,initial,tick,until,watching,errors,map,kind,mapSeed}) {
   const distance=(p,q)=>Math.hypot(...p.map((v,i)=>v-q[i]));
-  const trace=(...a)=>{if(process.env.PORTAL_TRACE) console.error('[Pyramid]',...a);};
-  if(arrival.mapSeed!==pyramidSeed || !arrival.returnGate || !arrival.wall) throw Error('Seed or real wall probe missing: '+JSON.stringify(arrival));
-  const acknowledged=await until(a=>a.transfers===1,'Pyramid native receipt not observed');
+  const trace=(...a)=>{if(process.env.PORTAL_TRACE) console.error('['+map+']',...a);};
+  if(arrival.mapSeed!==mapSeed || !arrival.returnGate || !arrival.wall) throw Error('Seed or real wall probe missing: '+JSON.stringify(arrival));
+  const acknowledged=await until(a=>a.transfers===1,map+' native receipt not observed');
   const [dx,dy,wx,wy]=arrival.wall;
   const gate=arrival.returnGate, stopAt=[wx,wy];
   trace('arrived',acknowledged.position,gate,stopAt);
@@ -717,7 +717,7 @@ async function runPyramidWalk(page,{arrival,stage,initial,tick,until,watching,er
   for(let i=0;i<130;i++){
     await steer([dx,dy]);
     current=await tick();
-    if(current.map!=='pyramid') throw Error('Left the maze during the wall test');
+    if(current.map!==map) throw Error('Left the map during the wall test');
     const step=distance(current.position,previous);
     // The mouse may move a few pixels along the wall before settling.
     // Check the swept contact coordinate across the wall, not parallel to it.
@@ -729,7 +729,7 @@ async function runPyramidWalk(page,{arrival,stage,initial,tick,until,watching,er
   }
   if(!reached)throw Error('No native movement into a real wall: '+JSON.stringify({current,stopAt}));
   await steer([0,0],0);
-  const atWall=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,20,pyramidSeed));
+  const atWall=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,kind,mapSeed));
   if (distance([atWall.playerPosition.x,atWall.playerPosition.y],reached.position)>6)
     throw Error('Painted and simulated wall positions disagreed');
   let home;
@@ -739,15 +739,20 @@ async function runPyramidWalk(page,{arrival,stage,initial,tick,until,watching,er
     await steer(delta,m<89?0:Math.min(320,1.3*m),m<=96);
     current=await tick();
     if((i%10)===0) trace('return',i,current.position,current.map);
-    if(current.map==='desert'){home=current;break;}
+    if(current.map===stage.map){home=current;break;}
   }
+  // The authored Crystal Room directs the return to the Garden entrance
+  // object itself. The ordinary authority reserves a free landing outside
+  // its trigger, not necessarily within the trigger's 96-unit radius.
+  const homeLimit=map==='crystal_room'?260:96;
   if(!home || home.life===arrival.life || home.life===stage.life || !home.alive ||
-      distance(home.position,stage.entrance)>96)throw Error('Native return route failed: '+JSON.stringify(current));
+      distance(home.position,stage.entrance)>homeLimit)throw Error('Native return route failed: '+JSON.stringify(current));
   await page.mouse.move(640,450);
-  const homeScene=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,2,1));
-  const confirmed=await until(a=>a.transfers===2,'Desert native receipt not observed');
+  const homeKind=stage.map==='desert'?2:1;
+  const homeScene=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,homeKind,1));
+  const confirmed=await until(a=>a.transfers===2,stage.map+' native receipt not observed');
   for(let i=0;i<22;i++) await tick();
-  if(initial.current.map!=='desert' || initial.current.life!==confirmed.life) throw Error('Bounce-back after return');
+  if(initial.current.map!==stage.map || initial.current.life!==confirmed.life) throw Error('Bounce-back after return');
   return {arrival,reached,home,homeScene,atWall,bodyPixels:body.pixels,
     confirmed,wallPosition:stopAt,movedDistance:distance(reached.position,arrival.position)};
 }
@@ -764,10 +769,12 @@ export async function runNativeReconnectFixture(options) {
 
 async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false, portalProfile='wild',mummyEncounter=false,pyramidPath,pyramidSeed}, lifecycle) {
   if ((manaEncounter && !onEncounter) || (onEncounter && (!lifecycle || map || typeof onEncounter!=='function'))) throw new Error('Invalid local encounter proof');
-  const mapKinds={desert:2,ocean:3,jungle:4,sewers:17,ant_hell:7,factory:19,pyramid:20};
+  const mapKinds={desert:2,ocean:3,jungle:4,sewers:17,ant_hell:7,factory:19,pyramid:20,crystal_room:21};
   if (map && (!lifecycle || !Object.hasOwn(mapKinds,map))) throw new Error('Unsupported portal trial');
   if ((map==='pyramid')!==!!pyramidPath || (pyramidPath && (!Number.isInteger(pyramidSeed) || pyramidSeed<0 || pyramidSeed>0xffffffff || pyramidSeed===1)))
     throw new Error('Expected a non-default pinned Pyramid fixture seed');
+  const crystal=map==='crystal_room';
+  if(crystal && portalProfile!=='isolated') throw Error('Crystal Room requires the private isolated trial');
   const originMap=pyramidPath?'desert':'garden';
   let kind=pyramidPath?2:1;
   const js = readFileSync(path.join(directory,'client.js'));
@@ -931,6 +938,12 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
             if(!origin)throw Error('Could not uniquely locate the Garden flower for edge steering');
             const reach=arrival.inside?0:Math.min(240,m*1.25);
             await page.mouse.move(Math.max(1,Math.min(1278,origin.x+reach*x/m)),Math.max(1,Math.min(898,origin.y+reach*y/m)));
+          } else if (crystal) {
+            // Garden #267 is far from the camera clamp. Once the native
+            // character is centered and inside, stop driving input during
+            // the real portal spin rather than chasing its fading pixels.
+            const reach=arrival.inside?0:Math.min(240,m*1.25);
+            await page.mouse.move(640+reach*x/m,450+reach*y/m);
           } else await page.mouse.move(640+360*x/m,450+360*y/m);
           arrival=await tick();
           if (arrival.inside && !inside) inside=arrival;
@@ -953,8 +966,8 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
           try {return await work();} finally {clearInterval(timer);await pending;}
         };
         const destination=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,kind,pyramidSeed??1));
-        if (pyramidPath) {
-          const study=await runPyramidWalk(page,{arrival,stage,initial,tick,until,watching,errors,pyramidSeed});
+        if (pyramidPath || crystal) {
+          const study=await runClosedMapWalk(page,{arrival,stage,initial,tick,until,watching,errors,map,kind,mapSeed:pyramidSeed??1});
           return {greetingKinds,mapSockets,connections:connections.filter(r=>r.open).length,errors,
             continuedNetworkRequests:[...requestEvents].filter(req=>!intercepted.has(req)).length,
             firstScene:firstScene.scene,destination,...study};

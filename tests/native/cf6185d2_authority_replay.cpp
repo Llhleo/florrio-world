@@ -105,7 +105,7 @@ void check_gate() {
 
 // A private pipe for browser proof only (no listener, no external credentials,
 // bounded input). A single process stays alive across synthetic socket changes.
-void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,bool route=false,bool isolated_portal=false,bool pyramid_trial=false) {
+void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,bool route=false,bool isolated_portal=false,bool pyramid_trial=false,bool crystal_trial=false) {
   candidate_test::PortalTrial portal;
   LocalProofSession session(garden,lifecycle);
   bool encountered=false;
@@ -126,7 +126,7 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
     } else if (command=="CLOSE" && !(in>>trailing)) {
       session.close(connection);
     } else if (route && command=="STAGE" && session.active() && (in>>payload) && !(in>>trailing)) {
-      portal.stage(garden,payload,pyramid_trial);
+      portal.stage(garden,payload,pyramid_trial,crystal_trial);
       // Empty scenes are initialized lazily. Apply the queued empty fixture
       // BEFORE the transfer so its staging reset cannot move an arriving actor.
       if (isolated_portal) {
@@ -136,7 +136,7 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
         destination->step(.05);
       }
       replies=session.advance();
-    } else if (route && !pyramid_trial && (command=="TARGET" || command=="MUMMY") && session.active() && !(in>>trailing)) {
+    } else if (route && !pyramid_trial && !crystal_trial && (command=="TARGET" || command=="MUMMY") && session.active() && !(in>>trailing)) {
       portal.spawn(garden,command=="MUMMY");
       replies=session.advance();
     } else if (lifecycle && !route && command=="MANA-ENCOUNTER" && !encountered && !(in>>trailing)) {
@@ -180,16 +180,19 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
                 << "],\"life\":" << actor.life.value();
       if (route) {
         portal.dump(garden,std::cout);
-        if (pyramid_trial) {
+        if (pyramid_trial || crystal_trial) {
           const auto& m=garden.world().map();
           const auto& ops=garden.shared_world()->router->operations();
           std::cout << ",\"mapSeed\":" << m.region_seed()
                     << ",\"transfers\":" << std::count_if(ops.begin(),ops.end(),
                          [](const auto& x){return x.second.phase==app::TransferPhase::completed;});
-          if (m.map_id()=="pyramid" && !m.warps().empty()) {
-            const auto& gate=m.warps().front();
+          if ((m.map_id()=="pyramid" || m.map_id()=="crystal_room") && !m.warps().empty()) {
+            const auto it=std::ranges::find_if(m.warps(),[](const auto& warp){return warp.kind=="warp";});
+            if (it==m.warps().end()) throw std::runtime_error("No compiled return warp");
+            const auto& gate=*it;
             std::cout << ",\"returnGate\":[" << gate.position.x << ',' << gate.position.y << ']';
-            if (gate.contains(actor.position)) {
+            if (gate.contains(actor.position) ||
+                (crystal_trial && (actor.position-core::Vec2{1536,2304}).length()<60)) {
               // Find a traversable approach to a real internal wall (not a world bound).
               for (const auto d:std::array<core::Vec2,3>{{{1,0},{-1,0},{0,-1}}}) {
                 const auto stop=m.resolve_move(actor.position,d*1024,actor.collision_radius);
@@ -290,6 +293,7 @@ int main(int argc,char** argv) {
     unsigned after_frame_count=0;
     unsigned ready_sequence=5;
     const bool pyramid_trial=mode=="--pyramid-stdio";
+    const bool crystal_trial=mode=="--crystal-room-stdio";
     if (pyramid_trial && argc!=4) throw std::invalid_argument("Missing disposable seed fixture");
     if (argc==4 && !pyramid_trial) {
       unsigned arg{};
@@ -303,9 +307,24 @@ int main(int argc,char** argv) {
     }
     const bool experienced=mode=="--portal-experienced-stdio";
     const bool wild_portal=mode=="--portal-stdio" || experienced;
-    const bool isolated_portal=mode=="--portal-isolated-stdio" || pyramid_trial;
+    const bool isolated_portal=mode=="--portal-isolated-stdio" || pyramid_trial || crystal_trial;
     candidate_test::GardenAuthority garden(argv[1],mode=="--clock-check" || wild_portal,
                                          wild_portal || isolated_portal);
+    if (crystal_trial) {
+      // The authored route remains disabled in the normal map index and is
+      // only registered in this single-guest test pipe. No eligibility,
+      // instancing, PvP or Crystal-boss rule is modeled by this fixture.
+      auto& router=*garden.shared_world()->router;
+      if (router.maps().contains("crystal_room") || router.find_world("crystal_room"))
+        throw std::logic_error("Crystal Room must remain disabled in ordinary play");
+      auto room=std::make_shared<const world::GardenMap>(world::GardenMap::load(
+          std::filesystem::path(argv[1])/"data/maps/world/crystal_room.compiled.json",
+          "58c0052a4a79c78cff4c09f042f9c3f0874bd030690dfd0e392ff55e25eb2e72"));
+      if (room->map_id()!="crystal_room" || room->collision_shapes().size()!=20 ||
+          room->warps().size()!=2)
+        throw std::invalid_argument("Unexpected authored Crystal Room fixture");
+      router.register_map(std::move(room));
+    }
     if (pyramid_trial) {
       // Test executable only: no production initialization, static route, or public API.
       const auto text=core::read_text_file(argv[3],1024*1024);
@@ -335,7 +354,7 @@ int main(int argc,char** argv) {
     } else if (mode == "--move") {
       report_move(garden,std::cin,after_frame_count);
     } else if (wild_portal || isolated_portal) {
-      stdio_session(garden,true,true,isolated_portal,pyramid_trial);
+      stdio_session(garden,true,true,isolated_portal,pyramid_trial,crystal_trial);
     } else if (mode == "--stdio" || mode == "--lifecycle-stdio") {
       stdio_session(garden,mode=="--lifecycle-stdio");
     } else if (mode == "--session-check" || mode=="--clock-check") {

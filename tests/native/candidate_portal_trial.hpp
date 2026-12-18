@@ -23,11 +23,12 @@ struct PortalTrial {
   bool entered{},transferred{};
   unsigned dwell{};
 
-  void stage(GardenAuthority& garden,std::string_view name,bool pyramid_trial=false) {
+  void stage(GardenAuthority& garden,std::string_view name,bool pyramid_trial=false,bool crystal_trial=false) {
     if (source || !garden.player() || !garden.player()->alive)
       throw std::invalid_argument("No new approach allowed");
     if (pyramid_trial && name!="pyramid") throw std::invalid_argument("Expected a Pyramid approach");
-    if (pyramid_trial) species=world::Mob::none;
+    if (crystal_trial && name!="crystal_room") throw std::invalid_argument("Expected a Crystal Room approach");
+    if (pyramid_trial || crystal_trial) species=world::Mob::none;
     else if (name=="desert") species=world::Mob::cactus;
     else if (name=="ocean") species=world::Mob::starfish;
     else if (name=="jungle") species=world::Mob::leafbug;

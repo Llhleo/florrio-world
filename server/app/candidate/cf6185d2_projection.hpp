@@ -29,9 +29,10 @@ class WorldProjection {
   // 4524880, not against the alphabetical embedded-file table. Encoding a
   // supported visual region does not enable a route in the world router.
   WorldProjection& region(std::uint32_t handle, std::string_view map_id, std::uint32_t seed = 1) {
-    constexpr std::array<std::pair<std::string_view, unsigned>, 10> kinds{{
+    constexpr std::array<std::pair<std::string_view, unsigned>, 11> kinds{{
         {"training_grounds", 0}, {"garden", 1}, {"desert", 2}, {"ocean", 3},
-        {"jungle", 4}, {"ant_hell", 7}, {"hel", 16}, {"sewers", 17}, {"factory", 19}, {"pyramid", 20}}};
+        {"jungle", 4}, {"ant_hell", 7}, {"hel", 16}, {"sewers", 17}, {"factory", 19},
+        {"pyramid", 20}, {"crystal_room", 21}}};
     const auto match = std::find_if(kinds.begin(), kinds.end(),
                                     [&](const auto& item) { return item.first == map_id; });
     if (match == kinds.end()) throw std::invalid_argument("Unknown candidate map");
