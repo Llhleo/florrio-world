@@ -327,6 +327,10 @@ void restart_after_death(const fs::path& root,const fs::path& state) {
           !garden.player() && (!run || save.actor()->dead()==(run==1)),
           "A socket opening changed the actor or consumed a death before Ready");
     check(send(Writer{}.varuint(5).varuint(104).u8(1))==1,"No restarted Ready");
+    // This fixture measures the cooldown *after* a real successful save,
+    // so first let the newly equipped Second Chance arm on the game clock.
+    // Do not advance on reconnect: that would mask a lost cooldown.
+    if (!run) for (int i=0;i<201;++i) (void)consume(session.advance());
     const auto fresh=garden.player().value();
     auto& world=garden.world();
     auto* body=world.profile(fresh.id);
