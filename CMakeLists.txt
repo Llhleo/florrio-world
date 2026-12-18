@@ -190,6 +190,9 @@ if(BUILD_TESTING)
 
   add_executable(world_m28_modern_progress_test tests/native/m28_modern_progress_test.cpp)
   target_link_libraries(world_m28_modern_progress_test PRIVATE world_server)
+  target_compile_definitions(
+    world_m28_modern_progress_test PRIVATE WORLD_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+  )
   add_test(NAME world_m28_modern_progress COMMAND world_m28_modern_progress_test)
 
   add_executable(world_cf6185d2_combat_replay tests/native/cf6185d2_combat_replay.cpp)

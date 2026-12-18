@@ -1,5 +1,6 @@
 #include "app/candidate/cf6185d2_local_save.hpp"
 #include "app/candidate/modern_progress_store.hpp"
+#include "world/garden_map.hpp"
 
 #include <barrier>
 #include <chrono>
@@ -217,6 +218,115 @@ void scarab_pickup_rehearsal(const fs::path& root) {
   }
   check(contents(cf)==original, "Isolated trial events modified v1 source");
 }
+void selected_pickup_boundary(const fs::path& root) {
+  const auto source = private_dir(root / "keyed-crystal-v1");
+  const auto target = root / "keyed-crystal-v2";
+  {
+    candidate::LocalPreviewSave v1(source);
+    (void)v1.authorize("");
+    v1.record_progress({});
+  }
+  const auto original = contents(source / modern::Store::cf_filename);
+  modern::Store::migrate_copy(opt_in, source, target);
+  constexpr modern::SelectedCrystalDrop normal{"trial-epoch:1:drop:7",120,0,1};
+  constexpr modern::SelectedCrystalDrop golden{"trial-epoch:1:drop:8",120,8,10};
+  constexpr modern::SelectedCrystalDrop wrong_kind{"trial-epoch:1:drop:8",119,8,10};
+  constexpr modern::SelectedCrystalDrop wrong_rank{"trial-epoch:1:drop:8",120,7,10};
+  constexpr modern::SelectedCrystalDrop merged{"trial-epoch:1:drop:8",120,8,11};
+  constexpr modern::SelectedCrystalDrop wrong_key{"trial-epoch:1:drop:80",120,8,10};
+  {
+    modern::Store isolated(opt_in, target);
+    check(isolated.record_scarab_defeat(1,85,2) && isolated.record_scarab_defeat(2,86,7) &&
+          isolated.record_scarab_defeat(3,86,7), "Keyed fixture lacks credited defeats");
+    rejects([&]{ isolated.stage_selected_crystal_drop(2,wrong_kind); }, "Fossil was accepted as Crystal");
+    rejects([&]{ isolated.stage_selected_crystal_drop(2,merged); }, "Unproved merged stack accepted");
+    rejects([&]{ isolated.stage_selected_crystal_drop(2,{std::string_view("bad\0",4),120,0,10}); }, "NUL in receipt key accepted");
+    check(isolated.stage_selected_crystal_drop(1,normal) && isolated.stage_selected_crystal_drop(2,golden),
+          "Matching keyed outcomes not selected");
+    check(!isolated.stage_selected_crystal_drop(2,golden), "Exact retry reissued selection");
+    rejects([&]{ isolated.stage_selected_crystal_drop(3,golden); }, "One world key bound to two encounters");
+    rejects([&]{ isolated.stage_crystal_drop(2,8); }, "Unkeyed API recognized an authoritative selection");
+    rejects([&]{ isolated.collect_crystal_drop(2); }, "Unkeyed API bypassed pickup evidence");
+    for (const auto& invalid : {wrong_kind,wrong_rank,merged,wrong_key})
+      rejects([&]{ isolated.collect_selected_crystal_drop(2,invalid); }, "Mismatching pickup evidence accepted");
+    check(isolated.read()->crystal(8)==0, "Failed claims advanced inventory");
+    check(isolated.collect_selected_crystal_drop(1,normal), "Matching normal stack was not collected");
+  }
+  {
+    modern::Store reopened(opt_in, target);
+    check(!reopened.collect_selected_crystal_drop(1,normal), "Reopen reissued a spent world key");
+    check(reopened.collect_selected_crystal_drop(2,golden), "Reopen lost uncollected key");
+    check(!reopened.collect_selected_crystal_drop(2,golden), "Reopened golden stack counted twice");
+    auto p = reopened.read().value();
+    check(p.crystal(0)==1 && p.crystal(8)==10, "Authoritative quantity or rank changed");
+    check(reopened.stage_crystal_drop(3,8), "Unkeyed offline test selection stopped working");
+    rejects([&]{ reopened.stage_selected_crystal_drop(3,wrong_key); }, "Unkeyed selection retrofitted a key");
+    rejects([&]{ reopened.collect_selected_crystal_drop(3,wrong_key); }, "No bound key was required");
+  }
+  check(contents(source / modern::Store::cf_filename)==original, "Keyed probe changed source save");
+}
+
+void legacy_world_pickup_refused_as_crystal(const fs::path& root) {
+  namespace w = florr::world;
+  namespace core = florr::core;
+  constexpr auto owner = core::AccountId(1);
+  constexpr auto connection = core::ConnectionId(1);
+  const auto source = private_dir(root / "world-key-v1");
+  const auto target = root / "world-key-v2";
+  {
+    candidate::LocalPreviewSave v1(source);
+    (void)v1.authorize("");
+    v1.record_progress({});
+  }
+  modern::Store::migrate_copy(opt_in, source, target);
+  modern::Store rehearsal(opt_in, target);
+  check(rehearsal.record_scarab_defeat(1,85,0), "Isolated test encounter absent");
+  const std::string checkout = WORLD_SOURCE_ROOT;
+  const auto data = std::make_shared<const w::WorldCatalog>(w::WorldCatalog::load(checkout + "/data/catalog/catalog.json"));
+  w::WorldInstance world(core::WorldInstanceId(1),
+      w::GardenMap::load(checkout + "/data/maps/garden.compiled.json"), 42, data);
+  world.set_drop_epoch("modern35-key-test");
+  world.enqueue_join(owner, connection);
+  world.enqueue_fixture("empty");
+  world.step(.05);
+  const auto* player = world.players().find_account(owner);
+  check(player && world.bodies().find(player->body), "Test actor did not enter real Garden authority");
+  const auto life = player->life;
+  const auto position = world.bodies().find(player->body)->position;
+
+  bool credited_rock = false, control_pickup = false;
+  world.set_mob_defeat_handler([&](const w::MobDefeat& event) {
+    credited_rock = event.account==owner && event.kind==w::Mob::rock &&
+                    event.key.starts_with("modern35-key-test:1:defeat:");
+    return true;
+  });
+  world.set_pickup_handler([&](auto account, const w::DroppedItem& drop) {
+    if (account!=owner || drop.owner!=life || drop.kind!=w::Petal::rock || drop.count!=1 ||
+        !drop.key.starts_with("modern35-key-test:1:drop:")) return false;
+    const modern::SelectedCrystalDrop observed{drop.key,w::client_petal(drop.kind),w::client_rarity(drop.rarity),drop.count};
+    try {
+      (void)rehearsal.stage_selected_crystal_drop(1,observed);
+    } catch (const std::invalid_argument&) {
+      control_pickup = true;
+      return true;  // Normal Rock can be consumed by this test fixture only.
+    }
+    return false;
+  });
+  const auto rock=world.spawn_mob(w::Mob::rock,position+core::Vec2{45,0},35,30);
+  world.step(.05);
+  check(!world.bodies().find(rock) && world.drops().size()==1, "Real combat did not spawn the control Rock card");
+  for (std::uint32_t seq=1; seq<=100 && !control_pickup; ++seq) {
+    check(world.enqueue_input(connection,life,{seq,florr::sim::input_baseline_bit,0,100,255,1}),
+          "Approach input was rejected");
+    world.step(.05);
+  }
+  check(credited_rock && control_pickup && world.drops().empty(),
+        "Real authority did not issue defeat/proximity pickup or allowed Rock to act as Crystal");
+  const auto saved = rehearsal.read();
+  check(saved && std::ranges::all_of(saved->inventory,[](auto n){ return n==0; }),
+        "A real legacy pickup populated copied Crystal inventory");
+}
+
 void empty_and_earliest_profiles(const fs::path& root) {
   const auto fresh = private_dir(root / "real-fresh-cf");
   { candidate::LocalPreviewSave unused(fresh); }
@@ -288,9 +398,11 @@ int main() try {
   Scratch tmp;
   genuine_profile_copy(tmp.path);
   scarab_pickup_rehearsal(tmp.path);
+  selected_pickup_boundary(tmp.path);
+  legacy_world_pickup_refused_as_crystal(tmp.path);
   empty_and_earliest_profiles(tmp.path);
   failures_leave_original_readable(tmp.path);
-  std::cout << "M28 progress: genuine CF copy, fresh/oldest schema, Scarab defeat/selection, Crystal 1/10 pickup, replay, concurrency, fault rollback and source isolation passed\n";
+  std::cout << "M28 progress: genuine CF copy, fresh/oldest schema, Scarab defeat/selection, Crystal 1/10 pickup, world-key validation, replay, fault rollback and source isolation passed\n";
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
   return 1;

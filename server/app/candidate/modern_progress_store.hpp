@@ -65,6 +65,14 @@ struct Progress {
 // existing verified snapshot, with a fresh destination under a private parent.
 enum class OptIn { isolated_candidate_copy };
 
+// Server-side payload, never a client request. The copied trial accepts only
+// a selected individual world-drop key, not a merged stack or a guessed roll.
+struct SelectedCrystalDrop {
+  std::string_view key;
+  unsigned item, rank;
+  std::uint64_t count;
+};
+
 class Store {
  public:
   static constexpr std::string_view filename = "m28-modern-preview.sqlite3";
@@ -181,39 +189,25 @@ class Store {
   // An explicitly selected eligible trial outcome, separate from defeat.
   // No drop probability, rank roll, world location or ownership is inferred.
   bool stage_crystal_drop(std::int64_t event, unsigned shard_rank) {
-    if (shard_rank >= Progress::crystal_ranks) throw std::invalid_argument("Unsupported trial Crystal rank");
-    return trial_transaction(event, [&] {
-      const auto row = trial_receipt(event);
-      if (!row) throw std::invalid_argument("Unknown trial encounter");
-      if (row->shard_rank) {
-        if (*row->shard_rank != static_cast<int>(shard_rank)) throw std::invalid_argument("Conflicting trial drop");
-        return false;
-      }
-      auto update = statement(db_, "UPDATE m28_scarab_trial SET shard_rank=?2 WHERE id=?1");
-      bind_number(update, 1, event);
-      bind_number(update, 2, shard_rank);
-      check_done(update);
-      return true;
-    });
+    return stage(event, shard_rank, nullptr);
   }
 
   bool collect_crystal_drop(std::int64_t event) {
-    return trial_transaction(event, [&] {
-      const auto row = trial_receipt(event);
-      if (!row || !row->shard_rank) throw std::invalid_argument("No selected trial drop");
-      if (row->collected) return false;
-      auto progress = read();
-      if (!progress) throw std::runtime_error("Trial requires initialized copied progress");
-      auto& owned = progress->crystal(static_cast<unsigned>(*row->shard_rank));
-      const unsigned amount = row->species == 85 ? 1U : 10U; // Pinned catalog cases, not guaranteed rolls.
-      if (owned > PreviewProgress::max_owned - amount) throw std::overflow_error("Crystal stack exceeds inventory cap");
-      owned += amount;
-      persist(db_, *progress);
-      auto update = statement(db_, "UPDATE m28_scarab_trial SET collected=1 WHERE id=?1");
-      bind_number(update, 1, event);
-      check_done(update);
-      return true;
-    });
+    return collect(event, nullptr);
+  }
+
+  // Called only after an authority has linked an individual selected drop to
+  // its encounter. These checks do not establish the link or select a reward.
+  bool stage_selected_crystal_drop(std::int64_t event, const SelectedCrystalDrop& item) {
+    validate_selected(item);
+    return stage(event, item.rank, &item);
+  }
+
+  // Exact replays return false, meaning the same pickup was already committed.
+  // An authority may remove the drop on either result, but not on exception.
+  bool collect_selected_crystal_drop(std::int64_t event, const SelectedCrystalDrop& item) {
+    validate_selected(item);
+    return collect(event, &item);
   }
 
  private:
@@ -230,6 +224,96 @@ class Store {
     std::optional<int> shard_rank;
     bool collected;
   };
+
+  struct WorldBinding {
+    std::string key;
+    unsigned count;
+  };
+
+  static unsigned catalog_count(int species) { return species == 85 ? 1U : 10U; }
+
+  static void validate_selected(const SelectedCrystalDrop& item) {
+    if (item.item != 120 || item.rank >= Progress::crystal_ranks || item.key.empty() ||
+        item.key.size() > 256 || !std::ranges::all_of(item.key, [](unsigned char c) { return c >= 33 && c <= 126; }))
+      throw std::invalid_argument("Invalid selected Crystal pickup evidence");
+  }
+
+  auto binding(std::int64_t event) const -> std::optional<WorldBinding> {
+    auto row = statement(db_, "SELECT world_key,quantity FROM m28_crystal_world_binding WHERE encounter=?1");
+    bind_number(row, 1, event);
+    const auto status = sqlite3_step(row.get());
+    if (status == SQLITE_DONE) return {};
+    if (status != SQLITE_ROW || sqlite3_column_type(row.get(), 0) != SQLITE_TEXT ||
+        sqlite3_column_type(row.get(), 1) != SQLITE_INTEGER)
+      throw std::runtime_error("Unreadable copied-world pickup binding");
+    const auto* key = sqlite3_column_text(row.get(), 0);
+    const auto length = sqlite3_column_bytes(row.get(), 0);
+    const auto count = sqlite3_column_int(row.get(), 1);
+    if (!key || length < 1 || length > 256 || (count != 1 && count != 10))
+      throw std::runtime_error("Invalid copied-world pickup binding");
+    WorldBinding result{std::string(reinterpret_cast<const char*>(key), static_cast<std::size_t>(length)),
+                        static_cast<unsigned>(count)};
+    check_done(row);
+    return result;
+  }
+
+  static void expect_binding(const std::optional<WorldBinding>& linked, const SelectedCrystalDrop* item) {
+    if (linked.has_value() != (item != nullptr) ||
+        (item && (linked->key != item->key || linked->count != item->count)))
+      throw std::invalid_argument("World pickup does not match the selected receipt");
+  }
+
+  bool stage(std::int64_t event, unsigned shard_rank, const SelectedCrystalDrop* item) {
+    if (shard_rank >= Progress::crystal_ranks) throw std::invalid_argument("Unsupported trial Crystal rank");
+    return trial_transaction(event, [&] {
+      const auto row = trial_receipt(event);
+      if (!row) throw std::invalid_argument("Unknown trial encounter");
+      if (row->shard_rank) {
+        expect_binding(binding(event), item);
+        if (*row->shard_rank != static_cast<int>(shard_rank)) throw std::invalid_argument("Conflicting trial drop");
+        return false;
+      }
+      if (item && item->count != catalog_count(row->species))
+        throw std::invalid_argument("Selected stack does not match the rehearsed catalog case");
+      auto update = statement(db_, "UPDATE m28_scarab_trial SET shard_rank=?2 WHERE id=?1");
+      bind_number(update, 1, event);
+      bind_number(update, 2, shard_rank);
+      check_done(update);
+      if (item) {
+        auto insert = statement(db_, "INSERT INTO m28_crystal_world_binding(encounter,world_key,quantity) VALUES(?1,?2,?3)");
+        bind_number(insert, 1, event);
+        if (sqlite3_bind_text(insert.get(), 2, item->key.data(), static_cast<int>(item->key.size()),
+                              SQLITE_TRANSIENT) != SQLITE_OK)
+          throw std::runtime_error("Cannot bind selected world drop key");
+        bind_number(insert, 3, static_cast<std::int64_t>(item->count));
+        check_done(insert);
+      }
+      return true;
+    });
+  }
+
+  bool collect(std::int64_t event, const SelectedCrystalDrop* item) {
+    return trial_transaction(event, [&] {
+      const auto row = trial_receipt(event);
+      if (!row || !row->shard_rank) throw std::invalid_argument("No selected trial drop");
+      const auto linked = binding(event);
+      expect_binding(linked, item);
+      if (item && item->rank != static_cast<unsigned>(*row->shard_rank))
+        throw std::invalid_argument("World pickup rank does not match the selected receipt");
+      if (row->collected) return false;
+      auto progress = read();
+      if (!progress) throw std::runtime_error("Trial requires initialized copied progress");
+      auto& owned = progress->crystal(static_cast<unsigned>(*row->shard_rank));
+      const unsigned amount = linked ? linked->count : catalog_count(row->species);
+      if (owned > PreviewProgress::max_owned - amount) throw std::overflow_error("Crystal stack exceeds inventory cap");
+      owned += amount;
+      persist(db_, *progress);
+      auto update = statement(db_, "UPDATE m28_scarab_trial SET collected=1 WHERE id=?1");
+      bind_number(update, 1, event);
+      check_done(update);
+      return true;
+    });
+  }
 
   static void bind_number(const Statement& stmt, int field, std::int64_t n) {
     if (sqlite3_bind_int64(stmt.get(), field, n) != SQLITE_OK)
@@ -267,6 +351,10 @@ class Store {
                 "gallery_rank INTEGER NOT NULL CHECK(gallery_rank BETWEEN 0 AND 7),"
                 "shard_rank INTEGER CHECK(shard_rank BETWEEN 0 AND 8),"
                 "collected INTEGER NOT NULL DEFAULT 0 CHECK(collected IN(0,1) AND (collected=0 OR shard_rank IS NOT NULL))) STRICT");
+      exec(db_, "CREATE TABLE IF NOT EXISTS m28_crystal_world_binding("
+                "encounter INTEGER PRIMARY KEY REFERENCES m28_scarab_trial(id) ON DELETE CASCADE,"
+                "world_key TEXT NOT NULL UNIQUE CHECK(length(world_key) BETWEEN 1 AND 256),"
+                "quantity INTEGER NOT NULL CHECK(quantity IN(1,10))) STRICT");
       const bool changed = action();
       exec(db_, "COMMIT");
       return changed;

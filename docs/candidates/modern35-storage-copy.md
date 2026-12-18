@@ -47,3 +47,26 @@ retries concurrently through two connections, reopens both formats, and checks
 isolation between two copies. Remaining gates: assign encounters from an
 authoritative in-world event, validate claimant eligibility, official rolls and
 true stock-client pickup/relog/Gallery display before any activation.
+
+### Selected-world-card boundary
+
+The optional copied-store API also accepts a server-selected card with its
+durable world drop key, observed item ID, rank and quantity. The explicit
+staging call binds one key to one credited trial encounter in the same SQLite
+transaction. The subsequent pickup must match key, **item #120**, rank and
+quantity exactly, including after a restart. The world key cannot be reused
+for another encounter in that copied save. Unkeyed rehearsal calls cannot
+claim a world-bound card. A replay of the exact completed operation means it
+was already settled; rejection or I/O failure must leave the card in-world.
+
+This covers distinct observed quantities of 1 and 10 only. A changed count
+(e.g. 11 after merging) is rejected rather than interpreted as one of them.
+The native test drives real Rock death and proximity pickup in Garden, and
+shows that the resulting valid legacy drop key cannot become Crystal credit.
+Successful #120 cases still use explicit synthetic card evidence; the
+unchanged game catalog and live gameplay projection cannot produce these
+new IDs. A future matched-build authority must supply the stable encounter-to-
+drop relationship **before any merge**, genuine claimant ownership and its
+actual roll/rank outcome. The currently independent defeat and drop keys
+alone do not establish that relationship. No gateway or deployment uses this
+helper.
