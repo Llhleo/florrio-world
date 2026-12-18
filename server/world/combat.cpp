@@ -371,8 +371,8 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
           health_multiplier;
       const double previous_maximum = value->max_health;
       value->max_health = maximum;
-      // Cactus/Soil growth preserves the flower's health percentage.
-      if (previous_maximum > 0 && maximum > previous_maximum && value->health > 0) {
+      // Changes to maximum health preserve the living flower's health percentage.
+      if (previous_maximum > 0 && maximum != previous_maximum && value->health > 0) {
         value->health *= maximum / previous_maximum;
       }
       value->health = std::clamp(value->health, 0.0, maximum);

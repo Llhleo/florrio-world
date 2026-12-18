@@ -762,6 +762,11 @@ void live_buffs_and_health_growth() {
   check(near(flower->health / flower->max_health, .4) &&
             growth->player_stats(player(*growth).life).speed_multiplier < 1,
         "Cactus/Soil growth preserves health percentage and Soil applies its documented speed penalty");
+  growth->enqueue_loadout(player(*growth).account, {});
+  growth->step(.05);
+  check(near(flower->health / flower->max_health, .4),
+        "Removing Cactus/Soil must preserve health percentage");
+
 }
 
 void root_selects_highest_equipped() {
