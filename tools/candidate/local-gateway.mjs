@@ -96,12 +96,14 @@ async function stageAssets(source, directory, betaOrigin, privateHttpsStartup, d
 }
 
 export async function startCandidateLocalGateway({ assets, binary, port = 0, adminToken, saveDirectory, guestDirectory, betaOrigin, privateHttpsStartup=false,
-  publicAccess=process.env.FLORR_PUBLIC_MULTIPLAYER==='1' } = {}) {
+  startupTimeoutMs=8000, publicAccess=process.env.FLORR_PUBLIC_MULTIPLAYER==='1' } = {}) {
   if (typeof publicAccess!=='boolean' || (publicAccess && (!guestDirectory || !betaOrigin)))
     throw new Error('Public multiplayer needs a dedicated guest directory and HTTPS origin');
   if (privateHttpsStartup && !betaOrigin) throw new Error('Private HTTPS startup requires a private beta origin');
   if (!assets || !binary) throw new Error('Candidate browser assets and gateway executable are required');
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Port must be in 0..65535');
+  if (!Number.isInteger(startupTimeoutMs) || startupTimeoutMs<1000 || startupTimeoutMs>60000)
+    throw new Error('Gateway startup timeout must be in 1000..60000 ms');
   if (adminToken !== undefined && (typeof adminToken !== 'string' || !/^[a-f0-9]{64}$/.test(adminToken)))
     throw new Error('Invalid candidate admin token format');
   const env = { ...process.env };
@@ -140,7 +142,7 @@ export async function startCandidateLocalGateway({ assets, binary, port = 0, adm
     worker.stderr.on('data', data => { if (details.length < 1024) details += data.toString().slice(0, 1024); });
     lines = createInterface({ input: worker.stdout });
     const url = await Promise.race([
-      once(lines, 'line', { signal: AbortSignal.timeout(8000) }).then(([line]) => line),
+      once(lines, 'line', { signal: AbortSignal.timeout(startupTimeoutMs) }).then(([line]) => line),
       exited.then(() => { throw new Error('Gateway exited during startup: ' + details.trim()); }),
     ]);
     if (!/^http:\/\/localhost:[1-9][0-9]{0,4}$/.test(url) || (port && new URL(url).port !== String(port))) {

@@ -58,3 +58,20 @@ as if it were a matching live release.
 - The matched offline map/resource/preset evidence tests were **7/7**, no
   skips. A paired preset release claim still requires the native control
   path, not a changelog parser.
+
+### Additional m28 Jungle Dummy touch acceptance
+
+The rebuilt `57ec1a9` candidate was tested with the compatible cf6185d2
+client in an iPhone 13 Pro Max-sized Chromium touch viewport (rotated,
+pixel ratio 3, scale 1). After a native standalone unequip near an
+authored Dummy, the four visible settings changed from `[10,1,0,0]` to
+`[32,32,2,1]`: 32 base damage, 32 base armor, Lightning and Armored.
+The equipment and Dummy mutation queue drained before success. The
+simulator does not establish physical Safari behavior or the complete
+desktop walk-to-Dummy route.
+
+The acceptance waits for the server acknowledgement after each full
+drag. Its earlier snapshot could capture an intermediate slider value
+before the last input was settled. The slower local test build also
+gets an explicit, bounded cold-start timeout; the normal gateway
+default is unchanged. No game rule or production process was altered.

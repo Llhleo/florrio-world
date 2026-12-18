@@ -46,7 +46,7 @@ test('rotated iPhone can adjust Jungle Target Dummy after native standalone uneq
     await gateway?.close();
     await rm(saveDirectory,{recursive:true,force:true});
   });
-  gateway=await startCandidateLocalGateway({...inputs,saveDirectory});
+  gateway=await startCandidateLocalGateway({...inputs,saveDirectory,startupTimeoutMs:45000});
   const {url}=gateway;
   browser=await chromium.launch({executablePath:process.env.WORLD_BROWSER,args:[
     '--no-proxy-server', '--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
@@ -134,7 +134,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     moved=actor[:offset]+struct.pack("<2d",*map(float,sys.argv[2:]))+actor[offset+16:]
     assert db.execute("UPDATE cf_preview_guest SET actor=? WHERE slot=1 AND actor=?",(moved,actor)).rowcount==1
 `,path.join(saveDirectory,'cf6185d2-preview.sqlite3'),String(near.x),String(near.y)]);
-  gateway=await startCandidateLocalGateway({...inputs,saveDirectory,port:Number(new URL(url).port)});
+  gateway=await startCandidateLocalGateway({...inputs,saveDirectory,port:Number(new URL(url).port),startupTimeoutMs:45000});
   await page.goto(url);
   const action=await painted('Play as guest','Ready');
   if(action.text==='Play as guest') await click('Play as guest');
@@ -204,13 +204,24 @@ with sqlite3.connect(sys.argv[1]) as db:
     await wait(120);await noTouch();
     await wait(650);
     return until(async()=>{
-      const v=(await state())?.options[index];
-      return Number.isInteger(v)&&v!==initial ? {v} : undefined;
-    },'Dragging the rotated native slider did not reach server: '+heading,5000);
+      const published=await state();
+      const v=published?.options[index];
+      // Ignore intermediate slider values until the reliable mutation is
+      // acknowledged. Verify the drag reached the intended part of the scale.
+      return Number.isInteger(v)&&v!==initial && v>=25 && v<=40 &&
+        published.pending.every(op=>op[0]!==61 && op[0]!==1) ? {v} : undefined;
+    },'Dragging the rotated native slider did not settle at the server: '+heading,7000);
   };
   const damage=(await changeSlider(initial[0],0,/^Base Body Damage/)).v;
   const armor=(await changeSlider(initial[1],1,/^Base Armor/)).v;
-  const settled=await state(), changed=settled.options;
+  // The sliders may paint optimistically before the reliable reply arrives.
+  // Wait for the actual queue to drain without treating a local value as an ACK.
+  const settled=await until(async()=>{
+    const published=await state();
+    if (!published || published.pending.some(op=>op[0]===61 || op[0]===1)) return;
+    return published;
+  },'Equipment or Dummy mutations did not drain from the native queue',6000);
+  const changed=settled.options;
   assert.deepEqual(changed,[damage,armor,2,1]);
   assert.equal(settled.worn,0,'The unequipped slot must be cleared by the authority');
   assert.ok(settled.pending.every(op=>op[0]!==61 && op[0]!==1),
