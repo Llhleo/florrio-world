@@ -104,7 +104,7 @@ void check_gate() {
 
 // A private pipe for browser proof only (no listener, no external credentials,
 // bounded input). A single process stays alive across synthetic socket changes.
-void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,bool route=false) {
+void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,bool route=false,bool isolated_portal=false) {
   candidate_test::PortalTrial portal;
   LocalProofSession session(garden,lifecycle);
   bool encountered=false;
@@ -126,6 +126,14 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
       session.close(connection);
     } else if (route && command=="STAGE" && session.active() && (in>>payload) && !(in>>trailing)) {
       portal.stage(garden,payload);
+      // Empty scenes are initialized lazily. Apply the queued empty fixture
+      // BEFORE the transfer so its staging reset cannot move an arriving actor.
+      if (isolated_portal) {
+        auto* destination=garden.shared_world()->router->open_admin_world(payload);
+        if (!destination || !destination->players().records().empty() || destination->tick()!=0)
+          throw std::runtime_error("Expected a new, unpopulated portal destination");
+        destination->step(.05);
+      }
       replies=session.advance();
     } else if (route && command=="TARGET" && session.active() && !(in>>trailing)) {
       portal.spawn(garden);
@@ -252,7 +260,7 @@ void report_move(candidate_test::GardenAuthority& garden,std::istream& frames,un
 
 int main(int argc,char** argv) {
   try {
-    if (argc < 3 || argc > 4) throw std::invalid_argument("Usage: cf-authority-replay source_root --start|--move [afterFrameCount]|--check|--session-check|--clock-check|--stdio|--lifecycle-stdio|--portal-stdio");
+    if (argc < 3 || argc > 4) throw std::invalid_argument("Usage: cf-authority-replay source_root --start|--move [afterFrameCount]|--check|--session-check|--clock-check|--stdio|--lifecycle-stdio|--portal-stdio|--portal-isolated-stdio|--portal-experienced-stdio");
     const std::string_view mode(argv[2]);
     unsigned after_frame_count=0;
     unsigned ready_sequence=5;
@@ -266,15 +274,26 @@ int main(int argc,char** argv) {
       else if (mode=="--start" && arg>=5 && arg<=1024) ready_sequence=arg;
       else throw std::invalid_argument("Invalid native replay frame boundary");
     }
-    candidate_test::GardenAuthority garden(argv[1],mode=="--clock-check" || mode=="--portal-stdio",mode=="--portal-stdio");
+    const bool experienced=mode=="--portal-experienced-stdio";
+    const bool wild_portal=mode=="--portal-stdio" || experienced;
+    const bool isolated_portal=mode=="--portal-isolated-stdio";
+    candidate_test::GardenAuthority garden(argv[1],mode=="--clock-check" || wild_portal,
+                                         wild_portal || isolated_portal);
+    if (experienced) {
+      // This private test process has one synthetic guest. Exercise ordinary
+      // level-derived health in hostile high-tier regions; no damage immunity.
+      garden.world().enqueue_level(core::AccountId(1),200);
+      garden.world().step(.05);
+      if (garden.profile_level()!=200) throw std::runtime_error("Expected level-200 synthetic guest");
+    }
     if (mode == "--start") {
       Codec codec;
       for (const auto& frame : initial_frames(codec,garden.join(fixture_connection),ready_sequence))
         std::cout << hex(frame) << '\n';
     } else if (mode == "--move") {
       report_move(garden,std::cin,after_frame_count);
-    } else if (mode == "--portal-stdio") {
-      stdio_session(garden,true,true);
+    } else if (wild_portal || isolated_portal) {
+      stdio_session(garden,true,true,isolated_portal);
     } else if (mode == "--stdio" || mode == "--lifecycle-stdio") {
       stdio_session(garden,mode=="--lifecycle-stdio");
     } else if (mode == "--session-check" || mode=="--clock-check") {

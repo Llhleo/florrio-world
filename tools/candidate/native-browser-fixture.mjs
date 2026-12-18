@@ -207,6 +207,37 @@ async function awaitNativeScene(page, guestStage, stage, failures, actorLabel, e
   throw new Error(`Native candidate ${stage} did not render: ${JSON.stringify(observed)}; runtime errors: ${JSON.stringify(failures)}`);
 }
 
+// At the far right of Garden the native camera stops scrolling. Pointer
+// steering is relative to the painted flower, not the viewport center.
+// Used only on the Garden -> Jungle crossing: omit HUD/minimap
+// and require one round, yellow flower-sized connected patch on the terrain.
+function edgeFlower() {
+  const c=Module.canvas, rect=c.getBoundingClientRect(), w=c.width, h=c.height;
+  const y0=Math.floor(h*.27), band=Math.floor(h*.46);
+  const pixels=c.getContext('2d').getImageData(0,y0,w,band).data;
+  const nx=Math.ceil(w/2),ny=Math.ceil(band/2),mask=new Uint8Array(nx*ny),stack=new Int32Array(nx*ny);
+  for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
+    const i=4*(y*2*w+x*2),r=pixels[i],g=pixels[i+1],b=pixels[i+2];
+    if(r>190&&g>140&&b<150&&r>g*1.03&&pixels[i+3]>240)mask[y*nx+x]=1;
+  }
+  const found=[];
+  for(let base=0;base<mask.length;base++){
+    if(!mask[base])continue;
+    let top=1,count=0,xmin=nx,xmax=0,ymin=ny,ymax=0;
+    stack[0]=base;mask[base]=0;
+    const add=i=>{if(mask[i]){mask[i]=0;stack[top++]=i;}};
+    while(top){
+      const i=stack[--top],x=i%nx,y=Math.floor(i/nx);
+      ++count;xmin=Math.min(xmin,x);xmax=Math.max(xmax,x);ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
+      if(x>0)add(i-1);if(x+1<nx)add(i+1);if(y>0)add(i-nx);if(y+1<ny)add(i+nx);
+    }
+    const dx=xmax-xmin+1,dy=ymax-ymin+1;
+    if(dx>=12&&dx<=38&&dy>=12&&dy<=38&&dx/dy>.8&&dx/dy<1.25&&count>dx*dy*.58)
+      found.push({pixels:count,x:rect.left+(xmin+xmax)*rect.width/w,y:rect.top+(y0+ymin+ymax)*rect.height/h});
+  }
+  return found.length===1?found[0]:null;
+}
+
 async function awaitRenderedBody(page, failures, mapKind = 1) {
   // The center crop excludes the separately rendered face in the top-left HUD,
   // the minimap and tutorial text. Require a centered patch of flower pixels.
@@ -594,21 +625,30 @@ export async function runNativeBrowserFixture({ directory, executablePath, guest
   } finally { await browser.close(); }
 }
 
-function authorityPipe(binary, sourceRoot, lifecycle = false, map = null) {
-  const child = spawn(binary, [sourceRoot,map?'--portal-stdio':lifecycle?'--lifecycle-stdio':'--stdio'], {stdio:['pipe','pipe',map?'inherit':'ignore']});
+function authorityPipe(binary, sourceRoot, lifecycle = false, map = null, portalProfile = 'wild') {
+  const modes={wild:'--portal-stdio',isolated:'--portal-isolated-stdio',experienced:'--portal-experienced-stdio'};
+  if(!Object.hasOwn(modes,portalProfile))throw Error('Unknown private portal test profile');
+  const mode=map?modes[portalProfile]:
+    lifecycle?'--lifecycle-stdio':'--stdio';
+  const child = spawn(binary, [sourceRoot,mode], {stdio:['pipe','pipe',map?'inherit':'ignore']});
   const lines = createInterface({input:child.stdout, crlfDelay:Infinity});
   const next = lines[Symbol.asyncIterator]();
-  let failed = false;
+  let failed=false, cold=true;
   child.on('error', () => { failed = true; lines.close(); });
   child.stdin.on('error', () => { failed = true; lines.close(); });
   return {
     async exchange(command) {
       if (failed) throw new Error('Local Garden authority pipe is unavailable');
+      // The first reply includes loading all authored map geometry into a
+      // freshly spawned, often unoptimized C++ test process. Bound startup
+      // separately; subsequent commands retain the original five-second guard.
+      const timeoutMs=cold&&map?20000:5000;
+      cold=false;
       child.stdin.write(command + '\n');
       let timer;
       try {
         const row = await Promise.race([next.next(), new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Local Garden authority did not reply')), 5000);
+          timer = setTimeout(() => reject(new Error('Local Garden authority did not reply')), timeoutMs);
         })]);
         if (row.done || row.value.length > 128 * 1024) throw new Error('Invalid local Garden authority reply');
         const state = JSON.parse(row.value);
@@ -650,7 +690,7 @@ export async function runNativeReconnectFixture(options) {
   return runNativeAuthorityFixture(options,false);
 }
 
-async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false}, lifecycle) {
+async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false, portalProfile='wild'}, lifecycle) {
   if ((manaEncounter && !onEncounter) || (onEncounter && (!lifecycle || map || typeof onEncounter!=='function'))) throw new Error('Invalid local encounter proof');
   const mapKinds={desert:2,ocean:3,jungle:4,sewers:17,ant_hell:7,factory:19};
   if (map && (!lifecycle || !Object.hasOwn(mapKinds,map))) throw new Error('Unsupported portal trial');
@@ -663,7 +703,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
     '--no-proxy-server','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND',
   ]});
   // The multimap pipe exercises the actual picker and allows a second socket.
-  const authority = authorityPipe(authorityBinary,sourceRoot,lifecycle,map || reloadWhileDead);
+  const authority = authorityPipe(authorityBinary,sourceRoot,lifecycle,map || reloadWhileDead,portalProfile);
   const errors = [], paths = [], rejectedExternal = [], greetingKinds = [];
   const requestEvents = new Set(), intercepted = new Set();
   const anonymous = expectedAnonymousGreeting();
@@ -740,6 +780,9 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
       if (!entry.auto && !record.open) await page.mouse.click(entry.x,entry.y);
       const proof = await waitForNativePhase(async () => {
         if (!record.open) return null;
+        // An OPEN can be waiting for the child to finish its bounded cold
+        // start; do not consume the separate native-render polling budget.
+        if (!record.responses) await pending;
         // The real authority starts honest new guests with no Fossil or
         // conformance-only metadata. Keep sentinel checks in the codec probe.
         const guest = await observeGuest(page,true,record.responses ?? 0,0,0);
@@ -807,7 +850,12 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         for(let i=0;i<125 && arrival.map==='garden';++i) {
           const [x,y]=stage.entrance.map((p,axis)=>p-arrival.position[axis]);
           const m=Math.max(1,Math.hypot(x,y));
-          await page.mouse.move(640+360*x/m,450+360*y/m);
+          if(map==='jungle') {
+            const origin=await page.evaluate(edgeFlower);
+            if(!origin)throw Error('Could not uniquely locate the Garden flower for edge steering');
+            const reach=arrival.inside?0:Math.min(240,m*1.25);
+            await page.mouse.move(Math.max(1,Math.min(1278,origin.x+reach*x/m)),Math.max(1,Math.min(898,origin.y+reach*y/m)));
+          } else await page.mouse.move(640+360*x/m,450+360*y/m);
           arrival=await tick();
           if (arrival.inside && !inside) inside=arrival;
           if (process.env.PORTAL_TRACE) console.error('approach',i,arrival.position,arrival.inside,arrival.dwell);
@@ -829,12 +877,20 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
           try {return await work();} finally {clearInterval(timer);await pending;}
         };
         const destination=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,kind));
-        const body=await watching(()=>awaitRenderedBody(page,errors,kind));
+        // Jungle ingress is near its opposite (left) boundary. The genuine
+        // actor is not in the screen-center crop while the camera is clamped.
+        const nearEdge=map==='jungle' && arrival.position[0]<900;
+        const anchor=()=>nearEdge?waitForNativePhase(()=>page.evaluate(edgeFlower),'edge flower',errors):Promise.resolve({x:640,y:450});
+        const body=await watching(async()=>nearEdge?(await anchor()).pixels:await awaitRenderedBody(page,errors,kind));
         if (process.env.PORTAL_TRACE) console.error('Native transfer confirmed',map,arrival.position,arrival.dwell,body);
         const baseline=initial.current;
-        await page.mouse.move(940,640);
+        if(baseline.map!==map || Math.hypot(...baseline.position.map((p,i)=>p-arrival.position[i]))>900)
+          throw Error('Destination relocated during camera fade: '+JSON.stringify({arrival,baseline}));
+        const from=await anchor();
+        await page.mouse.move(from.x+220,from.y+100);
         const moved=await until(a=>Math.hypot(...a.position.map((p,i)=>p-baseline.position[i]))>12,'No destination motion');
-        await page.mouse.move(640,450);
+        const stop=await anchor();
+        await page.mouse.move(stop.x,stop.y);
         let last=moved.position,rest=0;
         const current=await until(a=>{
           const delta=Math.hypot(...a.position.map((p,i)=>p-last[i]));

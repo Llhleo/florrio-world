@@ -7,12 +7,22 @@ const directory=process.env.WORLD_CANDIDATE_ASSETS, executablePath=process.env.W
 const authorityBinary=process.env.WORLD_CANDIDATE_AUTHORITY_BINARY;
 const sourceRoot=process.env.WORLD_CANDIDATE_AUTHORITY_ROOT ?? fileURLToPath(new URL('../../',import.meta.url));
 
-// Only Desert has been validated end-to-end in the candidate browser harness.
-for (const [map,kind] of Object.entries({desert:2})) {
-  test('real native Garden entrance, battle, death, respawn and reload: '+map,{
+// Each case starts just outside its authored entrance. The stock cf6185d2 UI
+// must drive the crossing, render a player, deal damage, respawn and reconnect.
+// This does not use or qualify the newer 35adb4f client.
+const cases=[
+  ['desert',2,'wild'],['ocean',3,'wild'],['jungle',4,'wild'],['sewers',17,'wild'],
+  ['ant_hell',7,'experienced'],['factory',19,'experienced'],
+  ['ant_hell',7,'isolated'],['factory',19,'isolated'],
+];
+for (const [map,kind,portalProfile] of cases) {
+  // Hostile high-tier entrances get two independent proofs: normal level-200
+  // health amid the wild population, plus a controlled-population fresh guest.
+  const scenario={wild:'wild ecology; fresh',experienced:'wild ecology; Lv200',isolated:'controlled population; fresh'}[portalProfile];
+  test('real native Garden entrance, battle, death, respawn and reload: '+map+' ('+scenario+')',{
     skip:!directory||!executablePath||!authorityBinary||process.env.WORLD_CANDIDATE_PORTAL_TRIAL!=="1",timeout:70000,
   },async t=>{
-    const p=await runNativeAuthorityRespawnFixture({directory,executablePath,authorityBinary,sourceRoot,map});
+    const p=await runNativeAuthorityRespawnFixture({directory,executablePath,authorityBinary,sourceRoot,map,portalProfile});
     assert.deepEqual(p.errors,[]);
     assert.equal(p.continuedNetworkRequests,0);
     assert.deepEqual(p.greetingKinds,['anonymous','known-synthetic']);
@@ -22,7 +32,10 @@ for (const [map,kind] of Object.entries({desert:2})) {
     assert.equal(r.inside.inside,true);
     assert.equal(r.arrival.map,map);
     assert.ok(r.arrival.dwell>=20);
+    assert.equal(r.destination.stage,'player');
     assert.equal(r.destination.regionKind,kind);
+    assert.equal(r.moved.map,map);
+    assert.equal(r.before.targetHp,100);
     assert.ok(r.body>100);
     assert.equal(r.hit.attack,true);
     assert.ok(r.hit.targetHp<100 && r.hit.targetHp>0);
@@ -39,7 +52,9 @@ for (const [map,kind] of Object.entries({desert:2})) {
     assert.ok(p.bodyPixels>100);
     assert.equal(r.rejoined.life,p.fresh.life);
     assert.equal(r.rejoined.map,map);
+    assert.equal(r.after.scene.stage,'player');
+    assert.equal(r.after.scene.regionKind,kind);
     assert.ok(r.after.body>100);
-    t.diagnostic(JSON.stringify({map,arrival:r.arrival.position,motion:r.moved.position,hp:r.hit.targetHp,client:r.health,rejoined:true}));
+    t.diagnostic(JSON.stringify({map,arrival:r.arrival.position,motion:r.moved.position,dwell:r.arrival.dwell,hp:r.hit.targetHp,client:r.health,bodyPixels:[r.body,p.bodyPixels,r.after.body],rejoined:true}));
   });
 }
