@@ -1409,7 +1409,10 @@ void WorldInstance::update_mobs(double dt) {
       if (brain.defensive) {
         DamageEvent heal;
         heal.target = entity;
-        heal.amount = mob.max_health * value.mechanic("regenPercentMaxHealthPerSecond", 40) / 100 * dt;
+        const double rate = combat_rules_.calibrated_starfish_recovery
+                                ? 1.0 / 3.0
+                                : value.mechanic("regenPercentMaxHealthPerSecond", 40) / 100.0;
+        heal.amount = mob.max_health * rate * dt;
         heal.cause = "starfish-regeneration";
         apply_damage(heal);
       }

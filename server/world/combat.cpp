@@ -1967,6 +1967,13 @@ void WorldInstance::apply_health_changes() {
       const double before = value->health;
       value->health = std::clamp(before + heal, 0.0, value->max_health);
       const double applied_heal = value->health - before;
+      // Project the final healing tick, rather than waiting for the next AI pass.
+      if (combat_rules_.calibrated_starfish_recovery && value->mob == Mob::starfish &&
+          value->health >= value->max_health) {
+        if (auto it = mob_brains_.find(target->id); it != mob_brains_.end()) {
+          it->second.defensive = false;
+        }
+      }
       if (applied_heal > 0) {
         record("health-change", target->id, target->life, target->position, applied_heal,
                change.cause, change.attacker, change.owner, change.attacker_life);

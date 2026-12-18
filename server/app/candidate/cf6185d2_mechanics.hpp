@@ -52,6 +52,7 @@ inline world::CombatRules local_mechanic_rules(
   base.modern_rock_fly_balance = true;
   base.second_chance_enable_warmup = true;
   base.native_missile_durability = true;
+  base.calibrated_starfish_recovery = true;
   return base;
 }
 

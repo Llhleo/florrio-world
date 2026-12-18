@@ -1,3 +1,4 @@
+#include "app/candidate/cf6185d2_mechanics.hpp"
 #include "world/world_catalog.hpp"
 #include "world/world_instance.hpp"
 
@@ -320,6 +321,54 @@ void starfish_defensive_latch() {
   world->step(.05);
   check(world->view(id)->mob_state == 1 && near(value->health, value->max_health * .3),
         "complete healing reduction keeps a damaged Starfish aggressive and prevents regeneration");
+}
+
+// Exercise the authoritative world and native projection; no visual fixtures or login needed.
+void starfish_recovery_projection() {
+  for (const bool modern : {false, true}) {
+    for (const bool has_target : {false, true}) {
+      auto world = make_world();
+      if (modern) {
+        world->set_combat_rules(florr::app::candidate::cf6185d2::local_mechanic_rules(
+            world->combat_rules()));
+      }
+      const auto id = world->spawn_mob_from_catalog(w::Mob::starfish, w::Rarity::common,
+                                                    center(*world) + core::Vec2{400, 0});
+      auto* mob = world->profile(id);
+      mob->health = mob->max_health * .49;
+      world->step(.03);
+      const double rate = modern ? 1.0/3 : .40;
+      check(near(mob->health / mob->max_health, .49 + .03 * rate),
+            "Ocean Starfish uses the recovery rate for its server's ruleset");
+      check(world->view(id)->mob_state == 3, "a wounded pursuing Starfish enters defensive state");
+      if (!has_target) {
+        world->enqueue_kill(player(*world).life);
+        const double before = mob->health;
+        world->step(.06);
+        check(world->view(id)->mob_state == 2 &&
+                  near((mob->health - before) / mob->max_health, rate * .06),
+              "a target dying clears aggro without interrupting recovery");
+      }
+      // Set up a final partial tick, while retaining the AI's real defensive latch.
+      mob->health = mob->max_health * .999;
+      world->step(.05);
+      check(near(mob->health, mob->max_health), "final recovery tick clamps at full HP");
+      check(world->view(id)->mob_state == (has_target ? 1 : 0) + (modern ? 0 : 2),
+            "native defensive state drops on the healing tick in m28, legacy timing preserved");
+      if (modern) {
+        mob->health = mob->max_health * .30;
+        mob->status.heal_reduction = .50;
+        mob->status.heal_reduction_until = world->elapsed() + 10;
+        world->step(.06);
+        check(near(mob->health / mob->max_health, .31),
+              "partial anti-heal reduces one third recovery once");
+        mob->status.heal_reduction = 1;
+        world->step(.06);
+        check(near(mob->health / mob->max_health, .31) && !(world->view(id)->mob_state & 2),
+              "complete anti-heal prevents regeneration and releases defense");
+      }
+    }
+  }
 }
 
 void jellyfish_lightning_and_rubber() {
@@ -821,6 +870,7 @@ int main() {
   shell_shield_provocation_and_pearls();
   shell_regeneration_and_dash_decay();
   starfish_defensive_latch();
+  starfish_recovery_projection();
   jellyfish_lightning_and_rubber();
   bur_petal_attraction();
   bur_uses_strongest_reduction_and_independent_expiry();

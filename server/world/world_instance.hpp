@@ -101,6 +101,8 @@ struct CombatRules {
   bool second_chance_enable_warmup{};
   // New candidate: only the reviewed, detached hostile missile families.
   bool native_missile_durability{};
+  // Ocean-2 calibration: Starfish recovery rate and same-tick full-HP state.
+  bool calibrated_starfish_recovery{};
 };
 
 struct SpongeDamage {
