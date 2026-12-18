@@ -58,3 +58,23 @@ for (const [map,kind,portalProfile] of cases) {
     t.diagnostic(JSON.stringify({map,arrival:r.arrival.position,motion:r.moved.position,dwell:r.arrival.dwell,hp:r.hit.targetHp,client:r.health,bodyPixels:[r.body,p.bodyPixels,r.after.body],rejoined:true}));
   });
 }
+
+test('Desert: real attack starts wild Mummy Undead, expiry removes its native entity',{
+  skip:!directory||!executablePath||!authorityBinary||process.env.WORLD_CANDIDATE_PORTAL_TRIAL!=="1",timeout:70000,
+},async t=>{
+  const p=await runNativeAuthorityRespawnFixture({directory,executablePath,authorityBinary,sourceRoot,
+    map:'desert',mummyEncounter:true});
+  const r=p.portalTrial;
+  assert.deepEqual(p.errors,[]);
+  assert.equal(p.continuedNetworkRequests,0);
+  assert.equal(r.arrival.map,'desert');
+  assert.equal(r.destination.regionKind,2);
+  assert.equal(r.before.targetHp,6);
+  assert.equal(r.before.targetMaxHp,70);
+  assert.equal(r.hit.attack,true);
+  assert.equal(r.hit.targetHp,1);
+  assert.equal(r.hit.targetEffects & 20,20);
+  assert.equal(r.health,4);
+  assert.equal(r.mummyGone,true);
+  t.diagnostic('Real client: Garden → Desert, Basic hit, 1/70 HP (byte 4), then removal.');
+});

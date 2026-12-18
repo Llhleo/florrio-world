@@ -135,8 +135,8 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
         destination->step(.05);
       }
       replies=session.advance();
-    } else if (route && command=="TARGET" && session.active() && !(in>>trailing)) {
-      portal.spawn(garden);
+    } else if (route && (command=="TARGET" || command=="MUMMY") && session.active() && !(in>>trailing)) {
+      portal.spawn(garden,command=="MUMMY");
       replies=session.advance();
     } else if (lifecycle && !route && command=="MANA-ENCOUNTER" && !encountered && !(in>>trailing)) {
       const auto actor=garden.player();

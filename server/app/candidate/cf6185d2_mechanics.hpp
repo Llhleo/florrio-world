@@ -55,6 +55,7 @@ inline world::CombatRules local_mechanic_rules(
   base.calibrated_starfish_recovery = true;
   base.claw_contact_bonus = true;
   base.relic_wearer_healing = true;
+  base.wild_beetle_undead = true;
   return base;
 }
 

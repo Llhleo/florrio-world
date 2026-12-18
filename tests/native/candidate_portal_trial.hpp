@@ -80,7 +80,7 @@ struct PortalTrial {
     }
   }
 
-  void spawn(GardenAuthority& garden) {
+  void spawn(GardenAuthority& garden, bool mummy = false) {
     if (!transferred || target.valid()) throw std::invalid_argument("Incorrect target state");
     auto& world=garden.world();
     const auto actor=garden.player().value();
@@ -96,7 +96,17 @@ struct PortalTrial {
           clear=false;
       }
       if (!clear) continue;
-      target=world.spawn_mob(species,position,18,100);
+      if (mummy && world.map().map_id() != "desert")
+        throw std::invalid_argument("Wild Mummy proof belongs to Desert");
+      if (mummy) {
+        // Controlled final exchange. Use the catalog species and real max HP;
+        // stage a wounded Mummy just outside the resting orbit, in Desert.
+        target=world.spawn_mob_from_catalog(world::Mob::beetle_mummy,world::Rarity::common,position);
+        world.profile(target)->health=6;
+        world.profile(target)->status.shock_until=world.elapsed()+2;
+      } else {
+        target=world.spawn_mob(species,position,18,100);
+      }
       world.profile(target)->armor=0;
       return;
     }
@@ -112,7 +122,8 @@ struct PortalTrial {
              << ",\"dwell\":" << dwell;
     if (target.valid()) {
       const auto mob=garden.world().view(target);
-      if (mob) stream << ",\"targetHp\":" << mob->health;
+      if (mob) stream << ",\"targetHp\":" << mob->health << ",\"targetMaxHp\":" << mob->max_health
+                      << ",\"targetEffects\":" << mob->effect_flags;
     }
   }
 };

@@ -2400,7 +2400,9 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
                          value->status.shield,
                          value->native_web,
                          static_cast<std::uint16_t>((value->status.poisoned(elapsed_) ? 1 : 0) |
-                                                   (underground ? 8 : 0)),
+                                                   (underground ? 8 : 0) |
+                                                   (value->kind == EntityKind::mob && combat_rules_.wild_beetle_undead &&
+                                                    value->status.undead(elapsed_) ? 20 : 0)),
                          attached,
                          value->projectile_offset,
                          mob_state,

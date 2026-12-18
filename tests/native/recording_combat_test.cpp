@@ -137,6 +137,65 @@ void claw_uses_current_target_health() {
   }
 }
 
+// Actual catalog mob, petal contact, typed world projection, death and reward pipeline.
+void candidate_wild_undead_beetles() {
+  auto run = [&](w::Mob species, w::Rarity rank, double seconds, bool candidate) {
+    auto world = make_world();
+    if (candidate) world->set_combat_rules(
+        florr::app::candidate::cf6185d2::local_mechanic_rules(world->combat_rules()));
+    unsigned credits = 0;
+    world->set_mob_defeat_handler([&](const w::MobDefeat& defeat) {
+      if (defeat.account == player(*world).account && defeat.kind == species &&
+          defeat.rarity == rank && !defeat.key.empty()) ++credits;
+      return true;
+    });
+    const auto pos = core::Vec2{4500, 4500};
+    const auto target = world->spawn_mob_from_catalog(species, rank, pos);
+    auto* mob = world->profile(target);
+    mob->health = 6; // Isolate only the final exchange; keep catalog max HP, type and rank.
+    mob->damage = 0;
+    mob->status.shock_until = 100;
+    const auto source = contact_petal(*world, w::Petal::basic, pos);
+    world->profile(source)->damage = 1e12;
+    world->step(.01);
+    const auto first = world->view(target);
+    auto count = [&](std::string_view name) {
+      return std::count_if(world->events().begin(), world->events().end(), [&](const auto& event) {
+        return event.type == name && event.entity == target;
+      });
+    };
+    if (seconds == 0 || !candidate) {
+      check(!first, "control mob/legacy rule still dies on lethal hit");
+      return;
+    }
+    check(first && near(first->health, 1) && (first->effect_flags & 20u) == 20u &&
+          count("mob-undead") == 1 && count("death") == 0 && credits == 0,
+          "wild beetle's lethal contact should retain 1 HP with native Undead bits");
+    if (!first) return;
+    // A real poison tick and a subsequent petal cannot extend the first deadline.
+    auto& status = world->profile(target)->status;
+    status.poison_source = source;
+    status.poison_life = player(*world).life;
+    status.poison_dps = 100;
+    status.poison_until = world->elapsed() + seconds + 1;
+    for (unsigned n = 0; n < static_cast<unsigned>(seconds * 20) - 1; ++n) world->step(.05);
+    auto last = world->view(target);
+    check(last && near(last->health, 1) && (last->effect_flags & 20u) == 20u &&
+          count("mob-undead") == 1 && count("death") == 0 && credits == 0,
+          "repeated damage must not end, refresh or settle an active Undead mob");
+    world->step(.05);
+    check(!world->view(target) && count("death") == 1,
+          "catalog time ends Undead, even without another killing blow");
+    world->step(.05);
+    check(count("death") == 1 && credits == 1, "Undead expiry must grant exactly one recorded defeat");
+  };
+  for (unsigned r = 0; r < w::rarity_count; ++r)
+    run(w::Mob::beetle_mummy, static_cast<w::Rarity>(r), r + 1.0, true);
+  run(w::Mob::beetle_pharaoh, w::Rarity::super, 8, true);
+  run(w::Mob::beetle, w::Rarity::common, 0, true);
+  run(w::Mob::beetle_mummy, w::Rarity::common, 0, false);
+}
+
 void claw_shared_and_indirect_damage() {
   auto world = make_world();
   auto rules = florr::app::candidate::cf6185d2::local_mechanic_rules(world->combat_rules());
@@ -1542,6 +1601,7 @@ void web_radial_launch_break_and_slow_channels() {
 }  // namespace
 
 int main() {
+  candidate_wild_undead_beetles();
   claw_uses_current_target_health();
   claw_shared_and_indirect_damage();
   sewers_sponge_debt_and_release();

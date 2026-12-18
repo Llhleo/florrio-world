@@ -663,7 +663,8 @@ function authorityPipe(binary, sourceRoot, lifecycle = false, map = null, portal
         const actor = state.active ? {life:state.life,position:state.position} : null;
         if (actor && lifecycle) Object.assign(actor,{alive:state.alive,health:state.health,protected:state.protected});
         if (actor && map) Object.assign(actor,{map:state.map,attack:state.attack,entrance:state.entrance,
-          inside:state.inside,dwell:state.dwell,targetHp:state.targetHp,targetHandle:state.targetHandle});
+          inside:state.inside,dwell:state.dwell,targetHp:state.targetHp,targetHandle:state.targetHandle,
+          targetMaxHp:state.targetMaxHp,targetEffects:state.targetEffects});
         return {frames,actor};
       } finally { clearTimeout(timer); }
     },
@@ -690,7 +691,7 @@ export async function runNativeReconnectFixture(options) {
   return runNativeAuthorityFixture(options,false);
 }
 
-async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false, portalProfile='wild'}, lifecycle) {
+async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false, portalProfile='wild',mummyEncounter=false}, lifecycle) {
   if ((manaEncounter && !onEncounter) || (onEncounter && (!lifecycle || map || typeof onEncounter!=='function'))) throw new Error('Invalid local encounter proof');
   const mapKinds={desert:2,ocean:3,jungle:4,sewers:17,ant_hell:7,factory:19};
   if (map && (!lifecycle || !Object.hasOwn(mapKinds,map))) throw new Error('Unsupported portal trial');
@@ -899,8 +900,8 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
           return rest>2;
         },'Waiting for native actor to stop',80);
         await awaitNativeScene(page,'profile','player',errors,'CfGarden',current.position,kind);
-        const before=await command('TARGET');
-        if(before.targetHp!==100 || before.attack) throw new Error('Expected live neutral target: '+JSON.stringify(before));
+        const before=await command(mummyEncounter?'MUMMY':'TARGET');
+        if(before.targetHp!==(mummyEncounter?6:100) || before.attack) throw new Error('Expected live neutral target: '+JSON.stringify(before));
         await page.mouse.down({button:'left'});
         const hit=await until(a=>a.attack && a.targetHp>0 && a.targetHp<before.targetHp,'No damage while holding native attack',48);
         if (!hit.targetHandle || hit.targetHandle!==before.targetHandle) throw new Error('Target projection lost');
@@ -910,10 +911,21 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
           if(ptr(entity+28)!==handle || !ptr(entity+100) || !ptr(entity+84)) return false;
           const value=h[ptr(entity+84)+12];
           return value===expected ? value : false;
-        },{expected:Math.round(hit.targetHp/100*255),handle:hit.targetHandle}),'native target health',errors);
+        },{expected:Math.max(1,Math.round(hit.targetHp/hit.targetMaxHp*255)),handle:hit.targetHandle}),'native target health',errors);
         await page.mouse.up({button:'left'});
         await until(a=>!a.attack,'No attack release on destination');
         portalTrial={stage,inside,arrival,destination,body,moved,before,hit,health};
+        if (mummyEncounter) {
+          if (hit.targetHp!==1 || (hit.targetEffects & 20)!==20)
+            throw Error('No authoritative Undead transition on the real strike');
+          await until(a=>a.targetHp===undefined && !a.targetHandle,'Mummy failed to expire',52);
+          await waitForNativePhase(()=>page.evaluate(handle=>{
+            const h=Module.HEAPU8,d=new DataView(h.buffer),ptr=p=>d.getUint32(p,true);
+            const chunk=ptr(4574888+1512);
+            return chunk && ptr(chunk+(handle&32767)*408+28)!==handle;
+          },hit.targetHandle),'native removal of expired Mummy',errors);
+          portalTrial.mummyGone=true;
+        }
         if (process.env.PORTAL_TRACE) console.error('Native attack confirmed',map,hit.targetHp,health);
       }
       const dead = await command('KILL');

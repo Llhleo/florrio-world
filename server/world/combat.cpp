@@ -497,6 +497,14 @@ void WorldInstance::update_statuses(double dt) {
     if (!body || !body->alive) {
       continue;
     }
+    if (combat_rules_.wild_beetle_undead && value.kind == EntityKind::mob &&
+        value.status.undead_until > 0 && elapsed_ + 1e-9 >= value.status.undead_until) {
+      // Stop before movement/contacts and let the normal single death/reward path run.
+      value.health = 0;
+      if (auto it = mob_brains_.find(entity); it != mob_brains_.end())
+        it->second.undead_until = elapsed_;
+      continue;
+    }
     // The head alone integrates poison; segment status is a mirrored view.
     if (value.health_owner.valid()) continue;
     if (value.kind == EntityKind::petal && value.petal == Petal::sponge) {
@@ -1806,6 +1814,11 @@ void WorldInstance::apply_health_changes() {
     if (!target || !target->alive || !value || !std::isfinite(change.amount)) {
       continue;
     }
+    if (combat_rules_.wild_beetle_undead && value->kind == EntityKind::mob &&
+        value->status.undead_until > 0 && (value->health <= 0 || change.amount > 0)) {
+      // No heal after fatal transition, including queued heals on its expiry tick.
+      continue;
+    }
     // The ordinary contact amount already reflects Claw's remaining durability.
     // Decide the flat bonus here (not when contacts are queued): a preceding
     // exchange in this same tick may already have crossed the health threshold.
@@ -2394,6 +2407,34 @@ void WorldInstance::apply_health_changes() {
 
     if (amount <= 0) continue;
     const auto before = value->health;
+    if (combat_rules_.wild_beetle_undead && value->kind == EntityKind::mob &&
+        !value->owner.valid() && (value->mob == Mob::beetle_mummy || value->mob == Mob::beetle_pharaoh)) {
+      auto brain = mob_brains_.find(target->id);
+      if (brain != mob_brains_.end() && !brain->second.summoner.valid()) {
+        if (value->status.undead(elapsed_)) {
+          // Keep status payloads/knockback and independent loot credit, not Fang healing.
+          if (change.owner.valid()) contributions_[target->id][change.owner] += amount;
+          last_damage_[target->id] = change;
+          record("damage-blocked", target->id, target->life, target->position, amount,
+                 "mob-undead", change.attacker, change.owner, change.attacker_life);
+          continue;
+        }
+        if (brain->second.undead_until == 0 && before > 0 && amount >= before && catalog_) {
+          const auto& rules = mob_definition(value->mob).rarities[value->rarity];
+          if (rules) {
+            const auto duration = rules->attributes.find("undead_duration");
+            if (duration != rules->attributes.end() && duration->second > 0) {
+              value->status.undead_until = brain->second.undead_until = elapsed_ + duration->second;
+              value->status.shield = 0;
+              amount = std::max(0.0, before - 1.0);
+              last_damage_[target->id] = change;
+              record("mob-undead", target->id, target->life, target->position, duration->second,
+                     "fatal-damage", change.attacker, change.owner, change.attacker_life);
+            }
+          }
+        }
+      }
+    }
     if (value->kind == EntityKind::player && amount >= before) {
       const auto talent = talent_stats(value->owner);
       const auto readiness_clock = elapsed_ +

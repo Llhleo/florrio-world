@@ -107,6 +107,8 @@ struct CombatRules {
   bool claw_contact_bonus{};
   // 35adb4f: received healing, in addition to damage, is shared between wearers.
   bool relic_wearer_healing{};
+  // Candidate only: a wild Mummy/Pharaoh spends its catalog-duration Undead life.
+  bool wild_beetle_undead{};
 };
 
 struct SpongeDamage {
