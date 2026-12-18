@@ -53,6 +53,7 @@ inline world::CombatRules local_mechanic_rules(
   base.second_chance_enable_warmup = true;
   base.native_missile_durability = true;
   base.calibrated_starfish_recovery = true;
+  base.claw_contact_bonus = true;
   return base;
 }
 

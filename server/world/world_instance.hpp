@@ -103,6 +103,8 @@ struct CombatRules {
   bool native_missile_durability{};
   // Ocean-2 calibration: Starfish recovery rate and same-tick full-HP state.
   bool calibrated_starfish_recovery{};
+  // Candidate-only, per-exchange physical Claw bonus. Legacy settlement is unchanged.
+  bool claw_contact_bonus{};
 };
 
 struct SpongeDamage {

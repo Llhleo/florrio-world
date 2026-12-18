@@ -88,6 +88,88 @@ core::EntityId equipped(const w::WorldInstance& world, std::size_t index) {
   return {};
 }
 
+void claw_uses_current_target_health() {
+  struct Case {
+    const char* name;
+    bool candidate;
+    w::Rarity rarity;
+    double start_fraction, durability, armor;
+    w::Mob mob;
+    double expected_damage;
+  };
+  // Each frame settles ten contact exchanges; using stationary enemies also
+  // allows the threshold to be crossed during, not just between, frames.
+  const Case cases[]{
+      {"80 percent exactly", true, w::Rarity::common, .8, 1, 0, w::Mob::rock, 50},
+      {"crosses threshold within one tick", true, w::Rarity::common, .801, 1, 0, w::Mob::rock, 150},
+      {"rare Claw at half durability", true, w::Rarity::rare, 1, .5, 0, w::Mob::rock, 9225},
+      {"armor blocks both parts", true, w::Rarity::common, 1, 1, 110, w::Mob::rock, 0},
+      {"Mecha Flower halves before armor", true, w::Rarity::common, 1, 1, 12, w::Mob::mecha_flower, 405},
+      {"Gambler halves before armor", true, w::Rarity::common, 1, 1, 12, w::Mob::gambler, 405},
+      {"stable server unchanged", false, w::Rarity::common, 1, 1, 0, w::Mob::rock, 50},
+  };
+  for (const auto& test : cases) {
+    auto world = make_world();
+    auto rules = world->combat_rules();
+    if (test.candidate)
+      rules = florr::app::candidate::cf6185d2::local_mechanic_rules(rules);
+    // Isolate this mechanic from body-class matchup multipliers.
+    rules.matchups = {};
+    world->set_combat_rules(rules);
+    const auto point = center(*world) + core::Vec2{200, 0};
+    const auto target = world->spawn_mob(test.mob, point, 5, 100000);
+    auto* victim = world->profile(target);
+    victim->damage = 0;
+    victim->armor = test.armor;
+    victim->health *= test.start_fraction;
+    victim->status.shock_until = 100;
+    const auto start = victim->health;
+    const auto attacker = contact_petal(*world, w::Petal::claw, point);
+    auto* source = world->profile(attacker);
+    source->rarity = test.rarity;
+    source->damage = test.rarity == w::Rarity::rare ? 45 : 5;
+    source->health *= test.durability;
+    source->armor = 1000000;  // isolate from other entities such as Mecha Flower's Cogs
+    world->step(.01);
+    const double actual = start - world->profile(target)->health;
+    check(near(actual, test.expected_damage), std::string("Claw: ") + test.name +
+          ", actual damage = " + std::to_string(actual));
+  }
+}
+
+void claw_shared_and_indirect_damage() {
+  auto world = make_world();
+  auto rules = florr::app::candidate::cf6185d2::local_mechanic_rules(world->combat_rules());
+  rules.matchups = {};
+  world->set_combat_rules(rules);
+  const auto point = center(*world) + core::Vec2{300, 0};
+  const auto source = contact_petal(*world, w::Petal::claw, point);
+  world->profile(source)->damage = 5;
+  const auto near_id = world->spawn_mob(w::Mob::termite_worker, point, 5, 100000);
+  const auto far_id = world->spawn_mob(w::Mob::termite_worker, point + core::Vec2{400, 0}, 5, 100000);
+  for (const auto id : {near_id, far_id}) {
+    auto* termite = world->profile(id);
+    termite->armor = termite->damage = 0;
+    termite->status.shock_until = 100;
+  }
+  world->step(.01);
+  for (const auto id : {near_id, far_id}) {
+    const auto loss = 100000 - world->profile(id)->health;
+    check(near(loss, 525), "A shared physical hit gets no second Claw bonus: " + std::to_string(loss));
+  }
+  // A delayed payload can retain an attacking petal as source without
+  // being a new Claw contact. Set its attribution without adding a second hit.
+  const auto isolated = dummy(*world, point + core::Vec2{900, 0}, 100000);
+  auto& status = world->profile(isolated)->status;
+  status.poison_source = source;
+  status.poison_life = player(*world).life;
+  status.poison_dps = 60;
+  status.poison_until = world->elapsed() + .05;
+  world->step(.05);
+  check(near(world->profile(isolated)->health, 99997),
+        "A distant poison tick attributed to a Claw does not gain contact damage");
+}
+
 void sewers_sponge_debt_and_release() {
   w::Loadout loadout{};
   loadout[0] = {w::Petal::sponge, w::Rarity::unusual};
@@ -1460,6 +1542,8 @@ void web_radial_launch_break_and_slow_channels() {
 }  // namespace
 
 int main() {
+  claw_uses_current_target_health();
+  claw_shared_and_indirect_damage();
   sewers_sponge_debt_and_release();
   sewers_totem_last_hit_and_independent_stacks();
   sewers_talisman_equipped_evasion();

@@ -1,0 +1,7 @@
+# m28 Claw contact damage
+
+Only the candidate opts into this settlement rule. Actual Claw contact previously used base damage even though the pinned native catalog already provided each rarity's `extra_damage`. Use the exported value, not a fixed Common constant or a durability multiplier. Check current target health before each exchange and apply the bonus only **above** 80%; at precisely 80% ordinary damage remains. The combined physical hit goes through existing armor, shields, and damage sharing once. Consistent with upstream, flower targets (players, Mecha Flower, Gambler) take half.
+
+Evidence: [upstream mechanics and evidence at a0abfa7](https://github.com/xcx0902/florrio-world/blob/a0abfa70a45b0aff070b3277db6d0ec4998b8ddf/docs/protocol/petal-combat-fixes.md), the archived official client tooltip at `reference/2026-12-04/embedded/i18n/en_US/petals.txt:139` (strict threshold and −50% vs flowers), the versioned `data/catalog/catalog.json`, and `reference/wiki/en/petals/Claw.md`. The older generated behavior summary says “at or above” and “bypasses armor”; it is not a recording. The original description and upstream evidence support the strict threshold. The armor and flower interactions follow upstream; no current official-server combat measurement is claimed.
+
+Native recording regression: a target exactly at threshold, crossing it mid-tick, Rare Claw at half durability, full armor absorption, Mecha Flower, Gambler, physical damage sharing, non-contact damage attribution, and default-host isolation.

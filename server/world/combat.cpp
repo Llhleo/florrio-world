@@ -1795,6 +1795,25 @@ void WorldInstance::apply_health_changes() {
     if (!target || !target->alive || !value || !std::isfinite(change.amount)) {
       continue;
     }
+    // The ordinary contact amount already reflects Claw's remaining durability.
+    // Decide the flat bonus here (not when contacts are queued): a preceding
+    // exchange in this same tick may already have crossed the health threshold.
+    if (combat_rules_.claw_contact_bonus && change.kind == DamageKind::physical &&
+        change.amount <= 0 && !change.psionic_shared && change.cause == "petal-contact") {
+      const auto* claw = profile(change.attacker);
+      if (claw && claw->kind == EntityKind::petal && claw->petal == Petal::claw) {
+        if (value->health > 0.8 * value->max_health) {
+          if (const auto* tier = definition_for_rarity(Petal::claw, claw->rarity)) {
+            const auto bonus = tier->attributes.find("extra_damage");
+            if (bonus != tier->attributes.end()) change.amount -= bonus->second;
+          }
+        }
+        if (value->kind == EntityKind::player ||
+            (value->kind == EntityKind::mob &&
+             (value->mob == Mob::mecha_flower || value->mob == Mob::gambler)))
+          change.amount *= 0.5;
+      }
+    }
     if (change.amount < 0 && value->kind == EntityKind::petal) {
       const auto* rules = definition_for_rarity(value->petal, value->rarity);
       if (rules && !rules->health) continue;
