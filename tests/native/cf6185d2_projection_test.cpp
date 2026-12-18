@@ -1,4 +1,5 @@
 #include "app/candidate/cf6185d2_projection.hpp"
+#include "core/json.hpp"
 #include "wire/candidate/cf6185d2_snapshot.hpp"
 #include "wire/reader.hpp"
 #include "world/world_instance.hpp"
@@ -60,8 +61,8 @@ void lobby() {
   check(WorldProjection(1, 1, 1).packet() == empty_snapshot_packet(1, 1, 1),
         "An empty projection must match the tested native bootstrap");
   constexpr std::array names{"training_grounds", "garden", "desert", "ocean", "jungle",
-                             "ant_hell", "hel", "sewers", "factory"};
-  constexpr std::array kinds{0U, 1U, 2U, 3U, 4U, 7U, 16U, 17U, 19U};
+                             "ant_hell", "hel", "sewers", "factory", "pyramid"};
+  constexpr std::array kinds{0U, 1U, 2U, 3U, 4U, 7U, 16U, 17U, 19U, 20U};
   for (std::size_t i = 0; i < names.size(); ++i) {
     WorldProjection entry(1, 2, 2);
     entry.region(map, names[i], 0x81234567).view(camera, 0, {720, 1000}, 1, true);
@@ -75,6 +76,32 @@ void lobby() {
     view(in, 0, 720, 1000, 1);
     end_block(in);
   }
+}
+
+void map_seed() {
+  const auto resource=[](std::string_view id,std::string_view seed) {
+    return world::GardenMap::load_from_text("{\"schema\":\"world.compiled-map/1\",\"mapId\":\""+
+      std::string(id)+"\""+std::string(seed)+R"(,"source":{"sha256":"test"},
+      "grid":{"width":4,"height":4,"tileWidth":512},
+      "bounds":{"minX":0,"minY":0,"maxX":2048,"maxY":2048},
+      "playableRegion":{"minX":0,"minY":0,"maxX":2048,"maxY":2048},
+      "spawn":[1000,1000],"collision":[],"spawnAreas":[],"checkpoints":[],"warps":[],"respawnAreas":[]})");
+  };
+  const auto desert=resource("desert","");
+  const auto seed0=resource("pyramid",R"(,"pyramidSeed":0)");
+  const auto seed77=resource("pyramid",R"(,"pyramidSeed":77)");
+  const auto seedMax=resource("pyramid",R"(,"pyramidSeed":4294967295)");
+  check(desert.region_seed()==1 && seed0.region_seed()==0 &&
+        seed77.region_seed()==77 && seedMax.region_seed()==0xffffffff,
+        "compiled seed assignment is not an exact u32");
+  for(const auto input:{R"(,"pyramidSeed":-1)",R"(,"pyramidSeed":1.5)",R"(,"pyramidSeed":4294967296)"}) {
+    try { (void)resource("pyramid",input); }
+    catch(const core::JsonError&) {continue;}
+    throw std::runtime_error("Invalid seed accepted");
+  }
+  try { (void)resource("desert",R"(,"pyramidSeed":77)"); }
+  catch(const core::JsonError&) {return;}
+  throw std::runtime_error("Unexpected seed on an ordinary fixed map");
 }
 
 void native_slot() {
@@ -302,6 +329,7 @@ void invalid() {
 
 int main() {
   lobby();
+  map_seed();
   spawn_and_move();
   native_slot();
   mana_changes();

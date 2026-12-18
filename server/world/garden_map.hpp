@@ -97,6 +97,7 @@ class GardenMap {
                                                 std::string_view expected_sha256 = {});
 
   [[nodiscard]] const std::string& map_id() const { return map_id_; }
+  [[nodiscard]] std::uint32_t region_seed() const { return region_seed_; }
   [[nodiscard]] const std::string& source_sha256() const { return source_sha256_; }
   [[nodiscard]] int width() const { return width_; }
   [[nodiscard]] int height() const { return height_; }
@@ -151,6 +152,7 @@ class GardenMap {
                                             Movement movement) const;
 
   std::string map_id_;
+  std::uint32_t region_seed_{1};
   std::string source_sha256_;
   int width_{};
   int height_{};

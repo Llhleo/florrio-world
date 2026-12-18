@@ -23,10 +23,12 @@ struct PortalTrial {
   bool entered{},transferred{};
   unsigned dwell{};
 
-  void stage(GardenAuthority& garden,std::string_view name) {
+  void stage(GardenAuthority& garden,std::string_view name,bool pyramid_trial=false) {
     if (source || !garden.player() || !garden.player()->alive)
       throw std::invalid_argument("No new approach allowed");
-    if (name=="desert") species=world::Mob::cactus;
+    if (pyramid_trial && name!="pyramid") throw std::invalid_argument("Expected a Pyramid approach");
+    if (pyramid_trial) species=world::Mob::none;
+    else if (name=="desert") species=world::Mob::cactus;
     else if (name=="ocean") species=world::Mob::starfish;
     else if (name=="jungle") species=world::Mob::leafbug;
     else if (name=="sewers") species=world::Mob::silverfish;
@@ -34,7 +36,7 @@ struct PortalTrial {
     else if (name=="factory") species=world::Mob::spider_mecha;
     else throw std::invalid_argument("Not a directly connected Garden destination");
     source=&garden.world();
-    if (source->map().map_id()!="garden") throw std::runtime_error("Wrong origin");
+    if (source->map().map_id()!=(pyramid_trial?"desert":"garden")) throw std::runtime_error("Wrong origin");
     const auto& portals=source->map().warps();
     const auto found=std::find_if(portals.begin(),portals.end(),[&](const auto& warp) {
       return warp.kind=="warp" && warp.map==name;

@@ -1,6 +1,7 @@
 #include "candidate_garden_session.hpp"
 #include "candidate_portal_trial.hpp"
 #include "app/candidate/cf6185d2_projection.hpp"
+#include "core/json.hpp"
 #include "wire/candidate/cf6185d2_scene.hpp"
 #include "wire/candidate/cf6185d2_hello.hpp"
 
@@ -104,7 +105,7 @@ void check_gate() {
 
 // A private pipe for browser proof only (no listener, no external credentials,
 // bounded input). A single process stays alive across synthetic socket changes.
-void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,bool route=false,bool isolated_portal=false) {
+void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,bool route=false,bool isolated_portal=false,bool pyramid_trial=false) {
   candidate_test::PortalTrial portal;
   LocalProofSession session(garden,lifecycle);
   bool encountered=false;
@@ -125,7 +126,7 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
     } else if (command=="CLOSE" && !(in>>trailing)) {
       session.close(connection);
     } else if (route && command=="STAGE" && session.active() && (in>>payload) && !(in>>trailing)) {
-      portal.stage(garden,payload);
+      portal.stage(garden,payload,pyramid_trial);
       // Empty scenes are initialized lazily. Apply the queued empty fixture
       // BEFORE the transfer so its staging reset cannot move an arriving actor.
       if (isolated_portal) {
@@ -135,7 +136,7 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
         destination->step(.05);
       }
       replies=session.advance();
-    } else if (route && (command=="TARGET" || command=="MUMMY") && session.active() && !(in>>trailing)) {
+    } else if (route && !pyramid_trial && (command=="TARGET" || command=="MUMMY") && session.active() && !(in>>trailing)) {
       portal.spawn(garden,command=="MUMMY");
       replies=session.advance();
     } else if (lifecycle && !route && command=="MANA-ENCOUNTER" && !encountered && !(in>>trailing)) {
@@ -179,6 +180,30 @@ void stdio_session(candidate_test::GardenAuthority& garden,bool lifecycle=false,
                 << "],\"life\":" << actor.life.value();
       if (route) {
         portal.dump(garden,std::cout);
+        if (pyramid_trial) {
+          const auto& m=garden.world().map();
+          const auto& ops=garden.shared_world()->router->operations();
+          std::cout << ",\"mapSeed\":" << m.region_seed()
+                    << ",\"transfers\":" << std::count_if(ops.begin(),ops.end(),
+                         [](const auto& x){return x.second.phase==app::TransferPhase::completed;});
+          if (m.map_id()=="pyramid" && !m.warps().empty()) {
+            const auto& gate=m.warps().front();
+            std::cout << ",\"returnGate\":[" << gate.position.x << ',' << gate.position.y << ']';
+            if (gate.contains(actor.position)) {
+              // Find a traversable approach to a real internal wall (not a world bound).
+              for (const auto d:std::array<core::Vec2,3>{{{1,0},{-1,0},{0,-1}}}) {
+                const auto stop=m.resolve_move(actor.position,d*1024,actor.collision_radius);
+                const auto dist=(stop-actor.position).length();
+                if (dist>155 && dist<990 && !gate.contains(stop) &&
+                    !m.blocked(stop,actor.collision_radius) &&
+                    m.blocked(stop+d*2,actor.collision_radius)) {
+                  std::cout << ",\"wall\":[" << d.x << ',' << d.y << ',' << stop.x << ',' << stop.y << ']';
+                  break;
+                }
+              }
+            }
+          }
+        }
         if (const auto handle=session.projected_handle(portal.target))
           std::cout << ",\"targetHandle\":" << *handle;
       }
@@ -264,7 +289,9 @@ int main(int argc,char** argv) {
     const std::string_view mode(argv[2]);
     unsigned after_frame_count=0;
     unsigned ready_sequence=5;
-    if (argc==4) {
+    const bool pyramid_trial=mode=="--pyramid-stdio";
+    if (pyramid_trial && argc!=4) throw std::invalid_argument("Missing disposable seed fixture");
+    if (argc==4 && !pyramid_trial) {
       unsigned arg{};
       const std::string_view after(argv[3]);
       const auto [end,ec]=std::from_chars(after.data(),after.data()+after.size(),arg);
@@ -276,9 +303,24 @@ int main(int argc,char** argv) {
     }
     const bool experienced=mode=="--portal-experienced-stdio";
     const bool wild_portal=mode=="--portal-stdio" || experienced;
-    const bool isolated_portal=mode=="--portal-isolated-stdio";
+    const bool isolated_portal=mode=="--portal-isolated-stdio" || pyramid_trial;
     candidate_test::GardenAuthority garden(argv[1],mode=="--clock-check" || wild_portal,
                                          wild_portal || isolated_portal);
+    if (pyramid_trial) {
+      // Test executable only: no production initialization, static route, or public API.
+      const auto text=core::read_text_file(argv[3],1024*1024);
+      auto maze=std::make_shared<const world::GardenMap>(world::GardenMap::load_from_text(text));
+      if (maze->map_id()!="pyramid" || maze->collision_shapes().size()!=3066 || maze->warps().size()!=1 ||
+          !maze->spawn_areas().empty() || maze->region_seed()==1)
+        throw std::invalid_argument("Wrong disposable seeded map");
+      auto& router=*garden.shared_world()->router;
+      if (router.maps().contains("pyramid") || router.find_world("pyramid"))
+        throw std::logic_error("Pyramid must remain unavailable in the ordinary candidate");
+      router.register_map(std::move(maze));
+      // Normal browser Ready enters Desert. The sole later stage is just outside its authored gate.
+      garden.start_selected(fixture_connection,1);
+      garden.tick();
+    }
     if (experienced) {
       // This private test process has one synthetic guest. Exercise ordinary
       // level-derived health in hostile high-tier regions; no damage immunity.
@@ -293,7 +335,7 @@ int main(int argc,char** argv) {
     } else if (mode == "--move") {
       report_move(garden,std::cin,after_frame_count);
     } else if (wild_portal || isolated_portal) {
-      stdio_session(garden,true,true,isolated_portal);
+      stdio_session(garden,true,true,isolated_portal,pyramid_trial);
     } else if (mode == "--stdio" || mode == "--lifecycle-stdio") {
       stdio_session(garden,mode=="--lifecycle-stdio");
     } else if (mode == "--session-check" || mode=="--clock-check") {

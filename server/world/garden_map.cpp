@@ -346,6 +346,14 @@ GardenMap GardenMap::load_from_text(std::string_view text_value, std::string_vie
   }
   GardenMap map;
   map.map_id_ = text(require(root, "mapId", "root"), "mapId", 64);
+  if (const auto* seed = root.find("pyramidSeed")) {
+    const auto raw = number(*seed, "pyramidSeed");
+    if (map.map_id_ != "pyramid" || raw < 0 || raw > std::numeric_limits<std::uint32_t>::max() ||
+        raw != std::trunc(raw)) {
+      throw core::JsonError("Invalid compiled Pyramid region seed");
+    }
+    map.region_seed_ = static_cast<std::uint32_t>(raw);
+  }
   const auto& source = require(root, "source", "root");
   map.source_sha256_ = text(require(source, "sha256", "source"), "source.sha256", 64);
   const auto& grid = require(root, "grid", "root");

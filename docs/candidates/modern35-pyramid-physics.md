@@ -34,3 +34,31 @@ node --test tests/candidate/modern35-pyramid-walk.test.mjs
 A production switch is not warranted: same-seed lifecycle allocation/persistence across
 parties and restarts, host-to-client seed projection, supported 35 guest/profile/world
 handshake, actual native combat/Scarab entities and safe rewards still need integration.
+
+## Combined stock CF browser and real authority
+
+`node --test tests/candidate/native-pyramid-authority.browser.test.mjs` uses
+`WORLD_CANDIDATE_ASSETS`, `WORLD_MODERN35_ASSETS`, `WORLD_BROWSER`, and
+`WORLD_CANDIDATE_AUTHORITY_BINARY` (the built
+`world_cf6185d2_authority_replay`). It starts the replay executable in private
+`--pyramid-stdio` mode, never the candidate's network gateway.
+
+The test uses a non-default maze seed, 77. Its wall geometry is generated from
+the pinned 35 build, checked to match CF, and passed only to the disposable
+authority. The ordinary map index must **not** contain Pyramid. Seed 77 is
+locked to the registered collision resource and that resource supplies the seed
+on the wire. The fixed Desert still uses 1. No public listener, live account,
+saved progress, 35-only Scarab entity, or newly published official assets are involved.
+The temporary local geometry file is removed after the run.
+
+In the real CF browser, a fresh guest clicks Ready in Desert. Test setup places
+the flower outside the real existing Desert gate, then the browser alone drives
+all movement. It walks through the gate, receives Pyramid (kind 20, seed 77) on
+the same connection, runs into an actual wall, and walks back through the staged
+historical return gate using the normal charge. Both destinations acknowledge
+the transition over that socket; the second charge does not bounce the actor
+back. This is one real browser-to-authority exercise, not the earlier
+independent projection and simulation checks. It does **not** walk the full
+overworld from the default spawn, activate the maze in ordinary service, or
+qualify the 35 client's own guest/profile/world transport. Production seed
+creation/persistence and ecology including #85 combat and loot remain separate.

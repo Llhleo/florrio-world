@@ -155,8 +155,8 @@ async function observeGuest(page, greeting, responseFrameCount, fossilCount = fi
   return { stage, responseFrameCount, ...observed };
 }
 
-async function observeNativeScene(page, guestStage, actorLabel = 'CfScene', mapKind = 1) {
-  return page.evaluate(({stage, actorLabel, mapKind, mapLabel}) => {
+async function observeNativeScene(page, guestStage, actorLabel = 'CfScene', mapKind = 1, mapSeed = 1) {
+  return page.evaluate(({stage, actorLabel, mapKind, mapSeed, mapLabel}) => {
     const h = Module.HEAPU8;
     const memory = new DataView(h.buffer);
     const pointer = p => (Number.isInteger(p) && p > 0 && p + 4 <= h.length) ? memory.getUint32(p, true) : 0;
@@ -179,7 +179,7 @@ async function observeNativeScene(page, guestStage, actorLabel = 'CfScene', mapK
     const recent = label => label && performance.now() - label.at < 300;
     const readyVisible = !!recent(window.__nativeSceneLabels.ready);
     const playerVisible = !!recent(window.__nativeSceneLabels.player) && window.__nativeSceneLabels.player.text === actorLabel;
-    const correctRegion = regionKind === mapKind && regionSeed === 1;
+    const correctRegion = regionKind === mapKind && regionSeed === mapSeed;
     const sceneMap = window.__nativeSceneLabels.map;
     const lobby = stage === 'profile' && correctRegion && viewFlags !== null && !!(viewFlags & 4) && !followed && readyVisible;
     // Hel disables the minimap in its authored map properties: its HUD
@@ -190,17 +190,17 @@ async function observeNativeScene(page, guestStage, actorLabel = 'CfScene', mapK
       playerVisible && mapIdentified && !readyVisible;
     return { stage: playerScene ? 'player' : lobby ? 'lobby' : stage === 'title' ? 'title' : 'connection',
       viewCount, viewFlags, followsPlayer, readyVisible, playerVisible, regionKind, regionSeed, playerPosition };
-  }, {stage:guestStage, actorLabel, mapKind, mapLabel:mapLabels[mapKind]});
+  }, {stage:guestStage, actorLabel, mapKind, mapSeed, mapLabel:mapLabels[mapKind]});
 }
 
 function positionMatches(position, coordinates) {
   return position && Math.abs(position.x - coordinates[0]) < 0.02 && Math.abs(position.y - coordinates[1]) < 0.02;
 }
 
-async function awaitNativeScene(page, guestStage, stage, failures, actorLabel, expectedPosition, mapKind = 1) {
+async function awaitNativeScene(page, guestStage, stage, failures, actorLabel, expectedPosition, mapKind = 1, mapSeed = 1) {
   let observed;
   for (let i=0; i<120 && !failures.length; i++) {
-    observed = await observeNativeScene(page, guestStage, actorLabel, mapKind);
+    observed = await observeNativeScene(page, guestStage, actorLabel, mapKind, mapSeed);
     if (observed.stage === stage && (!expectedPosition || positionMatches(observed.playerPosition, expectedPosition))) return observed;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
@@ -211,9 +211,9 @@ async function awaitNativeScene(page, guestStage, stage, failures, actorLabel, e
 // steering is relative to the painted flower, not the viewport center.
 // Used only on the Garden -> Jungle crossing: omit HUD/minimap
 // and require one round, yellow flower-sized connected patch on the terrain.
-function edgeFlower() {
+function edgeFlower(wide = false) {
   const c=Module.canvas, rect=c.getBoundingClientRect(), w=c.width, h=c.height;
-  const y0=Math.floor(h*.27), band=Math.floor(h*.46);
+  const y0=Math.floor(h*(wide ? .18 : .27)), band=Math.floor(h*(wide ? .78 : .46));
   const pixels=c.getContext('2d').getImageData(0,y0,w,band).data;
   const nx=Math.ceil(w/2),ny=Math.ceil(band/2),mask=new Uint8Array(nx*ny),stack=new Int32Array(nx*ny);
   for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
@@ -232,7 +232,8 @@ function edgeFlower() {
       if(x>0)add(i-1);if(x+1<nx)add(i+1);if(y>0)add(i-nx);if(y+1<ny)add(i+nx);
     }
     const dx=xmax-xmin+1,dy=ymax-ymin+1;
-    if(dx>=12&&dx<=38&&dy>=12&&dy<=38&&dx/dy>.8&&dx/dy<1.25&&count>dx*dy*.58)
+    if(dx>=12&&dx<=38&&dy>=12&&dy<=38&&dx/dy>.8&&dx/dy<1.25&&count>dx*dy*.58 &&
+       (!wide || (xmin+xmax)>w*.22 && (xmin+xmax)<w*.78))
       found.push({pixels:count,x:rect.left+(xmin+xmax)*rect.width/w,y:rect.top+(y0+ymin+ymax)*rect.height/h});
   }
   return found.length===1?found[0]:null;
@@ -625,12 +626,12 @@ export async function runNativeBrowserFixture({ directory, executablePath, guest
   } finally { await browser.close(); }
 }
 
-function authorityPipe(binary, sourceRoot, lifecycle = false, map = null, portalProfile = 'wild') {
+function authorityPipe(binary, sourceRoot, lifecycle = false, map = null, portalProfile = 'wild', pyramidPath) {
   const modes={wild:'--portal-stdio',isolated:'--portal-isolated-stdio',experienced:'--portal-experienced-stdio'};
   if(!Object.hasOwn(modes,portalProfile))throw Error('Unknown private portal test profile');
-  const mode=map?modes[portalProfile]:
+  const mode=pyramidPath?'--pyramid-stdio':map?modes[portalProfile]:
     lifecycle?'--lifecycle-stdio':'--stdio';
-  const child = spawn(binary, [sourceRoot,mode], {stdio:['pipe','pipe',map?'inherit':'ignore']});
+  const child = spawn(binary, pyramidPath ? [sourceRoot,mode,pyramidPath] : [sourceRoot,mode], {stdio:['pipe','pipe',map?'inherit':'ignore']});
   const lines = createInterface({input:child.stdout, crlfDelay:Infinity});
   const next = lines[Symbol.asyncIterator]();
   let failed=false, cold=true;
@@ -642,7 +643,7 @@ function authorityPipe(binary, sourceRoot, lifecycle = false, map = null, portal
       // The first reply includes loading all authored map geometry into a
       // freshly spawned, often unoptimized C++ test process. Bound startup
       // separately; subsequent commands retain the original five-second guard.
-      const timeoutMs=cold&&map?20000:5000;
+      const timeoutMs=cold&&map?(pyramidPath?45000:20000):5000;
       cold=false;
       child.stdin.write(command + '\n');
       let timer;
@@ -664,7 +665,8 @@ function authorityPipe(binary, sourceRoot, lifecycle = false, map = null, portal
         if (actor && lifecycle) Object.assign(actor,{alive:state.alive,health:state.health,protected:state.protected});
         if (actor && map) Object.assign(actor,{map:state.map,attack:state.attack,entrance:state.entrance,
           inside:state.inside,dwell:state.dwell,targetHp:state.targetHp,targetHandle:state.targetHandle,
-          targetMaxHp:state.targetMaxHp,targetEffects:state.targetEffects});
+          targetMaxHp:state.targetMaxHp,targetEffects:state.targetEffects,mapSeed:state.mapSeed,
+          transfers:state.transfers,returnGate:state.returnGate,wall:state.wall});
         return {frames,actor};
       } finally { clearTimeout(timer); }
     },
@@ -681,6 +683,75 @@ async function waitForNativePhase(read, label, failures, attempts = 150) {
   throw new Error(`Native candidate ${label} not observed: ${JSON.stringify(failures)}`);
 }
 
+// After the one setup outside the Desert gate, only native mouse controls and
+// ordinary authority ticks are used. No actor repositioning or frame fixtures.
+async function runPyramidWalk(page,{arrival,stage,initial,tick,until,watching,errors,pyramidSeed}) {
+  const distance=(p,q)=>Math.hypot(...p.map((v,i)=>v-q[i]));
+  const trace=(...a)=>{if(process.env.PORTAL_TRACE) console.error('[Pyramid]',...a);};
+  if(arrival.mapSeed!==pyramidSeed || !arrival.returnGate || !arrival.wall) throw Error('Seed or real wall probe missing: '+JSON.stringify(arrival));
+  const acknowledged=await until(a=>a.transfers===1,'Pyramid native receipt not observed');
+  const [dx,dy,wx,wy]=arrival.wall;
+  const gate=arrival.returnGate, stopAt=[wx,wy];
+  trace('arrived',acknowledged.position,gate,stopAt);
+  const anchor=()=>page.evaluate(edgeFlower,true);
+  const body=await watching(()=>waitForNativePhase(anchor,'painted flower',errors));
+  const clamp=(v,l)=>Math.max(1,Math.min(l-2,v));
+  // The camera pans/clamps near the low corridor; use the rendered flower
+  // rather than assuming its pixel center is the viewport center.
+  let lastAnchor=body, missed=0;
+  const steer=async ([x,y],hold=320,nearGate=false)=>{
+    let a=await anchor();
+    if(a){lastAnchor=a;missed=0;}
+    else {
+      // The native charging effect can temporarily shrink/fade the flower.
+      // Keep the last real pointer while approaching and stop on its last
+      // painted anchor inside the gate. Never issue movement without a view.
+      if(!nearGate && ++missed>8)throw Error('Cannot locate unique native flower for steering');
+      if(hold>0)return;
+      a=lastAnchor;
+    }
+    const norm=Math.max(1,Math.hypot(x,y));
+    await page.mouse.move(clamp(a.x+x/norm*hold,1280),clamp(a.y+y/norm*hold,900));
+  };
+  let previous=acknowledged.position, reached, current=acknowledged, rest=0;
+  for(let i=0;i<130;i++){
+    await steer([dx,dy]);
+    current=await tick();
+    if(current.map!=='pyramid') throw Error('Left the maze during the wall test');
+    const step=distance(current.position,previous);
+    // The mouse may move a few pixels along the wall before settling.
+    // Check the swept contact coordinate across the wall, not parallel to it.
+    const contactError=Math.abs((current.position[0]-wx)*dx+(current.position[1]-wy)*dy);
+    rest=contactError<1 && step<.5 ? rest+1 : 0;
+    previous=current.position;
+    if((i%10)===0) trace('wall',i,current.position,step);
+    if(rest>=5){reached=current;break;}
+  }
+  if(!reached)throw Error('No native movement into a real wall: '+JSON.stringify({current,stopAt}));
+  await steer([0,0],0);
+  const atWall=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,20,pyramidSeed));
+  if (distance([atWall.playerPosition.x,atWall.playerPosition.y],reached.position)>6)
+    throw Error('Painted and simulated wall positions disagreed');
+  let home;
+  for(let i=0;i<145;i++){
+    const delta=gate.map((p,k)=>p-current.position[k]);
+    const m=Math.hypot(...delta);
+    await steer(delta,m<89?0:Math.min(320,1.3*m),m<=96);
+    current=await tick();
+    if((i%10)===0) trace('return',i,current.position,current.map);
+    if(current.map==='desert'){home=current;break;}
+  }
+  if(!home || home.life===arrival.life || home.life===stage.life || !home.alive ||
+      distance(home.position,stage.entrance)>96)throw Error('Native return route failed: '+JSON.stringify(current));
+  await page.mouse.move(640,450);
+  const homeScene=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,2,1));
+  const confirmed=await until(a=>a.transfers===2,'Desert native receipt not observed');
+  for(let i=0;i<22;i++) await tick();
+  if(initial.current.map!=='desert' || initial.current.life!==confirmed.life) throw Error('Bounce-back after return');
+  return {arrival,reached,home,homeScene,atWall,bodyPixels:body.pixels,
+    confirmed,wallPosition:stopAt,movedDistance:distance(reached.position,arrival.position)};
+}
+
 // A separate, bounded proof using one disposable Chromium profile and one real
 // local Garden simulation. No browser-supplied identity is ever put in a report.
 export async function runNativeAuthorityRespawnFixture(options) {
@@ -691,11 +762,14 @@ export async function runNativeReconnectFixture(options) {
   return runNativeAuthorityFixture(options,false);
 }
 
-async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false, portalProfile='wild',mummyEncounter=false}, lifecycle) {
+async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false, portalProfile='wild',mummyEncounter=false,pyramidPath,pyramidSeed}, lifecycle) {
   if ((manaEncounter && !onEncounter) || (onEncounter && (!lifecycle || map || typeof onEncounter!=='function'))) throw new Error('Invalid local encounter proof');
-  const mapKinds={desert:2,ocean:3,jungle:4,sewers:17,ant_hell:7,factory:19};
+  const mapKinds={desert:2,ocean:3,jungle:4,sewers:17,ant_hell:7,factory:19,pyramid:20};
   if (map && (!lifecycle || !Object.hasOwn(mapKinds,map))) throw new Error('Unsupported portal trial');
-  let kind=1;
+  if ((map==='pyramid')!==!!pyramidPath || (pyramidPath && (!Number.isInteger(pyramidSeed) || pyramidSeed<0 || pyramidSeed>0xffffffff || pyramidSeed===1)))
+    throw new Error('Expected a non-default pinned Pyramid fixture seed');
+  const originMap=pyramidPath?'desert':'garden';
+  let kind=pyramidPath?2:1;
   const js = readFileSync(path.join(directory,'client.js'));
   const wasm = readFileSync(path.join(directory,'client.wasm'));
   verifyCandidateAssets(js,wasm);
@@ -704,7 +778,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
     '--no-proxy-server','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND',
   ]});
   // The multimap pipe exercises the actual picker and allows a second socket.
-  const authority = authorityPipe(authorityBinary,sourceRoot,lifecycle,map || reloadWhileDead,portalProfile);
+  const authority = authorityPipe(authorityBinary,sourceRoot,lifecycle,map || reloadWhileDead,portalProfile,pyramidPath);
   const errors = [], paths = [], rejectedExternal = [], greetingKinds = [];
   const requestEvents = new Set(), intercepted = new Set();
   const anonymous = expectedAnonymousGreeting();
@@ -713,7 +787,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
     anonymous.subarray(0,guestField), Buffer.from(fixtureMarkers.identity,'ascii'), anonymous.subarray(guestField),
   ]);
   const connections = [{id:10, expected:anonymous, kind:'anonymous'}, {id:11, expected:known, kind:'known-synthetic'}];
-  let turn = 0, pending = Promise.resolve();
+  let turn = 0, mapSockets = 0, pending = Promise.resolve();
   const enqueue = action => { pending = pending.then(action).catch(error => errors.push(String(error.message).slice(0,160))); };
   try {
     const context = await browser.newContext({serviceWorkers:'block',locale:'en-US',viewport:{width:1280,height:900}});
@@ -733,6 +807,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         return;
       }
       if (url.pathname !== '/world/socket/world-map-0') return route.close();
+      ++mapSockets;
       const record = connections[turn];
       if (record.route) return route.close();
       record.route = route;
@@ -790,7 +865,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         if (guest.stage !== 'profile') return null;
         const scene = await observeNativeScene(page,guest.stage,'CfGarden',kind);
         return scene.stage === 'lobby' ? {guest,scene} : null;
-      }, 'native Garden lobby', errors);
+      }, 'native '+originMap+' lobby', errors);
       const target = await page.evaluate(() => window.__nativeSceneLabels.ready);
       if (!target) throw new Error('Native candidate Ready target disappeared');
       await page.mouse.move(target.x,target.y);
@@ -832,8 +907,8 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
       let portalTrial;
       if (map) {
         const stage = await command('STAGE',map);
-        if (stage.map!=='garden' || stage.inside || !stage.entrance) throw new Error('Invalid staged approach');
-        await awaitNativeScene(page,'profile','player',errors,'CfGarden',stage.position);
+        if (stage.map!==originMap || stage.inside || !stage.entrance) throw new Error('Invalid staged approach');
+        await awaitNativeScene(page,'profile','player',errors,'CfGarden',stage.position,kind);
         const tick = async () => {
           await new Promise(resolve=>setTimeout(resolve,50));
           return command('TICK');
@@ -848,7 +923,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
           throw new Error(label+' '+JSON.stringify(last));
         };
         let inside,arrival=stage;
-        for(let i=0;i<125 && arrival.map==='garden';++i) {
+        for(let i=0;i<125 && arrival.map===originMap;++i) {
           const [x,y]=stage.entrance.map((p,axis)=>p-arrival.position[axis]);
           const m=Math.max(1,Math.hypot(x,y));
           if(map==='jungle') {
@@ -877,7 +952,13 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
           },50);
           try {return await work();} finally {clearInterval(timer);await pending;}
         };
-        const destination=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,kind));
+        const destination=await watching(()=>awaitNativeScene(page,'profile','player',errors,'CfGarden',undefined,kind,pyramidSeed??1));
+        if (pyramidPath) {
+          const study=await runPyramidWalk(page,{arrival,stage,initial,tick,until,watching,errors,pyramidSeed});
+          return {greetingKinds,mapSockets,connections:connections.filter(r=>r.open).length,errors,
+            continuedNetworkRequests:[...requestEvents].filter(req=>!intercepted.has(req)).length,
+            firstScene:firstScene.scene,destination,...study};
+        }
         // Jungle ingress is near its opposite (left) boundary. The genuine
         // actor is not in the screen-center crop while the camera is clamped.
         const nearEdge=map==='jungle' && arrival.position[0]<900;

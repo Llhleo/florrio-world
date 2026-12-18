@@ -414,7 +414,7 @@ class LocalProofSession {
       const auto center=existing ? existing->position : current.map().spawn_point();
       latest_accepted_=reordered_open_?3:2;
       WorldProjection lobby(1,2,latest_accepted_);
-      lobby.region(fixture_region,current.map().map_id());
+      lobby.region(fixture_region,current.map().map_id(),current.map().region_seed());
       clock(lobby);
       Frames packets{codec_.encode_server(lobby.view(fixture_view,0,center,1,true).packet())};
       if (remote_settings_) {
@@ -604,7 +604,7 @@ class LocalProofSession {
     if (projected_world_!=&current) {
       wait.erase(core::WireHandle::from_parts(3,scene_generation_).value());
       ++scene_generation_;
-      wait.region(core::WireHandle::from_parts(3,scene_generation_).value(),current.map().map_id());
+      wait.region(core::WireHandle::from_parts(3,scene_generation_).value(),current.map().map_id(),current.map().region_seed());
       projected_world_=&current;
     }
     clock(wait);
@@ -677,7 +677,7 @@ class LocalProofSession {
       if (target && before.map_id()!=target->map_id()) {
         lobby.erase(core::WireHandle::from_parts(3,scene_generation_).value());
         ++scene_generation_;
-        lobby.region(core::WireHandle::from_parts(3,scene_generation_).value(),target->map_id())
+        lobby.region(core::WireHandle::from_parts(3,scene_generation_).value(),target->map_id(),target->region_seed())
             .view(fixture_view,0,target->spawn_point(),1,true);
       }
       clock(lobby);
@@ -1007,7 +1007,7 @@ class LocalProofSession {
         if (preview && preview->map_id()!=current.map().map_id()) {
           out.erase(handle(3));
           ++scene_generation_;
-          out.region(handle(3),current.map().map_id());
+          out.region(handle(3),current.map().map_id(),current.map().region_seed());
         }
       }
       ++player_generation_;
@@ -1020,7 +1020,7 @@ class LocalProofSession {
       out.erase(player_handle()).erase(handle(3));
       ++player_generation_;
       ++scene_generation_;
-      out.region(handle(3),current.map().map_id());
+      out.region(handle(3),current.map().map_id(),current.map().region_seed());
       projected_world_=&current;
       destination_tick_=tick_;
       spawn=true;
