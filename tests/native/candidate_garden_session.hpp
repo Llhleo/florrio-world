@@ -186,13 +186,17 @@ class LocalProofSession {
         return {};
       }
       // A leave can share the reliable stream with pointer input. Drain only
-      // fully observed contiguous records around exactly one native triple:
-      // 76, exit(2) for Continue or exit(3/4) for Abandon game, then 62.
+      // fully observed contiguous records around one native exit. Death must
+      // use 76, explicit status and 62. The stock client can omit the status
+      // when a living player abandons a run from a selected non-Garden start.
       const auto new_leave=std::any_of(batch.records.begin(),batch.records.end(),[&](const auto& item) {
         return item.tick_or_sequence>latest_accepted_ && item.kind==Kind::death_continue;
       });
       if ((death_published_ || new_leave) && phase_==Phase::active && fixed_clock_updates_) {
         if (batch.command_count!=batch.records.size()) return {};
+        const auto actor=garden_.player();
+        if (!actor || actor->alive==death_published_) return {};
+        const bool compact_abandon=actor->alive && home_choice_ && *home_choice_!=0;
         enum class Step { before, status, leave, done } step=Step::before;
         bool abandon=false;
         auto cursor=latest_accepted_;
@@ -206,7 +210,10 @@ class LocalProofSession {
           if (n-cursor!=1) return {};
           const bool passive=observation.control || observation.settings || observation.kind==Kind::renderer_report;
           const bool edit=observation.equipment || observation.swap || observation.preset_selection || observation.talent || observation.dummy;
-          if (step==Step::status) {
+          if (step==Step::status && compact_abandon && observation.kind==Kind::leave_run) {
+            abandon=true;
+            step=Step::done;
+          } else if (step==Step::status) {
             if (observation.kind!=Kind::exit_status) return {};
             // Native Desktop uses 3 and portrait touch clients use 4.
             abandon=observation.status==3 || observation.status==4;
@@ -225,8 +232,6 @@ class LocalProofSession {
           cursor=n;
         }
         if (cursor==latest_accepted_ || step==Step::status || step==Step::leave) return {};
-        const auto actor=garden_.player();
-        if (!actor || actor->alive==death_published_) return {};
         update_preferences(preferences);
         if (step==Step::done && abandon) return quit_to_lobby(cursor);
         if (!death_published_) return {};

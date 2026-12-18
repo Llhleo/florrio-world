@@ -17,8 +17,10 @@ const executablePath=process.env.WORLD_BROWSER;
 for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.localhost',true]])
   test((publicAccess?'Public '+host:'Invited')+
     ': two isolated native clients meet and chat without replacing either save', {
-  skip:!assets||!binary||!executablePath, timeout:150000,
+  skip:!assets||!binary||!executablePath, timeout:195000,
 }, async t=>{
+  // The custom localhost hostname also covers the real native map picker.
+  const exerciseMapIsolation=host==='m28.localhost';
   const data=await mkdtemp(join(tmpdir(),'cf-multi-'));
   const saveDirectory=join(data,'owner'), guestDirectory=join(data,'guests');
   await mkdir(saveDirectory,{mode:0o700});
@@ -35,7 +37,8 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
   const tls={key:await readFile(key),cert:await readFile(cert)}, code=randomBytes(24).toString('base64url');
   let gateway,edge;
   const start=async()=>{
-    gateway=await startCandidateLocalGateway({assets,binary,saveDirectory,guestDirectory,betaOrigin:url,publicAccess,privateHttpsStartup:publicAccess});
+    gateway=await startCandidateLocalGateway({assets,binary,saveDirectory,guestDirectory,betaOrigin:url,publicAccess,
+      privateHttpsStartup:publicAccess,startupTimeoutMs:30000});
     assert.equal((await (await fetch(gateway.url+'/healthz')).json()).singleGuest,false);
     edge=await createPrivateBetaEdge({origin:url,gateway:gateway.url,code:publicAccess?undefined:code,port,tls,multiplayer:true,publicAccess});
   };
@@ -46,8 +49,12 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
     '--host-resolver-rules=MAP m28.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'] });
   t.after(()=>browser.close());
   async function client(name) {
-    const context=await browser.newContext({serviceWorkers:'block',locale:'en-US',ignoreHTTPSErrors:true,viewport:{width:1280,height:720},hasTouch:true,isMobile:true,deviceScaleFactor:1});
+    const context=await browser.newContext({serviceWorkers:'block',locale:'en-US',ignoreHTTPSErrors:true,viewport:{width:1280,height:720},hasTouch:!exerciseMapIsolation,isMobile:!exerciseMapIsolation,deviceScaleFactor:1});
     await context.route('**/*',r=>new URL(r.request().url()).origin===url?r.continue():r.abort());
+    const socketOrigin=url.replace(/^https/,'wss');
+    await context.routeWebSocket('**/*',route=>{
+      if(new URL(route.url()).origin===socketOrigin) route.connectToServer(); else route.close();
+    });
     await context.addInitScript(()=>{
       if (location.protocol==='http:' || location.protocol==='https:') localStorage.setItem('florrio_tutorial','complete');
       window.readFlowers=()=>{
@@ -67,6 +74,15 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
           if (item && (item.handle&32767)===i) peers.push(item);
         }
         return [read(own),...peers].filter(Boolean);
+      };
+      // Read only the stock client's loaded region; don't change its memory
+      // or inject any player, chat, movement or world messages.
+      window.readMapKind=()=>{
+        const h=window.Module?.HEAPU8;
+        if(!h||h[4574880]!==1)return null;
+        const d=new DataView(h.buffer), p=x=>d.getUint32(x,true);
+        const region=p(4575472)&&p(p(4575480));
+        return region?d.getUint16(region+28,true):null;
       };
       const labels=window.labels=Object.create(null);
       const buffers=new WeakMap();
@@ -100,8 +116,11 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
       };
     });
     const page=await context.newPage();
-    const errors=[];
+    const errors=[];let gameSockets=0;
     page.on('pageerror',error=>errors.push(error.message));
+    page.on('websocket',ws=>{
+      if(new URL(ws.url()).pathname==='/world/socket/world-map-0') ++gameSockets;
+    });
     const until=async (fn,arg,label,timeout=22000)=>{
       const end=Date.now()+timeout;
       do {
@@ -116,8 +135,33 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
       await visible(label);
       await page.waitForTimeout(400);
       const {x,y}=await visible(label);
-      await page.touchscreen.tap(x,y);
+      if (exerciseMapIsolation) {
+        await page.mouse.move(x,y);
+        await page.waitForTimeout(85);
+        await page.mouse.click(x,y,{delay:60});
+      } else await page.touchscreen.tap(x,y);
     };
+    const attached=()=>page.evaluate(()=>Boolean(readFlowers()[0]?.handle));
+    async function ready() {
+      await visible('Ready');
+      await page.waitForTimeout(700);
+      for(let i=0;i<3 && !await attached();++i) {
+        if(await page.evaluate(()=>labels.Ready && performance.now()-labels.Ready.at<600)) await click('Ready');
+        await page.waitForTimeout(500);
+      }
+      await until(()=>Boolean(readFlowers()[0]?.handle),null,'Native Ready did not produce a followed player');
+      await visible('Lvl 1');
+    }
+    const world=kind=>until(k=>readMapKind()===k&&readFlowers()[0],kind,'No living flower in map '+kind);
+    async function abandon() {
+      // Original toolbar on the desktop viewport, as exercised independently
+      // by native-voluntary-quit.browser.test.mjs.
+      await page.mouse.move(177,23);
+      await visible('Abandon game');
+      await page.mouse.click(177,23,{delay:65});
+      await until(()=>readMapKind()===1&&!readFlowers()[0]&&
+        labels.Ready&&performance.now()-labels.Ready.at<600,null,'Missing Garden lobby after Abandon');
+    }
     async function enter(first) {
       await page.goto(url);
       const form=page.getByLabel('试玩访问码');
@@ -141,18 +185,11 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
         await nick.fill(name);
         await click('OK');
       }
-      await visible('Ready');
-      await page.waitForTimeout(700);
-      for (let i=0;i<3;i++) {
-        if (await page.evaluate(()=>labels['Lvl 1'])) break;
-        if (await page.evaluate(()=>labels.Ready && performance.now()-labels.Ready.at<350)) await click('Ready');
-        await page.waitForTimeout(500);
-      }
-      await visible('Lvl 1');
+      await ready();
       assert.deepEqual(errors,[]);
     }
     await enter(true);
-    return {page,visible,click,enter,errors,until};
+    return {page,visible,click,enter,ready,world,abandon,errors,until,connections:()=>gameSockets};
   }
   const a=await client('Multi_A'), b=await client('Multi_B');
   const identity=player=>player.page.evaluate(async()=>{
@@ -182,15 +219,63 @@ for (const [host,publicAccess] of [['localhost',false],['127.0.0.1',true],['m28.
     {o:aPos,id:aByB.handle},'Remote player motion',5500);
   await a.page.keyboard.up('d');
   await a.page.mouse.move(640,360);
-  async function send(from,to,text) {
+  const observed=(page,expected)=>page.until(text=>Object.keys(labels).find(k=>k.includes(text)&&
+    performance.now()-labels[k].at<750),expected,'Native chat missing: '+expected,8000);
+  const lastPost=new Map();
+  async function post(from,text) {
+    // The native server enforces a 900 ms per-sender cooldown. Pacing every
+    // input prevents host speed from accidentally making this a burst test.
+    const due=(lastPost.get(from)??0)+1000;
+    if(due>Date.now()) await new Promise(resolve=>setTimeout(resolve,due-Date.now()));
     const input=from.page.locator('#textInputContainer input:visible');
     await input.click();
     await input.fill(text);
     await input.press('Enter');
-    await to.until(t=>Object.keys(labels).some(k=>k.includes(t)),text,'Native chat missing',8000);
+    lastPost.set(from,Date.now());
+  }
+  async function send(from,to,text,echo=text) {
+    await post(from,text);
+    return observed(to,echo);
   }
   await send(a,b,'hello from alpha');
   await send(b,a,'你好，来自乙');
+  if(exerciseMapIsolation) {
+    await Promise.all([a.world(1),b.world(1)]);
+    assert.match(await send(a,b,'!map m28同图广播','m28同图广播'),/^\[Map\] Multi_A \(#/);
+    assert.deepEqual([a.connections(),b.connections()],[1,1]);
+    await b.abandon();
+    await b.click('Desert');
+    await b.until(()=>readMapKind()===2,null,'Native Desert map selection not applied');
+    await b.ready();
+    await Promise.all([a.world(1),b.world(2)]);
+    // Require the sender's native echo for each message. No guessed state,
+    // silent textbox submission, or empty feed can satisfy this negative.
+    const isolation=[
+      [a,b,'A nearby stays Garden',false],[a,b,'A map stays Garden',true],
+      [b,a,'B nearby stays Desert',false],[b,a,'B map stays Desert',true],
+    ];
+    for(const [speaker,,message,all] of isolation) {
+      await post(speaker,(all?'!map ':'')+message);
+      const line=await observed(speaker,message);
+      assert.equal(line.startsWith('[Map] '),all);
+    }
+    await new Promise(resolve=>setTimeout(resolve,1250));
+    for (const [,recipient,message] of isolation) {
+      assert.equal(await recipient.page.evaluate(text=>Object.keys(labels).some(k=>k.includes(text)),message),
+        false,'Unexpected cross-map delivery: '+message);
+    }
+    await b.abandon();
+    await b.ready();
+    const [aBack,bBack]=await Promise.all([a.world(1),b.world(1)]);
+    // Returning to Garden deliberately chooses a random safe spawn. Whole-map
+    // chat must recover even when the new bodies are outside nearby range.
+    assert.match(await send(a,b,'!map m28返图甲','m28返图甲'),/^\[Map\] Multi_A \(#/);
+    assert.match(await send(b,a,'!map m28返图乙','m28返图乙'),/^\[Map\] Multi_B \(#/);
+    assert.deepEqual([a.connections(),b.connections()],[1,1]);
+    t.diagnostic(JSON.stringify({maps:[1,2,1],sockets:[1,1],separateMapChatSent:4,
+      separateMapChatLeaks:0,returnedDistance:Math.round(Math.hypot(aBack.x-bBack.x,aBack.y-bBack.y)),
+      bidirectionalMapChatRestored:true}));
+  }
   assert.equal((await readdir(guestDirectory)).length,publicAccess?2:1);
   await Promise.all([a.page.goto('about:blank'),b.page.goto('about:blank')]);
   await stop();

@@ -15,11 +15,19 @@ deployment step; neither the stable server nor an official account is touched.
   itself permission to redistribute official assets.
 - Official [m28.io](https://m28.io/) is described as an internal company
   website; these checks found no documented public self-host SDK or paired
-  guest server for 35adb4f. A normal fresh Chromium landing-page request to
-  [florr.io](https://florr.io/) was unavailable in this environment; the
-  two known public 35adb4f files still hash to the exact previous pins.
-  That proves the files are available, not that every region is still
-  presenting that as its latest build. No official sign-in was attempted.
+  guest server for 35adb4f. In the December 18 23:06–23:07 UTC recheck,
+  the ordinary [florr.io](https://florr.io/) home page loaded with a public
+  `client.js` URL for 35adb4f26da97ae97769676c24d3f4136108e638. Clicking
+  **Play as guest** left the canvas at **Connecting...** through repeated
+  observations. No account, sign-in, CAPTCHA, restricted route, or packet
+  inspection was used, and no game world was reached. This is a finding
+  about that cloud session, not a claim the official game is unavailable.
+  The official canvas Changelog was readable: its newest visible entry
+  was December 11, 2026 (web guest account-link prompting at level 50 and
+  mandatory linking from 75). The December 10 entry describes damage
+  and body types, balancing, and configuring training dummies from the
+  crafting menu. The visible top date does not establish when a binary
+  was published. Upstream still resolved to the same a0abfa70 commit.
 - A profile labeled **v12** is not automatically compatible. Public 52618cae
   source declares identity/profile commands 91/72 and 1190 inventory
   entries, 142 progress bytes, 14 talent bytes, and 85 species × 8 gallery

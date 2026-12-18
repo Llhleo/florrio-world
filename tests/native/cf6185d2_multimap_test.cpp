@@ -266,13 +266,37 @@ void check_voluntary_quit(const std::filesystem::path& root) {
       .varuint(world::client_petal(worn_before_quit[0].kind))
       .u8(world::client_rarity(worn_before_quit[0].rarity)).bytes;
   const auto fresh_quit=Writer{}.append(fresh_edit).append(leave(17,3).bytes).bytes;
+  const auto compact=[](unsigned seq,unsigned next) {return Writer{}.varuint(seq).varuint(76)
+      .varuint(next).varuint(62);};
+  require(send(compact(16,17)).empty() && authority.player() && !authority.player()->alive,
+          "a compact voluntary leave must not replace the explicit dead-run status");
   require(send(Writer{}.append(fresh_quit).append(ready(20).bytes)).empty() && authority.player() &&
           !authority.player()->alive,"a racing Abandon allowed an embedded Ready");
   require(send(Writer{}.append(fresh_quit)).size()==1 && !authority.player() && !session.active(),
           "a native Abandon coalesced with a fresh edit and racing death stayed at Loading");
   require(send(ready(20)).size()==1,"Abandon after death did not enable deliberate Ready");
   confirm_spawn();
-  std::cout<<"Native voluntary quit: pending edit, replay, death race, Garden and chosen map\n";
+  require(send(compact(21,22)).empty() && session.active(),
+          "compact leave was accepted without an explicit alternate home choice");
+  require(send(leave(21,3)).size()==1 &&
+          send(compact(24,25)).empty(), "compact leave must not be processed from the lobby");
+  require(send(Writer{}.varuint(24).varuint(45).varuint(2)).size()==1 &&
+          send(ready(25)).size()==1 && authority.world().map().map_id()=="ocean",
+          "no active selected home for the compact quit test");
+  const auto second_ocean=authority.player().value();
+  require(send(Writer{}.varuint(26).varuint(76)).empty() &&
+          send(compact(26,28)).empty() && send(compact(26,27),2).empty() &&
+          send(compact(26,27).append(ready(28).bytes)).empty() &&
+          session.active() && authority.player()->id==second_ocean.id,
+          "partial, out-of-order or compound compact leave mutated the active run");
+  require(send(compact(26,27)).size()==1 && !session.active() && !authority.player() &&
+          authority.world().map().map_id()=="garden" && !ocean.bodies().find(second_ocean.id),
+          "native compact Abandon after selecting an alternate start stayed Loading");
+  require(send(compact(26,27)).empty() &&
+          send(compact(26,27).append(ready(28).bytes)).size()==1,
+          "replayed compact Abandon suppressed deliberate Ready or left twice");
+  confirm_spawn();
+  std::cout<<"Native voluntary quit: compact and status forms, pending edit, replay, death race, Garden and chosen map\n";
 }
 
 struct Leg {
