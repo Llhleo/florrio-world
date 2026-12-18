@@ -660,8 +660,11 @@ class WorldInstance {
   // Called between simulation steps by the candidate's shared clock only.
   [[nodiscard]] bool has_timed_super() const { return timed_super_.valid(); }
   [[nodiscard]] core::EntityId try_spawn_timed_super();
+  enum class InterestSegmentWalk { legacy_tree, compact_live_slots };
   [[nodiscard]] std::vector<WorldEntityView> entities_in_interest(core::Vec2 center,
                                                                   double radius) const;
+  [[nodiscard]] std::vector<WorldEntityView> entities_in_interest(
+      core::Vec2 center, double radius, InterestSegmentWalk walk) const;
   [[nodiscard]] const EntityProfile* profile(core::EntityId id) const;
   [[nodiscard]] EntityProfile* profile(core::EntityId id);
 

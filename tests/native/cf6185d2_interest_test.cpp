@@ -98,6 +98,61 @@ void sustained_interest(const char* root) {
   check(std::ranges::count(read(swap,1053).deleted,*pinned)==1,"map swap did not erase old generation");
 }
 
+// The new compact walk must retain the offscreen reference chain and generate
+// exactly the same native bytes as the original full-ID tree, even across
+// a boundary move and erasing/reusing a chain's live entity slots.
+void segment_walk_native_parity(const char* root) {
+  using namespace florr;
+  using Walk=world::WorldInstance::InterestSegmentWalk;
+  auto map=world::GardenMap::load_from_text(R"MAP({
+    "schema":"world.compiled-map/1","mapId":"desert","source":{"sha256":"native-interest"},
+    "grid":{"width":16,"height":16,"tileWidth":512},
+    "bounds":{"minX":0,"minY":0,"maxX":8192,"maxY":8192},
+    "playableRegion":{"minX":0,"minY":0,"maxX":8192,"maxY":8192},"spawn":[4000,4100],
+    "collision":[],"checkpoints":[],"warps":[],"respawnAreas":[],"spawnAreas":[]
+  })MAP");
+  auto catalog=std::make_shared<const world::WorldCatalog>(world::WorldCatalog::load(
+      std::filesystem::path(root)/"data/catalog/catalog.json"));
+  world::WorldInstance instance(core::WorldInstanceId(81),std::move(map),77,catalog);
+  const core::AccountId account(1);
+  instance.enqueue_join(account,core::ConnectionId(1));
+  instance.step(.05);
+  const auto viewer_id=instance.players().find_account(account)->body;
+  const auto viewer_position=instance.view(viewer_id)->position;
+  const auto head=instance.admin_spawn_mob(world::Mob::centipede_desert,world::Rarity::unusual,
+                                          viewer_position+core::Vec2{1460,0});
+  const auto neighbor=instance.admin_spawn_mob(world::Mob::centipede_desert,world::Rarity::unusual,
+                                              viewer_position+core::Vec2{1450,120});
+  check(head.valid() && neighbor.valid(),"could not seed two real desert chains");
+  candidate_test::GardenInterest original(Walk::legacy_tree), compact;
+  const auto same_packet=[&](std::uint32_t tick) {
+    const auto viewer=instance.view(viewer_id).value();
+    cf::WorldProjection left(1,tick,5), right(1,tick,5);
+    original.append(left,instance,viewer);
+    compact.append(right,instance,viewer);
+    check(left.packet()==right.packet(),"compact segment walk changed native bytes");
+  };
+  const auto real_head=instance.view(head).value();
+  check((real_head.position-viewer_position).length()>1200+real_head.radius,
+        "first head must be offscreen before its tail restores the reference path");
+  same_packet(3);
+  check(compact.handle(head).has_value() && compact.handle(neighbor).has_value(),
+        "tails did not retain both offscreen live parents");
+  instance.bodies().find(viewer_id)->position=viewer_position-core::Vec2{180,0};
+  instance.step(.05);
+  same_packet(4);
+  const auto old_handle=compact.handle(head);
+  check(old_handle.has_value(),"edge move hid the whole first chain");
+  check(instance.admin_remove_mob(head),"could not erase the first chain");
+  const auto replacement=instance.admin_spawn_mob(world::Mob::centipede_desert,world::Rarity::unusual,
+                                                  viewer_position+core::Vec2{1360,-80});
+  check(replacement.valid(),"could not replace the first chain");
+  same_packet(5);
+  check(!compact.handle(head) && compact.handle(replacement).has_value() &&
+            compact.handle(replacement)!=old_handle,
+        "old head generation retained or aliased its replacement");
+}
+
 // Each viewer's native dummy total is accumulated from the numeric commands
 // in that connection's snapshots. Nearby teammates should still see hit flashes.
 void personal_dummy_numbers(const char* root) {
@@ -391,6 +446,7 @@ int main(int argc,char** argv) {
   personal_dummy_numbers(argv[1]);
   feedback(argv[1]);
   sustained_interest(argv[1]);
+  segment_walk_native_parity(argv[1]);
   functional_petals(argv[1]);
   const auto fail=[](bool ok,const char* note){if (!ok) throw std::runtime_error(note);};
   candidate_test::GardenAuthority garden(argv[1]);

@@ -4,6 +4,7 @@
 #include "world/rarity_radius.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -2538,12 +2539,29 @@ std::vector<WorldEntityView> WorldInstance::visible_entities() const {
 }
 std::vector<WorldEntityView> WorldInstance::entities_in_interest(core::Vec2 center,
                                                                  double radius) const {
+  return entities_in_interest(center, radius, InterestSegmentWalk::legacy_tree);
+}
+
+std::vector<WorldEntityView> WorldInstance::entities_in_interest(
+    core::Vec2 center, double radius, InterestSegmentWalk walk) const {
   const auto bounds = core::aabb_around(center, radius);
   if (!bounds.valid()) {
     throw std::invalid_argument("Invalid interest region");
   }
   std::vector<core::EntityId> selected;
+  // A query is read-only. Both the first body and each leader passed to
+  // visit_segment were resolved against the live EntityStore generation,
+  // so one bit per live slot suffices. Out-of-range fixture slots retain the
+  // original full-ID tracking; shared/legacy callers still default to the tree.
+  std::optional<std::bitset<maximum_entities + 1>> compact;
+  if (walk == InterestSegmentWalk::compact_live_slots) compact.emplace();
   std::set<core::EntityId> walked_segments;
+  const auto visit_segment = [&](core::EntityId id) {
+    if (!compact || id.slot >= compact->size()) return walked_segments.insert(id).second;
+    if (compact->test(id.slot)) return false;
+    compact->set(id.slot);
+    return true;
+  };
   const auto consider = [&](const sim::Body& body) {
     const auto* value = profile(body.id);
     if (!value || (body.position - center).length() > radius + value->display_radius) {
@@ -2554,7 +2572,7 @@ std::vector<WorldEntityView> WorldInstance::entities_in_interest(core::Vec2 cent
     // is outside it. Retain the whole reference path for the native renderer.
     if (value->segment) {
       auto segment = body.id;
-      while (walked_segments.insert(segment).second) {
+      while (visit_segment(segment)) {
         const auto brain = mob_brains_.find(segment);
         if (brain == mob_brains_.end() || !store_.find(brain->second.leader)) break;
         segment = brain->second.leader;

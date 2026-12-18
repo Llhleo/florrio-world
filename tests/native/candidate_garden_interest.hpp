@@ -20,6 +20,10 @@ namespace florr::candidate_test {
 
 class GardenInterest {
  public:
+  using SegmentWalk = world::WorldInstance::InterestSegmentWalk;
+  explicit GardenInterest(SegmentWalk segment_walk = SegmentWalk::compact_live_slots)
+      : segment_walk_(segment_walk) {}
+
   void append(wire::candidate::cf6185d2::WorldProjection& out,
               const world::WorldInstance& world,const world::WorldEntityView& viewer,
               std::uint32_t region=wire::candidate::cf6185d2::fixture_region,
@@ -38,7 +42,8 @@ class GardenInterest {
     world_=&world;
     life_=viewer.life;
     event_cursor_=world.event_cursor();
-    auto visible=world.entities_in_interest(viewer.position,1200 / authoritative_view_zoom(world,viewer));
+    auto visible=world.entities_in_interest(
+        viewer.position,1200 / authoritative_view_zoom(world,viewer),segment_walk_);
     std::sort(visible.begin(),visible.end(),[&](const auto& a,const auto& b){
       const auto da=(a.position-viewer.position).squared_length();
       const auto db=(b.position-viewer.position).squared_length();
@@ -156,6 +161,7 @@ class GardenInterest {
   }
 
  private:
+  SegmentWalk segment_walk_;
   // Preserve the original numbering for the first 32,752 objects, then
   // use only explicitly erased slots, oldest first. Slots 1–15 are reserved.
   std::optional<std::uint32_t> take_handle() {
