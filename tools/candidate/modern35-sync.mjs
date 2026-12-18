@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { candidateIdentity } from './native-preview.mjs';
 import { modernClient } from './modern35-identity.mjs';
+import { readMapReuseInputs, verifyCandidateMapReuse } from './map-reuse.mjs';
 const planPath = new URL('../../data/candidates/modern35-sync.json', import.meta.url);
 const check = (condition, message) => { if (!condition) throw Error(message); };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -191,6 +192,56 @@ export function verifyModernResourceSync({modernAssets,baseAssets}, plan = loadM
     unchangedMaps:maps, changedCommonResources:changed.length, canActivate:false };
 }
 
+// Bridge the legacy compiled world back to the same public map data in
+// both pinned clients. Exact resource equality here never assigns an ID
+// on the game wire or enables an inactive/dynamic destination.
+export function comparePinnedMapGeometry(enabled,before,after,readSource) {
+  return enabled.map(({id,asset,route,compiledSha256})=>{
+    const legacy=before.get(asset), current=after.get(asset);
+    check(legacy && current, 'A pinned client map absent: '+id);
+    check(legacy.equals(current), 'A pinned client map changed: '+id);
+    check(isDeepStrictEqual(JSON.parse(current),JSON.parse(readSource(asset))),
+      'A pinned client map differs from authoritative map source: '+id);
+    return {id,route,compiledSha256,modernAssetSha256:sha(current)};
+  });
+}
+
+// Tiled tileset art paths may change without changing tile dimensions,
+// collision objects, or any gameplay-relevant fields. Ignore only that key
+// on individual tile records, not arbitrary nested objects or metadata.
+export function checkTilesetGeometry(pinnedBytes,worldBytes) {
+  const clean=bytes=>{
+    const document=JSON.parse(bytes);
+    if (document.type==='tileset' && !Object.hasOwn(document,'tiles')) return document;
+    check(Array.isArray(document.tiles),'Expected a Tiled terrain tileset');
+    return {...document,tiles:document.tiles.map(({image,...geometry})=>geometry)};
+  };
+  check(isDeepStrictEqual(clean(pinnedBytes),clean(worldBytes)),
+    'Pinned tileset differs from authoritative tileset geometry');
+}
+
+export function auditModern35MapCompatibility({modernAssets,baseAssets}) {
+  const before=readTable(wellKnownPair(baseAssets,candidateIdentity));
+  const after=readTable(wellKnownPair(modernAssets,modernClient));
+  const reuse=verifyCandidateMapReuse();
+  const {index}=readMapReuseInputs();
+  const enabled=comparePinnedMapGeometry(reuse.maps,before,after,asset=>
+    readFileSync(new URL('../../reference/2026-12-04/embedded/'+asset,import.meta.url)));
+  const tilesets=['tiles/tileset.tsj','tiles/tileset_diagonal.tsj'];
+  for (const asset of tilesets) {
+    const prior=before.get(asset), current=after.get(asset);
+    check(prior && current && prior.equals(current),'Pinned tileset asset changed: '+asset);
+    checkTilesetGeometry(current,readFileSync(new URL('../../reference/2026-12-04/embedded/'+asset,import.meta.url)));
+  }
+  const crystal=index.maps.find(m=>m.mapId==='crystal_room');
+  const crystalAsset='maps/crystal_room.tmj', prior=before.get(crystalAsset), current=after.get(crystalAsset);
+  check(prior && current && prior.equals(current) && crystal?.enabled===false,
+    'Crystal Room public asset or disabled candidate state changed');
+  return {build:modernClient.build,enabled,knownStaticTransferCount:reuse.playableTransfers, tilesetsVerified:tilesets.length,
+    crystalRoom:{authoredAssetPresent:true,enabledInCandidate:false},
+    unresolvedDynamicMaps:reuse.unresolvedDynamicMaps,officialGameplayVerified:false,canActivate:false};
+}
+
 // Offline Web Audio conformance. All MP3 bytes stay inside this function
 // and an isolated temporary browser process. Only counts/lengths come back.
 // This tests the platform decoder, not the game's dispatch, mixer or controls.
@@ -246,10 +297,11 @@ export async function auditModernAudioDecode({modernAssets,executablePath}) {
 
 if(process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   try {
-    const [modernAssets,baseAssets,...extras]=process.argv.slice(2);
-    check(modernAssets && baseAssets && !extras.length,
-      'Usage: node tools/candidate/modern35-sync.mjs MODERN_ASSET_DIR CF_ASSET_DIR');
+    const [modernAssets,baseAssets,mode,...extras]=process.argv.slice(2);
+    check(modernAssets && baseAssets && !extras.length && (!mode || mode==='--maps'),
+      'Usage: node tools/candidate/modern35-sync.mjs MODERN_ASSET_DIR CF_ASSET_DIR [--maps]');
     const plan=loadModernSyncPlan();
-    console.log(JSON.stringify({plan, resourceAudit:verifyModernResourceSync({modernAssets,baseAssets},plan)},null,2));
+    console.log(JSON.stringify(mode==='--maps'?auditModern35MapCompatibility({modernAssets,baseAssets}):
+      {plan, resourceAudit:verifyModernResourceSync({modernAssets,baseAssets},plan)},null,2));
   } catch(error) { console.error(error.message); process.exitCode=1; }
 }

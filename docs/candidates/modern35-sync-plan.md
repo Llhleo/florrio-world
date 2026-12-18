@@ -29,3 +29,22 @@ WORLD_MODERN35_ASSETS=/path/to/35adb4f WORLD_CANDIDATE_ASSETS=/path/to/cf6185d2 
 WORLD_BROWSER=/path/to/chromium node --test --test-concurrency=1 \
   tests/candidate/modern35-sync.test.mjs tests/candidate/modern35-client.browser.test.mjs
 ```
+
+### Verify terrain against both browser builds
+
+```sh
+node tools/candidate/modern35-sync.mjs /path/to/35adb4f /path/to/cf6185d2 --maps
+```
+
+This reads the pinned clients' actual embedded map and tileset bytes rather
+than inferring compatibility from the count of unchanged maps. The nine
+enabled authoritative map sources match as Tiled JSON, and their compiled
+server files pass the existing digest checks. The two tilesets match in
+geometry; only a tile's image path is ignored when comparing against the
+authoritative source. The candidate index has 21 validated static transfers;
+this is not a test of the stock client's wire route, zone availability, or a
+player walking through all 21 portals.
+
+Crystal Room artwork is present and unchanged but its candidate entry is
+still disabled. Neither Pyramid layout is implemented. This check must not
+enable those maps, assign values on the network, or approve deployment.
