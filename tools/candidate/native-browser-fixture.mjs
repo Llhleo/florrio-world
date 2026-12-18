@@ -10,6 +10,9 @@ import { chromium } from 'playwright-core';
 import { discoveryResponse } from '../client/discovery.mjs';
 import { adaptNativePreview, candidateIdentity, mapCandidateGuestUrl, verifyCandidateAssets } from './native-preview.mjs';
 import { adaptCandidateDustDamage } from './native-dust-damage.mjs';
+import { installNativeAudioObserver } from './cf-match-audio-observer.mjs';
+import { inspectCfMatchAudioSettings } from './cf-match-audio-settings.mjs';
+import { installNativeUiObserver } from '../client/native-ui.mjs';
 
 const ORIGIN = 'http://localhost:17897';
 const mapLabels = Object.freeze({0:'Training Grounds',1:'Garden',2:'Desert',3:'Ocean',4:'Jungle',7:'Ant Hell',16:'Hel',17:'Sewers',19:'Factory',20:'Pyramid',21:'Crystal Room'});
@@ -767,12 +770,14 @@ export async function runNativeReconnectFixture(options) {
   return runNativeAuthorityFixture(options,false);
 }
 
-async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false, portalProfile='wild',mummyEncounter=false,pyramidPath,pyramidSeed}, lifecycle) {
+async function runNativeAuthorityFixture({directory, executablePath, authorityBinary, sourceRoot, map, onEncounter, manaEncounter=false, reloadWhileDead=false, portalProfile='wild',mummyEncounter=false,pyramidPath,pyramidSeed,audioAudit=false}, lifecycle) {
   if ((manaEncounter && !onEncounter) || (onEncounter && (!lifecycle || map || typeof onEncounter!=='function'))) throw new Error('Invalid local encounter proof');
   const mapKinds={desert:2,ocean:3,jungle:4,sewers:17,ant_hell:7,factory:19,pyramid:20,crystal_room:21};
   if (map && (!lifecycle || !Object.hasOwn(mapKinds,map))) throw new Error('Unsupported portal trial');
   if ((map==='pyramid')!==!!pyramidPath || (pyramidPath && (!Number.isInteger(pyramidSeed) || pyramidSeed<0 || pyramidSeed>0xffffffff || pyramidSeed===1)))
     throw new Error('Expected a non-default pinned Pyramid fixture seed');
+  if (audioAudit && (!lifecycle || map!=='desert' || portalProfile!=='isolated' || mummyEncounter))
+    throw Error('Match audio requires the private Desert combat fixture');
   const crystal=map==='crystal_room';
   if(crystal && portalProfile!=='isolated') throw Error('Crystal Room requires the private isolated trial');
   const originMap=pyramidPath?'desert':'garden';
@@ -781,7 +786,8 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
   const wasm = readFileSync(path.join(directory,'client.wasm'));
   verifyCandidateAssets(js,wasm);
   const {source} = adaptNativePreview(js);
-  const browser = await chromium.launch({executablePath,args:[
+  const browser = await chromium.launch({executablePath,
+    ignoreDefaultArgs:audioAudit?['--mute-audio']:undefined,args:[
     '--no-proxy-server','--disable-quic','--host-resolver-rules=MAP * ~NOTFOUND',
   ]});
   // The multimap pipe exercises the actual picker and allows a second socket.
@@ -799,6 +805,10 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
   try {
     const context = await browser.newContext({serviceWorkers:'block',locale:'en-US',viewport:{width:1280,height:900}});
     if (lifecycle) await context.addInitScript(()=>window.__fixtureDeath=true);
+    if (audioAudit) {
+      await context.addInitScript(installNativeAudioObserver);
+      await context.addInitScript(installNativeUiObserver);
+    }
     if (onEncounter) await context.addInitScript(()=>{
       window.__fixtureProgress=true;
       localStorage.setItem('florrio_tutorial','complete');
@@ -806,6 +816,9 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
     await installFixtureHttp(context,{source,wasm,requestEvents,intercepted,rejectedExternal,paths});
     const page = await context.newPage();
     recordNativeErrors(page,errors);
+    const audioPhase=async name=>{
+      if(audioAudit)await page.evaluate(phase=>window.__cfMatchAudio.setPhase(phase),name);
+    };
     await context.routeWebSocket('**/*', route => {
       const url = new URL(route.url());
       if (url.host !== new URL(ORIGIN).host || url.protocol !== 'ws:' || url.username || url.password || url.search || url.hash) return route.close();
@@ -860,7 +873,10 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         if (record.open) return {auto:true};
         return page.evaluate(() => window.__fixtureInitialized && window.__guestLabel);
       }, 'guest entry', errors);
-      if (!entry.auto && !record.open) await page.mouse.click(entry.x,entry.y);
+      if (!entry.auto && !record.open) {
+        await audioPhase('guest');
+        await page.mouse.click(entry.x,entry.y);
+      }
       const proof = await waitForNativePhase(async () => {
         if (!record.open) return null;
         // An OPEN can be waiting for the child to finish its bounded cold
@@ -877,6 +893,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
       if (!target) throw new Error('Native candidate Ready target disappeared');
       await page.mouse.move(target.x,target.y);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await audioPhase('ready');
       await page.mouse.click(target.x,target.y,{delay:60});
       const actor = await waitForNativePhase(() => record.first,'authority Ready',errors);
       const scene = await awaitNativeScene(page,proof.guest.stage,'player',errors,'CfGarden',actor.position,kind);
@@ -885,6 +902,12 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
     await page.goto(ORIGIN);
     const initial = connections[0];
     const firstScene = await enter(initial);
+    let soundSettings,soundPhases;
+    if (audioAudit) {
+      await audioPhase('settings');
+      soundSettings=await inspectCfMatchAudioSettings(page);
+      await audioPhase('map_entry');
+    }
     if (lifecycle) {
       // The private pipe can stage a portal approach, spawn a controlled test
       // target, and cause a real simulation death. All client lifecycle commands,
@@ -996,6 +1019,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         await awaitNativeScene(page,'profile','player',errors,'CfGarden',current.position,kind);
         const before=await command(mummyEncounter?'MUMMY':'TARGET');
         if(before.targetHp!==(mummyEncounter?6:100) || before.attack) throw new Error('Expected live neutral target: '+JSON.stringify(before));
+        await audioPhase('combat');
         await page.mouse.down({button:'left'});
         const hit=await until(a=>a.attack && a.targetHp>0 && a.targetHp<before.targetHp,'No damage while holding native attack',48);
         if (!hit.targetHandle || hit.targetHandle!==before.targetHandle) throw new Error('Target projection lost');
@@ -1022,6 +1046,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         }
         if (process.env.PORTAL_TRACE) console.error('Native attack confirmed',map,hit.targetHp,health);
       }
+      await audioPhase('death');
       const dead = await command('KILL');
       const readButton = label => page.evaluate(key => {
         const labels=window.__nativeSceneLabels, button=labels[key], now=performance.now();
@@ -1078,6 +1103,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         return (await observeNativeScene(page,'profile','CfGarden',kind)).stage==='lobby';
       });
       if (initial.current?.alive) throw new Error('Unexpected authority state in the post-death lobby');
+      await audioPhase('respawn');
       const fresh = await clickUntil('ready',async(clicked)=>{
         const actor=clicked?await command('TICK'):initial.current;
         return actor?.alive&&actor.life!==dead?.life?actor:null;
@@ -1085,6 +1111,10 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
       const rendered = await awaitNativeScene(page,'profile','player',errors,'CfGarden',fresh.position,kind);
       const renderedHandle = (await observeSceneHandles(page)).actor;
       const bodyPixels = await awaitRenderedBody(page,errors,kind);
+      if(audioAudit) {
+        await page.waitForTimeout(250);
+        soundPhases=await page.evaluate(()=>window.__cfMatchAudio.report());
+      }
       if (map) {
         initial.frozen=true;
         await pending;
@@ -1100,6 +1130,7 @@ async function runNativeAuthorityFixture({directory, executablePath, authorityBi
         Object.assign(portalTrial,{after,rejoined});
       }
       return {first:initial.first,dead,fresh,rendered,renderedHandle,bodyPixels,greetingKinds,errors,portalTrial,
+        ...(audioAudit?{soundSettings,soundPhases,mediaRequests:[...requestEvents].filter(r=>r.resourceType()==='media').length}:{}),
         continuedNetworkRequests:[...requestEvents].filter(req=>!intercepted.has(req)).length};
     }
     initial.move = true;

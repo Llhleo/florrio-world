@@ -147,6 +147,18 @@ function readTable(wasm) {
   }
   return table;
 }
+// The compatible client has generic audio APIs even when no in-game media
+// are embedded. Examine the pinned file table rather than searching strings.
+export function inspectCfNativeAudioAssets(directory) {
+  const resources=readTable(wellKnownPair(directory,candidateIdentity));
+  const ui=resources.get('i18n/en_US/ui.txt')?.toString('utf8')??'';
+  return {
+    embeddedAudio:[...resources.keys()].filter(name=>/^audio\//i.test(name)||
+      /\.(?:mp3|wav|ogg|opus|flac|aac|m4a|webm)$/i.test(name)).length,
+    audioSetting:ui.split('\n').some(line=>/^UI\/Settings\/(?:Audio|SoundVolume|VolumePercent)(?:\/|=)/.test(line)),
+  };
+}
+
 // A gear preset selecting its associated tree is distinct from switching a tree
 // in the talent menu. An announcement proves the former is intended, not that
 // either our candidate or the original server processed a particular input.
