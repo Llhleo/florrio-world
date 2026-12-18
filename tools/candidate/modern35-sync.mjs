@@ -191,6 +191,59 @@ export function verifyModernResourceSync({modernAssets,baseAssets}, plan = loadM
     unchangedMaps:maps, changedCommonResources:changed.length, canActivate:false };
 }
 
+// Offline Web Audio conformance. All MP3 bytes stay inside this function
+// and an isolated temporary browser process. Only counts/lengths come back.
+// This tests the platform decoder, not the game's dispatch, mixer or controls.
+export async function auditModernAudioDecode({modernAssets,executablePath}) {
+  const plan=loadModernSyncPlan();
+  const sounds=[...readTable(wellKnownPair(modernAssets,modernClient))]
+    .filter(([name])=>/^audio\/[A-Za-z0-9_/-]+\.mp3$/.test(name));
+  const byteCount=sounds.reduce((sum,[,bytes])=>sum+bytes.length,0);
+  check(sounds.length===plan.resources.mp3Count&&byteCount===plan.resources.mp3Bytes&&byteCount<1024*1024,
+    'Unexpected bounded set of modern sound payloads');
+  const {chromium}=await import('playwright-core');
+  const browser=await chromium.launch({executablePath,args:['--no-proxy-server','--disable-quic',
+    '--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
+  try {
+    const context=await browser.newContext({serviceWorkers:'block'});
+    let blockedRequests=0;
+    await context.route('**/*',r=>{++blockedRequests;return r.abort();});
+    await context.routeWebSocket('**/*',socket=>{++blockedRequests;return socket.close();});
+    const page=await context.newPage();
+    const decoded=await page.evaluate(async clips=>{
+      // A native Chromium OfflineAudioContext decoding without any device
+      // output or microphone; no official page, script, account or service.
+      const sampleRate=48000;
+      const ctx=new OfflineAudioContext(1,1,sampleRate);
+      let ok=0, nonSilent=0, minFrames=Infinity, maxFrames=0, totalFrames=0, peakChannels=0;
+      const failures=[];
+      for(const [index,clip] of clips.entries()){
+        try {
+          const payload=Uint8Array.from(atob(clip),ch=>ch.charCodeAt(0));
+          const data=await ctx.decodeAudioData(payload.buffer);
+          if(data.length<1||data.length>sampleRate*10||data.sampleRate!==sampleRate||
+              data.numberOfChannels<1||data.numberOfChannels>2) {failures.push(index);continue;}
+          let finite=true, positive=false;
+          for(let c=0;c<data.numberOfChannels;c++)for(const sample of data.getChannelData(c)){
+            finite&&=Number.isFinite(sample);
+            positive||=Math.abs(sample)>1e-5;
+          }
+          if(!finite){failures.push(index);continue;}
+          ++ok;nonSilent+=Number(positive);
+          minFrames=Math.min(minFrames,data.length);
+          maxFrames=Math.max(maxFrames,data.length);
+          totalFrames+=data.length;
+          peakChannels=Math.max(peakChannels,data.numberOfChannels);
+        } catch {failures.push(index);}
+      }
+      return {ok,nonSilent,minFrames:Number.isFinite(minFrames)?minFrames:0,maxFrames,totalFrames,peakChannels,sampleRate,
+        failedCount:failures.length};
+    },sounds.map(([,bytes])=>bytes.toString('base64')));
+    return {build:modernClient.build,embeddedMp3:sounds.length,byteCount,...decoded,
+      inGamePlaybackVerified:false,blockedRequests,canActivate:false};
+  } finally {await browser.close();}
+}
+
 if(process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   try {
     const [modernAssets,baseAssets,...extras]=process.argv.slice(2);
