@@ -147,6 +147,29 @@ function readTable(wasm) {
   }
   return table;
 }
+// A gear preset selecting its associated tree is distinct from switching a tree
+// in the talent menu. An announcement proves the former is intended, not that
+// either our candidate or the original server processed a particular input.
+export function verifyModern35LoadoutEvidence({modernAssets,baseAssets}) {
+  const file='i18n/en_US/changelog.txt';
+  const dateForLink=table=>{
+    const lines=table.get(file)?.toString('utf8').split(/\r?\n/);
+    check(lines,'Missing English changelog');
+    let date;
+    for(const line of lines){
+      if(/^[A-Z][a-z]+ \d{1,2}(?:st|nd|rd|th) \d{4}$/.test(line)) date=line;
+      if(/^\s*- /.test(line) && /each petal loadout is linked to a talent loadout/i.test(line) &&
+         /selected when you load it/i.test(line)) return date;
+    }
+    return null;
+  };
+  const baseline=dateForLink(readTable(wellKnownPair(baseAssets,candidateIdentity)));
+  const target=dateForLink(readTable(wellKnownPair(modernAssets,modernClient)));
+  check(baseline===null && target==='December 7th 2026','Linked loadout changelog entry/date mismatch');
+  return {baseline:candidateIdentity.build,target:modernClient.build,announcement:'2026-12-07',
+    selectsAssociatedTreeOnGearLoad:true,nativePairSwitchVerified:false,serverParityVerified:false};
+}
+
 export function verifyModernResourceSync({modernAssets,baseAssets}, plan = loadModernSyncPlan()) {
   const before=readTable(wellKnownPair(baseAssets,candidateIdentity));
   const after=readTable(wellKnownPair(modernAssets,modernClient));
