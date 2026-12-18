@@ -51,6 +51,7 @@ inline world::CombatRules local_mechanic_rules(
   base.preserve_mounted_missile_health = true;
   base.modern_rock_fly_balance = true;
   base.second_chance_enable_warmup = true;
+  base.native_missile_durability = true;
   return base;
 }
 

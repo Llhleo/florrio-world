@@ -759,6 +759,192 @@ void battery_does_not_stop_moving_targets() {
         "projectile hits do not discharge Battery");
 }
 
+void native_hostile_missile_durability() {
+  using florr::app::candidate::cf6185d2::local_mechanic_rules;
+  for (const std::uint8_t type : {1, 2, 3, 6, 7}) {
+    auto world = make_world();
+    world->set_combat_rules(local_mechanic_rules(world->combat_rules()));
+    const auto point = center(*world) + core::Vec2{200, 0};
+    const auto petal = contact_petal(*world, w::Petal::basic, point);
+    world->profile(petal)->damage = 10;
+    const auto shot = world->spawn_entity(w::EntityKind::projectile, "Native hostile missile", point, 3, 100);
+    auto* projectile = world->profile(shot);
+    projectile->petal = w::Petal::missile;
+    projectile->native_projectile_type = type;
+    projectile->hostile = true;
+    projectile->damage = 20;
+    projectile->projectile_age = .05;
+    projectile->lifetime = 1;
+    const auto both = [&] {
+      world->bodies().find(petal)->position = point;
+      world->bodies().find(shot)->position = point;
+      world->profile(petal)->orbit_velocity = {};
+      world->profile(shot)->velocity = {};
+    };
+    const auto applied = [&](auto cursor, core::EntityId source, core::EntityId target) {
+      return std::count_if(world->events_after(cursor), world->events().end(), [&](const auto& hit) {
+        return hit.type == "health-change" && hit.attacker == source && hit.entity == target;
+      });
+    };
+    auto events = world->event_cursor();
+    world->step(.05);
+    const auto* current = world->profile(shot);
+    check(current && near(current->health, 90) && near(world->profile(petal)->health, 80) &&
+              applied(events, shot, petal) == 1 && applied(events, petal, shot) == 1,
+          "A native missile loses 10 HP, hits once for 20 and survives Type " + std::to_string(type));
+    if (!current) continue;
+    both();
+    world->step(.05);
+    current = world->profile(shot);
+    check(current && near(current->health, 82) && near(world->profile(petal)->health, 62),
+          "Second contact scales both sides from their pre-contact HP");
+    if (!current) continue;
+    const auto behind = contact_petal(*world, w::Petal::basic, point + core::Vec2{3, 0});
+    both();
+    world->profile(petal)->damage = 10000;
+    events = world->event_cursor();
+    world->step(.05);
+    check(!world->profile(shot) && near(world->profile(behind)->health, 100) &&
+              applied(events, shot, behind) == 0,
+          "A broken missile cannot damage later contacts in the same sweep");
+    const auto fading = world->spawn_entity(w::EntityKind::projectile, "Native timeout", point + core::Vec2{500, 0}, 3, 100);
+    auto* expiring = world->profile(fading);
+    expiring->native_projectile_type = type;
+    expiring->hostile = true;
+    expiring->projectile_age = .05;
+    expiring->lifetime = .01;
+    events = world->event_cursor();
+    world->step(.05);
+    check(!world->profile(fading) && std::count_if(world->events_after(events), world->events().end(),
+          [&](const auto& e) { return e.type == "projectile-expired" && e.entity == fading; }) == 1,
+          "Durability does not change lifetime expiration");
+  }
+  // Ordinary launch/contact does not get a new policy unless the known
+  // detached hostile descriptor is selected in the new candidate.
+  for (const bool modern : {false, true}) {
+    for (const std::uint8_t type : {0, 5, 8, 11, 2}) {
+      auto world = make_world();
+      if (modern) world->set_combat_rules(local_mechanic_rules(world->combat_rules()));
+      if (modern && type == 2) continue;
+      const auto point = center(*world) + core::Vec2{200, 0};
+      const auto petal = contact_petal(*world, w::Petal::basic, point);
+      world->profile(petal)->damage = 10;
+      const auto shot = world->spawn_entity(w::EntityKind::projectile, "Unchanged hostile arc", point, 3, 100);
+      auto* p = world->profile(shot);
+      p->petal = w::Petal::missile;
+      p->native_projectile_type = type;
+      p->hostile = true;
+      p->damage = 20;
+      p->projectile_age = .05;
+      p->lifetime = 1;
+      world->step(.05);
+      check(!world->profile(shot) && near(world->profile(petal)->health, 80),
+            "Legacy/default and unlisted projectile descriptors retain existing contact behavior");
+    }
+  }
+}
+
+void native_missile_sweep_and_owner_controls() {
+  using florr::app::candidate::cf6185d2::local_mechanic_rules;
+  auto world = make_world();
+  world->set_combat_rules(local_mechanic_rules(world->combat_rules()));
+  const auto flower = player(*world).body;
+  const auto owner = player(*world).account;
+  const auto life = player(*world).life;
+  const auto origin = center(*world);
+  const auto fire = [&](core::Vec2 point, bool hostile, std::uint8_t type, double hp = 100) {
+    const auto id = world->spawn_entity(w::EntityKind::projectile, "Native fixture shot",
+        point, 3, hp, hostile ? core::AccountId{} : owner, hostile ? core::LifeId{} : life);
+    auto* shot = world->profile(id);
+    shot->hostile = hostile;
+    shot->native_projectile_type = type;
+    shot->petal = w::Petal::missile;
+    shot->damage = 20;
+    shot->lifetime = 2;
+    shot->projectile_age = .05;
+    return id;
+  };
+  const auto point = origin + core::Vec2{400, 0};
+  const auto intercept = contact_petal(*world, w::Petal::basic, point);
+  world->profile(intercept)->damage = 10;
+  const auto fast = fire(point - core::Vec2{125, 0}, true, 2);
+  world->profile(fast)->velocity = {5000, 0};
+  auto cursor = world->event_cursor();
+  world->step(.05);
+  const auto* bullet = world->profile(fast);
+  check(bullet && near(bullet->health, 90) && near(world->profile(intercept)->health, 80) &&
+            (world->bodies().find(fast)->position - point).length() > 100,
+        "Swept native collision catches a crossing shot even outside the interceptor broadphase");
+  const auto events_for = [&](auto start, core::EntityId id, std::string_view kind) {
+    return std::count_if(world->events_after(start), world->events().end(),
+          [&](const auto& event) { return event.entity == id && event.type == kind; });
+  };
+  check(events_for(cursor, fast, "projectile-hit") == 1, "Fast crossing emits one resolved projectile hit");
+  world->erase_entity(fast);
+
+  // An attached enemy missile is still damageable from its outside, but
+  // never retaliates until launch. Use an inert carrier to keep the pose fixed.
+  const auto carrier = world->spawn_mob(w::Mob::rock, point + core::Vec2{250, 0}, 5, 1000);
+  const auto mounted = fire(point, true, 2);
+  world->bodies().find(carrier)->facing = {1, 0};
+  auto* attached = world->profile(mounted);
+  attached->projectile_attached = true;
+  attached->projectile_source = carrier;
+  attached->projectile_offset = {-250, 0};
+  world->bodies().find(intercept)->position = point;
+  cursor = world->event_cursor();
+  world->step(.05);
+  const auto* mounted_view = world->profile(mounted);
+  check(mounted_view && mounted_view->projectile_attached && near(mounted_view->health, 92) &&
+            near(world->profile(intercept)->health, 80) &&
+            events_for(cursor, mounted, "projectile-hit") == 0,
+        "Attached missile remains a one-way interceptable target");
+  world->erase_entity(mounted);
+  world->erase_entity(intercept);
+
+  auto* body = world->profile(flower);
+  body->status.spawn_protected_until = world->elapsed() + 5;
+  const auto protected_hp = body->health;
+  const auto assault = fire(origin, true, 3, 10000);
+  auto* stinger = world->profile(assault);
+  stinger->poison_on_hit = 10;
+  stinger->poison_seconds = 2;
+  cursor = world->event_cursor();
+  world->step(.05);
+  check(near(body->health, protected_hp) && body->status.poison_until <= world->elapsed() &&
+            near(world->profile(assault)->health, 10000) && events_for(cursor, assault, "projectile-hit") == 0,
+        "Spawn-protected flower is neither hit nor poisoned by a durable missile");
+  body->status.spawn_protected_until = 0;
+  // Separation still runs while protected, so force a second real overlap.
+  world->bodies().find(assault)->position = world->bodies().find(flower)->position;
+  const auto body_hit = body->damage;
+  cursor = world->event_cursor();
+  world->step(.05);
+  check(near(body->health, protected_hp - 20) && body->status.poison_until > world->elapsed() &&
+            near(world->profile(assault)->health, 10000 - body_hit) &&
+            events_for(cursor, assault, "projectile-hit") == 1,
+        "Vulnerable flower and native dart trade once and retain native poison payload");
+  world->erase_entity(assault);
+
+  const auto ally = world->spawn_entity(w::EntityKind::mob, "Summon", point, 7, 100, owner, life);
+  world->profile(ally)->mob = w::Mob::rock;
+  world->profile(ally)->damage = 10;
+  const auto friendly = fire(point, false, 2);
+  world->step(.05);
+  check(world->profile(friendly) && near(world->profile(ally)->health, 100),
+        "An owned native shot cannot damage an allied summon");
+  world->erase_entity(friendly);
+  const auto hostile = fire(point, true, 7);
+  cursor = world->event_cursor();
+  world->step(.05);
+  check(world->profile(hostile) && near(world->profile(hostile)->health, 90) &&
+            near(world->profile(ally)->health, 80) &&
+            std::any_of(world->events_after(cursor), world->events().end(), [&](const auto& event) {
+              return event.type == "health-change" && event.entity == hostile &&
+                     event.owner == owner && event.attacker == ally && event.attacker_life == life;
+            }), "Summon intercepts once with its own attribution; enemy ownership is not adopted");
+}
+
 void lightning_factions_and_projectile_bounces() {
   auto world = make_world();
   const auto origin = center(*world) + core::Vec2{200, 0};
@@ -1286,6 +1472,8 @@ int main() {
   mitigated_mob_armor();
   modern_rock_and_fly_balance();
   damaged_petal_projectile();
+  native_hostile_missile_durability();
+  native_missile_sweep_and_owner_controls();
   lightning_factions_and_projectile_bounces();
   battery_does_not_stop_moving_targets();
   bone_armor_and_fang_applied_damage();

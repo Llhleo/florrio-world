@@ -99,6 +99,8 @@ struct CombatRules {
   bool modern_rock_fly_balance{};
   // New candidate only: Second Chance must be continuously enabled for 10s.
   bool second_chance_enable_warmup{};
+  // New candidate: only the reviewed, detached hostile missile families.
+  bool native_missile_durability{};
 };
 
 struct SpongeDamage {
@@ -449,6 +451,7 @@ struct DamageEvent {
   bool psionic_shared{};
   // Single-use projectile entities can expire before queued HP settlement.
   std::optional<AttackType> projectile_attack{};
+  bool native_missile_contact{};
 };
 
 enum class JoinSpawn { regular, respawn, garden_respawn };

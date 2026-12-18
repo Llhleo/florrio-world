@@ -1215,6 +1215,75 @@ void WorldInstance::resolve_contacts(double dt) {
     for (const auto& [slot, box] : boxes) petal_hitbox_index->insert(slot, box);
   };
 
+  const auto native_missile = [&](const EntityProfile& source) {
+    if (!combat_rules_.native_missile_durability || source.kind != EntityKind::projectile ||
+        !source.hostile || source.owner.valid() || source.projectile_attached || source.native_web ||
+        source.lifetime <= 0) return false;
+    // The existing candidate maps 1/2/3/6/7 to Dandelion, Hornet,
+    // Scorpion, Mantis and Wasp. Web, Pearl, modded and allied shots stay out.
+    switch (source.native_projectile_type) {
+      case 1: case 2: case 3: case 6: case 7: return true;
+      default: return false;
+    }
+  };
+  const auto independent_interceptor = [](const EntityProfile& defender) {
+    // Continue to run the separate Lightning discharge / Glass cooldown
+    // branches. We do not apply another direct retaliation from them.
+    return defender.kind == EntityKind::petal &&
+           (defender.petal == Petal::lightning || defender.petal == Petal::glass);
+  };
+  const auto contact_base = [&](const EntityProfile& source, bool orbiting, core::LifeId source_life) {
+    double damage = source.damage;
+    if (orbiting) {
+      damage *= petal_behavior(source.petal).param("damageMultiplier", 1);
+    }
+    if (source.petal == Petal::triangle) {
+      if (const auto* rules = definition_for_rarity(Petal::triangle, source.rarity)) {
+        const auto attr = [&](const char* key, double fallback) {
+          const auto row = rules->attributes.find(key);
+          return row == rules->attributes.end() ? fallback : row->second;
+        };
+        const auto boost_rarity = static_cast<std::uint32_t>(attr(
+            "triangle_boost_rarity_index", client_rarity(source.rarity)));
+        int count = 0;
+        for (const auto& slot : petal_slots_) {
+          if (slot.owner_life == source_life && petal_enabled(slot) &&
+              slot.kind == Petal::triangle &&
+              slot.copy_index == 0 && client_rarity(slot.rarity) == boost_rarity) ++count;
+        }
+        if (client_rarity(source.rarity) == boost_rarity) count = std::max(0, count - 1);
+        damage = attr("triangle_base_damage", source.damage) +
+                 attr("triangle_bonus_damage", 0) * count;
+      }
+    }
+    return damage;
+  };
+  const auto contact_payload = [&](DamageEvent& event, const EntityProfile& source) {
+    event.slow_factor = source.slow_on_hit;
+    event.slow_seconds = source.slow_seconds;
+    event.slow_electric = source.slow_electric;
+    event.slow_rarity = source.rarity;
+    event.armor_debuff = source.armor_debuff_on_hit;
+    event.armor_debuff_seconds = source.armor_debuff_seconds;
+    event.armor_debuff_stacks = source.armor_debuff_stacks;
+    event.heal_reduction = source.heal_reduction_on_hit;
+    event.heal_reduction_seconds = source.heal_reduction_seconds;
+    event.poison_dps = source.poison_on_hit;
+    event.poison_seconds = source.poison_seconds;
+    event.poison_mob = source.mob;
+    if (const auto* origin = profile(source.projectile_source); origin) {
+      event.poison_mob = origin->mob;
+    }
+    if (source.kind == EntityKind::player) {
+      const auto talents = talent_stats(source.owner);
+      event.poison_dps = std::max(event.poison_dps, source.damage * talents.body_poison);
+      if (talents.body_poison > 0) event.poison_seconds = talents.body_poison_seconds;
+    }
+    event.chain = source.chain_bounces;
+    event.chain_damage = source.chain_damage;
+    event.knockback = source.knockback_amount;
+  };
+
   for (auto& [entity, value] : profiles_) {
     auto* first_profile = &value;
     const bool orbiting_petal = first_profile->kind == EntityKind::petal &&
@@ -1256,6 +1325,7 @@ void WorldInstance::resolve_contacts(double dt) {
       continue;
     }
     const bool hostile_projectile = projectile && first_profile->hostile;
+    const bool durable_missile = native_missile(*first_profile);
     if (projectile && first_profile->lifetime <= 0) {
       continue;
     }
@@ -1358,6 +1428,12 @@ void WorldInstance::resolve_contacts(double dt) {
       if (!valid_target) {
         continue;
       }
+      // Let the missile's swept pass own ordinary pairs; the reverse walk
+      // uses only a local broadphase and would miss fast crossing shots.
+      if ((player || summon || orbiting_petal) && !independent_interceptor(*first_profile) &&
+          native_missile(*second_profile)) continue;
+      if (durable_missile && second_profile->kind == EntityKind::player &&
+          respawn_guarded(*second_profile)) continue;
       if (first_profile->petal == Petal::glass &&
           first_profile->contact_cooldowns.contains(target)) continue;
       if (first_profile->ignore.valid() && first_profile->ignore == target) {
@@ -1395,37 +1471,16 @@ void WorldInstance::resolve_contacts(double dt) {
       hit.attacker = first->id;
       hit.owner = first_profile->owner;
       hit.attacker_life = source_life;
-      double damage = first_profile->damage;
-      if (orbiting_petal) {
-        damage *= petal_behavior(first_profile->petal).param("damageMultiplier", 1);
-      }
-      if (first_profile->petal == Petal::triangle) {
-        if (const auto* rules = definition_for_rarity(Petal::triangle, first_profile->rarity)) {
-          const auto attr = [&](const char* key, double fallback) {
-            const auto row = rules->attributes.find(key);
-            return row == rules->attributes.end() ? fallback : row->second;
-          };
-          const auto boost_rarity = static_cast<std::uint32_t>(attr(
-              "triangle_boost_rarity_index", client_rarity(first_profile->rarity)));
-          int count = 0;
-          for (const auto& slot : petal_slots_) {
-            if (slot.owner_life == source_life && petal_enabled(slot) &&
-                slot.kind == Petal::triangle &&
-                slot.copy_index == 0 && client_rarity(slot.rarity) == boost_rarity) ++count;
-          }
-          if (client_rarity(first_profile->rarity) == boost_rarity) count = std::max(0, count - 1);
-          damage = attr("triangle_base_damage", first_profile->damage) +
-                   attr("triangle_bonus_damage", 0) * count;
-        }
-      }
+      const double damage = contact_base(*first_profile, orbiting_petal, source_life);
       // Keep the private projectile exchanges; normal orbiting petals also
       // trade up to ten hits per tick, alternating recharge/remaining health.
       // Glass's explicit cooldown and ground effects stay single-hit.
-      const bool exchange = !opposing_side && (petal_projectile ||
+      const bool exchange = !opposing_side && (petal_projectile || durable_missile ||
           (orbiting_petal && first_profile->petal != Petal::glass &&
            second_profile->kind == EntityKind::mob));
       hit.amount = exchange ? -damage : -contact_damage(*first_profile, damage);
       if (exchange) { hit.contact_petal = first->id; hit.contact_mob = second->id; }
+      hit.native_missile_contact = durable_missile;
       hit.kind = first_profile->petal == Petal::mjolnir || first_profile->petal == Petal::blueberries ? DamageKind::lightning : DamageKind::physical;
       if (first_profile->petal == Petal::blueberries) {
         record("lightning-arc", target, second->life, second->position, -hit.amount,
@@ -1449,26 +1504,7 @@ void WorldInstance::resolve_contacts(double dt) {
             hit.projectile_attack = attack;
         }
       }
-      hit.slow_factor = first_profile->slow_on_hit;
-      hit.slow_seconds = first_profile->slow_seconds;
-      hit.slow_electric = first_profile->slow_electric;
-      hit.slow_rarity = first_profile->rarity;
-      hit.armor_debuff = first_profile->armor_debuff_on_hit;
-      hit.armor_debuff_seconds = first_profile->armor_debuff_seconds;
-      hit.armor_debuff_stacks = first_profile->armor_debuff_stacks;
-      hit.heal_reduction = first_profile->heal_reduction_on_hit;
-      hit.heal_reduction_seconds = first_profile->heal_reduction_seconds;
-      hit.poison_dps = first_profile->poison_on_hit;
-      hit.poison_seconds = first_profile->poison_seconds;
-      hit.poison_mob = first_profile->mob;
-      if (const auto* source = profile(first_profile->projectile_source); source) {
-        hit.poison_mob = source->mob;
-      }
-      if (player) {
-        const auto talents = talent_stats(first_profile->owner);
-        hit.poison_dps = std::max(hit.poison_dps, first_profile->damage * talents.body_poison);
-        if (talents.body_poison > 0) hit.poison_seconds = talents.body_poison_seconds;
-      }
+      contact_payload(hit, *first_profile);
       if (!exchange && first_profile->petal == Petal::dice && first_profile->owner_life.valid()) {
         const double chance = std::clamp(0.05 + 0.04 * player_stats(first_profile->owner_life).luck, 0.0, 1.0);
         if (rng_.unit(core::RngStream::effects) < chance) {
@@ -1476,15 +1512,31 @@ void WorldInstance::resolve_contacts(double dt) {
           record("dice-critical", first->id, first->life, first->position, -hit.amount, "luck");
         }
       }
-      hit.chain = first_profile->chain_bounces;
-      hit.chain_damage = first_profile->chain_damage;
-      hit.knockback = first_profile->knockback_amount;
       if (!exchange) apply_damage(hit);
       DamageEvent rebound;
       if (first_profile->chain_bounces > 0) {
         lightning_hits.push_back(second->id);
       }
 
+      if (durable_missile && !independent_interceptor(*second_profile) &&
+          second_profile->ignore != first->id) {
+        const auto defender_life = second_profile->owner_life.valid() ? second_profile->owner_life
+                                                                      : second->life;
+        const bool petal = second_profile->kind == EntityKind::petal;
+        rebound.target = first->id;
+        rebound.attacker = second->id;
+        rebound.owner = second_profile->owner;
+        rebound.attacker_life = defender_life;
+        rebound.amount = -contact_base(*second_profile, petal, defender_life);
+        rebound.kind = second_profile->petal == Petal::mjolnir ||
+                       second_profile->petal == Petal::blueberries
+                           ? DamageKind::lightning : DamageKind::physical;
+        rebound.cause = petal ? "petal-contact" : "body-contact";
+        contact_payload(rebound, *second_profile);
+        rebound.contact_petal = first->id;
+        rebound.contact_mob = second->id;
+        rebound.native_missile_contact = true;
+      }
       if (!opposing_side && (!projectile || petal_projectile)) {
         if (second_profile->kind == EntityKind::mob ||
             (petal_projectile && second_profile->kind == EntityKind::projectile) ||
@@ -1526,13 +1578,14 @@ void WorldInstance::resolve_contacts(double dt) {
         }
       }
       if (exchange) {
-        const int limit = second_profile->kind == EntityKind::mob ? 10 : 1;
+        const int limit = !durable_missile && second_profile->kind == EntityKind::mob ? 10 : 1;
         for (int i = 0; i < limit; ++i) {
           apply_damage(hit);
           if (rebound.target.valid()) apply_damage(rebound);
         }
       }
       if (projectile) {
+        if (durable_missile) continue;  // Lifetime or zero HP retires the entity.
         if (petal_projectile) {
           record("projectile-hit", first->id, first->life, first->position, 0, "projectile-contact");
           continue;
@@ -1701,24 +1754,41 @@ void WorldInstance::apply_health_changes() {
   // DPS budget. Cotton and Lotus are visited in active-loadout order below.
   std::map<std::tuple<core::EntityId, std::size_t, double>, double> lotus_budgets;
   bool exchange_active = false;
+  double native_rebound_fraction = 1;
   for (auto change : changes) {
     if (change.contact_petal.valid()) {
       const auto* shot = profile(change.contact_petal);
-      const auto* mob = profile(change.contact_mob);
-      if (mob && mob->health_owner.valid()) mob = profile(mob->health_owner);
+      const auto* defender = profile(change.contact_mob);
+      const auto* target_health = defender;
+      if (defender && defender->health_owner.valid()) target_health = profile(defender->health_owner);
+      const EntityProfile* dice_source = nullptr;
       if (change.attacker == change.contact_petal) {
-        exchange_active = shot && shot->health > 0 && mob && mob->health > 0;
+        exchange_active = shot && shot->health > 0 && target_health && target_health->health > 0;
         if (!exchange_active) continue;
         change.amount = -contact_damage(*shot, -change.amount);
-        if (shot->petal == Petal::dice && shot->owner_life.valid()) {
-          const double chance = std::clamp(0.05 + 0.04 * player_stats(shot->owner_life).luck, 0.0, 1.0);
-          if (rng_.unit(core::RngStream::effects) < chance) {
-            change.amount *= 35;
-            record("dice-critical", change.attacker, shot->owner_life,
-                   store_.find(change.attacker)->position, -change.amount, "luck");
-          }
+        dice_source = shot;
+        if (change.native_missile_contact) {
+          // Read both fractions before either side settles. A later pair
+          // sees the remaining HP and cannot hit with a destroyed missile.
+          native_rebound_fraction = contact_damage(*defender, 1);
+          if (const auto* body = store_.find(change.contact_petal))
+            record("projectile-hit", body->id, body->life, body->position, 0, "projectile-contact");
         }
-      } else if (!exchange_active || !shot || shot->health <= 0 || !mob) continue;
+      } else {
+        if (!exchange_active || !shot || shot->health <= 0 || !target_health) continue;
+        if (change.native_missile_contact) {
+          change.amount *= native_rebound_fraction;
+          dice_source = defender;
+        }
+      }
+      if (dice_source && dice_source->petal == Petal::dice && dice_source->owner_life.valid()) {
+        const double chance = std::clamp(0.05 + 0.04 * player_stats(dice_source->owner_life).luck, 0.0, 1.0);
+        if (rng_.unit(core::RngStream::effects) < chance) {
+          change.amount *= 35;
+          record("dice-critical", change.attacker, dice_source->owner_life,
+                 store_.find(change.attacker)->position, -change.amount, "luck");
+        }
+      }
     }
     auto* target = store_.find(change.target);
     auto* value = profile(change.target);
