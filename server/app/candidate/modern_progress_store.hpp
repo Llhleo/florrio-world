@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -147,6 +148,74 @@ class Store {
   // Explicit offline rehearsal write, not callable over either wire.
   void write(const Progress& value) { persist(db_, value); }
 
+  // Isolated copied-save trial only. The caller supplies an authoritative,
+  // durable trial encounter ID, never a guest-provided reward or stack size.
+  // True = applied, false = same event had already been applied.
+  bool record_scarab_defeat(std::int64_t event, unsigned species, unsigned gallery_rank) {
+    if ((species != 85 && species != 86) || gallery_rank >= Progress::gallery_ranks)
+      throw std::invalid_argument("Unsupported trial Scarab species or Gallery rank");
+    return trial_transaction(event, [&] {
+      if (const auto old = trial_receipt(event)) {
+        if (old->species != static_cast<int>(species) || old->gallery_rank != static_cast<int>(gallery_rank))
+          throw std::invalid_argument("Conflicting trial encounter ID");
+        return false;
+      }
+      // Do not evict old receipts: replaying one could regrant inventory.
+      if (scalar(db_, "SELECT count(*) FROM m28_scarab_trial") >= 4096)
+        throw std::runtime_error("Copied-profile trial journal full");
+      auto progress = read();
+      if (!progress) throw std::runtime_error("Trial requires initialized copied progress");
+      auto& defeated = progress->scarab(species, gallery_rank);
+      if (defeated == std::numeric_limits<std::uint32_t>::max()) throw std::overflow_error("Gallery full");
+      ++defeated;
+      persist(db_, *progress);
+      auto add = statement(db_, "INSERT INTO m28_scarab_trial(id,species,gallery_rank) VALUES(?1,?2,?3)");
+      bind_number(add, 1, event);
+      bind_number(add, 2, species);
+      bind_number(add, 3, gallery_rank);
+      check_done(add);
+      return true;
+    });
+  }
+
+  // An explicitly selected eligible trial outcome, separate from defeat.
+  // No drop probability, rank roll, world location or ownership is inferred.
+  bool stage_crystal_drop(std::int64_t event, unsigned shard_rank) {
+    if (shard_rank >= Progress::crystal_ranks) throw std::invalid_argument("Unsupported trial Crystal rank");
+    return trial_transaction(event, [&] {
+      const auto row = trial_receipt(event);
+      if (!row) throw std::invalid_argument("Unknown trial encounter");
+      if (row->shard_rank) {
+        if (*row->shard_rank != static_cast<int>(shard_rank)) throw std::invalid_argument("Conflicting trial drop");
+        return false;
+      }
+      auto update = statement(db_, "UPDATE m28_scarab_trial SET shard_rank=?2 WHERE id=?1");
+      bind_number(update, 1, event);
+      bind_number(update, 2, shard_rank);
+      check_done(update);
+      return true;
+    });
+  }
+
+  bool collect_crystal_drop(std::int64_t event) {
+    return trial_transaction(event, [&] {
+      const auto row = trial_receipt(event);
+      if (!row || !row->shard_rank) throw std::invalid_argument("No selected trial drop");
+      if (row->collected) return false;
+      auto progress = read();
+      if (!progress) throw std::runtime_error("Trial requires initialized copied progress");
+      auto& owned = progress->crystal(static_cast<unsigned>(*row->shard_rank));
+      const unsigned amount = row->species == 85 ? 1U : 10U; // Pinned catalog cases, not guaranteed rolls.
+      if (owned > PreviewProgress::max_owned - amount) throw std::overflow_error("Crystal stack exceeds inventory cap");
+      owned += amount;
+      persist(db_, *progress);
+      auto update = statement(db_, "UPDATE m28_scarab_trial SET collected=1 WHERE id=?1");
+      bind_number(update, 1, event);
+      check_done(update);
+      return true;
+    });
+  }
+
  private:
   static constexpr int app_id = 1128679504; // Candidate-only 'CFHP'.
   static constexpr int cf_version = 1;
@@ -155,6 +224,57 @@ class Store {
   using Database = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
   using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
   Database db_;
+
+  struct TrialReceipt {
+    int species, gallery_rank;
+    std::optional<int> shard_rank;
+    bool collected;
+  };
+
+  static void bind_number(const Statement& stmt, int field, std::int64_t n) {
+    if (sqlite3_bind_int64(stmt.get(), field, n) != SQLITE_OK)
+      throw std::runtime_error("Cannot bind copied-profile trial event");
+  }
+
+  std::optional<TrialReceipt> trial_receipt(std::int64_t event) const {
+    auto row = statement(db_, "SELECT species,gallery_rank,shard_rank,collected FROM m28_scarab_trial WHERE id=?1");
+    bind_number(row, 1, event);
+    const int rc = sqlite3_step(row.get());
+    if (rc == SQLITE_DONE) return {};
+    if (rc != SQLITE_ROW) throw std::runtime_error("Cannot read copied-profile trial receipt");
+    TrialReceipt result{sqlite3_column_int(row.get(), 0), sqlite3_column_int(row.get(), 1),
+                        std::nullopt, sqlite3_column_int(row.get(), 3) != 0};
+    if (sqlite3_column_type(row.get(), 2) != SQLITE_NULL) result.shard_rank = sqlite3_column_int(row.get(), 2);
+    if ((result.species != 85 && result.species != 86) || result.gallery_rank < 0 ||
+        result.gallery_rank >= static_cast<int>(Progress::gallery_ranks) ||
+        (result.shard_rank && (*result.shard_rank < 0 || *result.shard_rank >= static_cast<int>(Progress::crystal_ranks))) ||
+        (result.collected && !result.shard_rank)) throw std::runtime_error("Invalid copied-profile trial receipt");
+    check_done(row);
+    return result;
+  }
+
+  template <class Action>
+  bool trial_transaction(std::int64_t event, Action action) {
+    if (event <= 0) throw std::invalid_argument("Invalid trial encounter ID");
+    exec(db_, "BEGIN IMMEDIATE");
+    try {
+      // Additive table, created only on an explicit trial operation. Older
+      // V2 copies do not need re-import; unopened V1/production are untouched.
+      exec(db_, "CREATE TABLE IF NOT EXISTS m28_scarab_trial("
+                "id INTEGER PRIMARY KEY CHECK(id>0),"
+                "slot INTEGER NOT NULL DEFAULT 1 CHECK(slot=1) REFERENCES m28_modern_progress(slot) ON DELETE CASCADE,"
+                "species INTEGER NOT NULL CHECK(species IN(85,86)),"
+                "gallery_rank INTEGER NOT NULL CHECK(gallery_rank BETWEEN 0 AND 7),"
+                "shard_rank INTEGER CHECK(shard_rank BETWEEN 0 AND 8),"
+                "collected INTEGER NOT NULL DEFAULT 0 CHECK(collected IN(0,1) AND (collected=0 OR shard_rank IS NOT NULL))) STRICT");
+      const bool changed = action();
+      exec(db_, "COMMIT");
+      return changed;
+    } catch (...) {
+      sqlite3_exec(db_.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+      throw;
+    }
+  }
 
   static void ensure_private_directory(const std::filesystem::path& path) {
     namespace fs = std::filesystem;

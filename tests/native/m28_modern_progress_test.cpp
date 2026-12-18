@@ -1,11 +1,13 @@
 #include "app/candidate/cf6185d2_local_save.hpp"
 #include "app/candidate/modern_progress_store.hpp"
 
+#include <barrier>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <future>
 #include <limits>
 #include <stdexcept>
 
@@ -126,6 +128,95 @@ void genuine_profile_copy(const fs::path& root) {
   check(reopened.read() == desired, "Repeated migration overwrote expanded progress");
 }
 
+void scarab_pickup_rehearsal(const fs::path& root) {
+  const auto source = private_dir(root / "crystal-trial-v1");
+  const auto target = root / "crystal-trial-v2";
+  const auto cf = source / modern::Store::cf_filename;
+  candidate::PreviewProgress legacy;
+  legacy.inventory[1198] = 13;  // A real stored Fossil adjacent to the new ID.
+  {
+    candidate::LocalPreviewSave v1(source);
+    (void)v1.authorize("");
+    v1.record_progress(legacy);
+  }
+  const auto original = contents(cf);
+  modern::Store::migrate_copy(opt_in, source, target);
+  {
+    modern::Store a(opt_in, target);
+    check(a.record_scarab_defeat(1,85,2), "Normal defeat not recorded");
+    check(a.record_scarab_defeat(2,86,7), "Golden defeat not recorded");
+    check(!a.record_scarab_defeat(2,86,7), "Defeat replay granted Gallery twice");
+    rejects([&]{ a.record_scarab_defeat(2,85,7); }, "Conflicting defeat replay accepted");
+    rejects([&]{ a.record_scarab_defeat(0,85,1); }, "Nonpositive trial event ID accepted");
+    rejects([&]{ a.record_scarab_defeat(3,86,8); }, "Unproven Gallery rank accepted");
+    rejects([&]{ a.record_scarab_defeat(3,84,1); }, "Other species accepted");
+    rejects([&]{ a.stage_crystal_drop(88,0); }, "Drop staged without trial defeat");
+    rejects([&]{ a.collect_crystal_drop(1); }, "Unselected drop could be collected");
+    rejects([&]{ a.stage_crystal_drop(1,9); }, "Unsupported petal rank accepted");
+    check(a.stage_crystal_drop(1,8) && a.stage_crystal_drop(2,8), "Eligible fixture drop not staged");
+    check(!a.stage_crystal_drop(2,8), "Repeated staging was not idempotent");
+    rejects([&]{ a.stage_crystal_drop(2,0); }, "A replay changed staged rank");
+    auto state = *a.read();
+    check(state.crystal(8)==0 && state.scarab(85,2)==1 && state.scarab(86,7)==1,
+          "Defeat/staging must not grant loot");
+    check(a.collect_crystal_drop(1) && a.read()->crystal(8)==1,
+          "Normal Scarab did not award a single collected shard");
+    state = *a.read();
+    state.crystal(8) = candidate::PreviewProgress::max_owned - 9;
+    a.write(state);
+    rejects([&]{ a.collect_crystal_drop(2); }, "Golden stack exceeded inventory cap");
+    check(a.read()==state, "Partial Golden stack persisted on refusal");
+    state.crystal(8)=1;
+    a.write(state);
+  }
+  {
+    modern::Store reopened(opt_in, target);
+    check(!reopened.collect_crystal_drop(1), "Restart duplicated collected Normal stack");
+    check(reopened.collect_crystal_drop(2), "Failed pickup lost pending Golden stack on restart");
+    check(!reopened.stage_crystal_drop(2,8) && !reopened.collect_crystal_drop(2),
+          "Completed Golden stack was reissued on replay");
+    check(reopened.record_scarab_defeat(3,85,0), "Independent no-drop defeat did not count");
+    auto state = *reopened.read();
+    check(state.crystal(8)==11 && state.scarab(85,2)==1 && state.scarab(86,7)==1 &&
+          state.scarab(85,0)==1 && state.crystal(0)==0 && state.cf_projection()==legacy,
+          "Collected stack, Gallery or preserved legacy fields are incorrect");
+    state.scarab(85,0)=std::numeric_limits<std::uint32_t>::max();
+    reopened.write(state);
+    rejects([&]{ reopened.record_scarab_defeat(4,85,0); }, "Gallery overflow silently wrapped");
+    rejects([&]{ reopened.stage_crystal_drop(4,1); }, "Failed defeat left a staged event");
+  }
+  // Crash/failure window: inventory write succeeds inside the transaction;
+  // fault injection makes the subsequent receipt mutation fail, then retry.
+  const auto file = target / modern::Store::filename;
+  sql_fixture(file, "CREATE TRIGGER m28_test_fault BEFORE UPDATE OF collected ON m28_scarab_trial "
+                    "BEGIN SELECT RAISE(ABORT,'injected trial receipt failure'); END");
+  {
+    modern::Store trial(opt_in, target);
+    check(trial.record_scarab_defeat(9,86,2) && trial.stage_crystal_drop(9,0),
+          "Could not stage fault trial");
+    const auto before = trial.read();
+    rejects([&]{ trial.collect_crystal_drop(9); }, "Injected receipt failure ignored");
+    check(before==trial.read(), "Failed receipt partially advanced inventory");
+  }
+  sql_fixture(file, "DROP TRIGGER m28_test_fault");
+  {
+    modern::Store one(opt_in, target), two(opt_in, target);
+    std::barrier start(2);
+    auto first = std::async(std::launch::async,[&] { start.arrive_and_wait(); return one.collect_crystal_drop(9); });
+    auto second = std::async(std::launch::async,[&] { start.arrive_and_wait(); return two.collect_crystal_drop(9); });
+    const bool accepted_one=first.get(), accepted_two=second.get();
+    check(accepted_one!=accepted_two && one.read()->crystal(0)==10 && two.read()->crystal(0)==10,
+          "Concurrent retry did not settle exactly once");
+  }
+  const auto other = root / "second-isolated-v2";
+  modern::Store::migrate_copy(opt_in, source, other);
+  {
+    modern::Store separate(opt_in, other);
+    rejects([&]{ separate.collect_crystal_drop(9); }, "Receipt crossed copied-account boundary");
+    check(separate.read()->crystal(0)==0, "Second copy received first copy's inventory");
+  }
+  check(contents(cf)==original, "Isolated trial events modified v1 source");
+}
 void empty_and_earliest_profiles(const fs::path& root) {
   const auto fresh = private_dir(root / "real-fresh-cf");
   { candidate::LocalPreviewSave unused(fresh); }
@@ -133,6 +224,7 @@ void empty_and_earliest_profiles(const fs::path& root) {
   modern::Store::migrate_copy(opt_in, fresh, target);
   modern::Store store(opt_in, target);
   check(!store.read(), "Fresh account state invented inventory");
+  rejects([&] { store.record_scarab_defeat(1,85,1); }, "Missing copied account accepted a defeat");
   rejects([&] { store.write(modern::Progress{}); }, "Anonymous scratch store accepted a progress mutation");
 
   const auto earliest = private_dir(root / "earliest-candidate-v1");
@@ -195,9 +287,10 @@ void failures_leave_original_readable(const fs::path& root) {
 int main() try {
   Scratch tmp;
   genuine_profile_copy(tmp.path);
+  scarab_pickup_rehearsal(tmp.path);
   empty_and_earliest_profiles(tmp.path);
   failures_leave_original_readable(tmp.path);
-  std::cout << "M28 progress: genuine CF copy, fresh/oldest schema, bounded Crystal/Scarab rows, reopen and rollback passed\n";
+  std::cout << "M28 progress: genuine CF copy, fresh/oldest schema, Scarab defeat/selection, Crystal 1/10 pickup, replay, concurrency, fault rollback and source isolation passed\n";
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
   return 1;
