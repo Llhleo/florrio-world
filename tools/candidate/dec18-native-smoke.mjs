@@ -108,8 +108,15 @@ export async function inspectModernClient({directory,executablePath,portrait=fal
     for(let i=0;i<100&&!greeting&&!errors.length;i++) await page.waitForTimeout(50);
     if(syntheticReply) {
       for(let i=0;i<100&&!errors.length;i++) {
-        const matched=await page.evaluate(()=>localStorage.getItem('cp6_player_id')==='cf-test-guest');
-        if(matched || syntheticReply.subsequentBinaryMessages>=3) break;
+        const state=await page.evaluate(()=>({
+          matched:localStorage.getItem('cp6_player_id')==='cf-test-guest',
+          connectingPainted:window.sawConnecting===true,
+        }));
+        // Send activity and Canvas paint are independent. Read both in the
+        // expected rejection path; three outbound frames alone can precede
+        // the first painted status under CPU or renderer load.
+        if(state.matched || (!baseline && state.connectingPainted &&
+            syntheticReply.subsequentBinaryMessages>=3)) break;
         await page.waitForTimeout(50);
       }
       syntheticReply.identityState=await page.evaluate(()=>{
