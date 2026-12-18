@@ -11,9 +11,19 @@ The verifier independently checks both JS/WASM pairs, parses bounded static
 resource records without running game code, compares bytes, and confirms the
 presence of the ten audio control labels in all seven localizations. It only
 prints counts and the project-authored plan. MP3 headers verify file type, not
-runtime playback or output device behavior. Six representative audio files
-were independently decoded in the [expanded audit](modern35-expanded-audit.md);
-the playable audio and settings tests remain prerequisites.
+runtime playback or output device behavior. All 257 embedded sound files decoded into non-silent PCM in the
+[full browser decoder check](modern35-stock-recheck-2026-12-18.md). This was
+an independent decoder, not proof the game itself played them.
+
+A separate stock-browser test now clicks Play as guest, waits for the
+Connecting screen, and operates its native settings in a local-only fresh
+guest fixture. The Settings panel paints Game, Graphics, Controls and
+Credits, not Audio. Controls and Credits each open with their own contents.
+These actions caused no real-time Web Audio decodes, graph connections,
+buffer-source starts or media playback calls. This pinned pre-world path
+should **not** be used to declare an audio bug, add a fake menu, or certify
+events audible in a joined game. In-world sound triggers, category settings,
+persistence and physical-device output remain open acceptance items.
 
 The browser test checks the three small, named catalog entries against the
 **actual stock client** exports, and rejects a modified Scarab drop count.
@@ -27,7 +37,8 @@ Run from the repository root after installing the existing test dependency:
 node tools/candidate/modern35-sync.mjs /path/to/35adb4f /path/to/cf6185d2
 WORLD_MODERN35_ASSETS=/path/to/35adb4f WORLD_CANDIDATE_ASSETS=/path/to/cf6185d2 \
 WORLD_BROWSER=/path/to/chromium node --test --test-concurrency=1 \
-  tests/candidate/modern35-sync.test.mjs tests/candidate/modern35-client.browser.test.mjs
+  tests/candidate/modern35-sync.test.mjs tests/candidate/modern35-client.browser.test.mjs \
+  tests/candidate/modern35-audio.browser.test.mjs
 ```
 
 ### Verify terrain against both browser builds

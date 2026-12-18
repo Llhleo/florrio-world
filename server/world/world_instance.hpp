@@ -105,6 +105,8 @@ struct CombatRules {
   bool calibrated_starfish_recovery{};
   // Candidate-only, per-exchange physical Claw bonus. Legacy settlement is unchanged.
   bool claw_contact_bonus{};
+  // 35adb4f: received healing, in addition to damage, is shared between wearers.
+  bool relic_wearer_healing{};
 };
 
 struct SpongeDamage {

@@ -1,3 +1,4 @@
+#include "app/candidate/cf6185d2_mechanics.hpp"
 #include "world/world_instance.hpp"
 
 #include <algorithm>
@@ -202,6 +203,62 @@ void connection() {
           "connection splits once, not recursively");
   }
 }
+// A real Rose is equipped, charged and consumed by an injured flower. The
+// second player is outside Rose's search radius but inside the Relic radius.
+void relic_healing() {
+  enum class Case { linked, legacy, hostile, reserve, not_wearing, far, cap, debuff, third, aura };
+  for (auto variant : {Case::linked, Case::legacy, Case::hostile, Case::reserve,
+                       Case::not_wearing, Case::far, Case::cap, Case::debuff, Case::third,
+                       Case::aura}) {
+    w::Loadout gear{}, other{};
+    gear[0] = {w::Petal::rose, w::Rarity::common};
+    if (variant != Case::not_wearing)
+      gear[1] = {w::Petal::relic, variant == Case::aura ? w::Rarity::eternal : w::Rarity::ultra};
+    if (variant != Case::aura)
+      other[variant == Case::reserve ? 10 : 0] = {w::Petal::relic, w::Rarity::ultra};
+    auto world = arena(gear, 20, variant == Case::hostile, other);
+    if (variant != Case::legacy)
+      world->set_combat_rules(florr::app::candidate::cf6185d2::local_mechanic_rules(
+          world->combat_rules()));
+    const auto a = world->players().find_account(first)->body;
+    const auto b = world->players().find_account(second)->body;
+    if (variant == Case::far)
+      world->bodies().find(b)->position = world->bodies().find(a)->position + core::Vec2{3000, 0};
+    core::EntityId c{};
+    if (variant == Case::third) {
+      const core::AccountId third{3};
+      world->enqueue_join(third, core::ConnectionId(3));
+      world->enqueue_loadout(third, other);
+      world->step(.05);
+      c = world->players().find_account(third)->body;
+      world->bodies().find(c)->position = world->bodies().find(a)->position + core::Vec2{0, 480};
+    }
+    if (variant == Case::debuff) {
+      auto& status = world->profile(b)->status;
+      status.healing_debuffs.emplace_back(.5, world->elapsed() + 20);
+      status.refresh_healing_debuffs(world->elapsed());
+    }
+    world->profile(a)->health -= 40;
+    world->profile(b)->health -= variant == Case::cap ? 1 : 40;
+    if (c.valid()) world->profile(c)->health -= 40;
+    const auto start_a = world->profile(a)->health, start_b = world->profile(b)->health;
+    const auto start_c = c.valid() ? world->profile(c)->health : 0;
+    for (int tick = 0; tick < 150 && world->profile(a)->health == start_a; ++tick) world->step(.05);
+    const auto heal = catalog->petal(w::Petal::rose).rarities[w::Rarity::common]->heal.value();
+    const int count = c.valid() ? 3 :
+        (variant == Case::linked || variant == Case::cap || variant == Case::debuff ? 2 : 1);
+    const auto expected_b = variant == Case::cap ? 1 :
+        (count > 1 ? (heal / count) * (variant == Case::debuff ? .5 : 1) : 0);
+    check(std::abs((world->profile(a)->health - start_a) - heal / count) < 1e-8,
+          "Rose settles once on original wearer; case " + std::to_string(int(variant)));
+    check(std::abs((world->profile(b)->health - start_b) - expected_b) < 1e-8,
+          "Relic respects allegiance, distance, equipment, cap, debuff, legacy and aura; case " +
+          std::to_string(int(variant)));
+    if (c.valid()) check(std::abs((world->profile(c)->health - start_c) - heal / 3) < 1e-8,
+                         "third wearer receives the remaining installment exactly once");
+  }
+}
+
 void corruption_lifecycle() {
   for (const auto rank : {w::Rarity::ultra, w::Rarity::super}) {
     auto gear = corrupt(rank);
@@ -245,6 +302,7 @@ int main() {
     eggs_and_digger();
     protected_structures_and_aura();
     connection();
+    relic_healing();
     corruption_lifecycle();
   } catch (const std::exception& error) {
     std::cerr << "EXCEPTION " << error.what() << '\n'; return 2;

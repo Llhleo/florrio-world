@@ -9,6 +9,7 @@ import { candidateIdentity, verifyCandidateAssets } from './native-preview.mjs';
 import { discoveryResponse } from '../client/discovery.mjs';
 import { readNativeCatalogRows } from './catalog-balance.mjs';
 import { modernClient, verifyModernClient } from './modern35-identity.mjs';
+import { observeStockTitle, inspectConnectingMenu } from './modern35-title-observation.mjs';
 export { modernClient, verifyModernClient };
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const ORIGIN='http://localhost:17898';
@@ -27,7 +28,8 @@ const fill=CanvasRenderingContext2D.prototype.fillText;
 CanvasRenderingContext2D.prototype.fillText=function(text,x,y,...extra){const result=fill.call(this,text,x,y,...extra);
 if(text==='Connecting...')window.sawConnecting=true;
 if(text==='Play as guest'){const p=new DOMPoint(x,y).matrixTransform(this.getTransform());window.guest={x:p.x,y:p.y};}return result;};`;
-export async function inspectModernClient({directory,executablePath,portrait=false,baseline=false,syntheticCfIdentity}) {
+export async function inspectModernClient({directory,executablePath,portrait=false,baseline=false,syntheticCfIdentity,titleAudio=false}) {
+  if(titleAudio && (baseline || portrait || syntheticCfIdentity!==undefined)) throw Error('Title audio probe requires the desktop modern client without any identity reply');
   if(syntheticCfIdentity!==undefined &&
       (!Buffer.isBuffer(syntheticCfIdentity)||syntheticCfIdentity.length!==19||
        digest(syntheticCfIdentity)!==syntheticCfIdentitySha))
@@ -83,6 +85,7 @@ export async function inspectModernClient({directory,executablePath,portrait=fal
         }
       });
     });
+    if(titleAudio) await context.addInitScript(observeStockTitle);
     const page=await context.newPage(),errors=[];
     page.on('pageerror',e=>errors.push(String(e.message).slice(0,120)));
     await page.goto(ORIGIN);
@@ -125,8 +128,9 @@ export async function inspectModernClient({directory,executablePath,portrait=fal
       });
       syntheticReply.sawConnecting=await page.evaluate(()=>window.sawConnecting);
     }
+    const connectingMenu=titleAudio?await inspectConnectingMenu(page):null;
     if(errors.length) throw Error('Native runtime errors: '+JSON.stringify(errors));
     return {build:identity.build,portrait,syntheticRoutes:[...seen].sort(),guestTitle:true,greeting:greeting??null,catalog,
-      ...(fixture?{syntheticReply}:{} )};
+      ...(titleAudio?{connectingMenu}:{}), ...(fixture?{syntheticReply}:{} )};
   } finally {await browser.close();}
 }

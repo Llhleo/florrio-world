@@ -1708,16 +1708,23 @@ void WorldInstance::apply_health_changes() {
   // Relic is a link, not an indiscriminate redirect to everyone in sight.
   // Native tabs, ordinary and Eternal wearers share a bounded, non-transitive
   // team link. Wild termites are never on a flower's side.
-  std::set<core::LifeId> psionic_players;
+  std::set<core::LifeId> relic_wearers, aura_players;
   std::vector<core::LifeId> relic_auras;
-  if (std::ranges::any_of(changes, [](const auto& change) {
-        return change.amount < 0 && !change.psionic_shared;
-      })) {
+  const bool has_damage = std::ranges::any_of(changes, [](const auto& change) {
+    return change.amount < 0 && !change.psionic_shared;
+  });
+  const bool has_wearer_heal = combat_rules_.relic_wearer_healing &&
+      std::ranges::any_of(changes, [&](const auto& change) {
+        if (change.amount <= 0 || change.psionic_shared) return false;
+        const auto* recipient = profile(change.target);
+        return recipient && recipient->kind == EntityKind::player;
+      });
+  if (has_damage || has_wearer_heal) {
     for (const auto& slot : petal_slots_) {
       if (slot.kind != Petal::relic || !petal_enabled(slot) || petals_disabled(slot.owner_life))
         continue;
-      psionic_players.insert(slot.owner_life);
-      if (slot.rarity >= Rarity::eternal) relic_auras.push_back(slot.owner_life);
+      relic_wearers.insert(slot.owner_life);
+      if (has_damage && slot.rarity >= Rarity::eternal) relic_auras.push_back(slot.owner_life);
     }
   }
   const auto allied = [&](const EntityProfile& first, const EntityProfile& second) {
@@ -1737,7 +1744,7 @@ void WorldInstance::apply_health_changes() {
       if (player.phase == sim::PlayerPhase::alive && body && candidate &&
           candidate->health > 0 && allied(*source_profile, *candidate) &&
           (body->position - source_body->position).squared_length() <= 2000 * 2000)
-        psionic_players.insert(player.life);
+        aura_players.insert(player.life);
     }
   }
   bool indexed_psionics = false;
@@ -1746,9 +1753,13 @@ void WorldInstance::apply_health_changes() {
   };
   std::vector<std::size_t> psionic_candidates;
   std::vector<core::EntityId> psionic_neighbors;
-  const auto connected = [&](const EntityProfile& candidate) {
-    return candidate.kind == EntityKind::mob ? is_psionic_mob(candidate.mob)
-         : candidate.kind == EntityKind::player && psionic_players.contains(candidate.owner_life);
+  const auto connected = [&](const EntityProfile& candidate, bool healing) {
+    // The current healing tooltip specifically names other wearers. Do not infer
+    // a healing aura for unequipped flowers or wild/summoned termites from it.
+    if (candidate.kind == EntityKind::mob) return !healing && is_psionic_mob(candidate.mob);
+    return candidate.kind == EntityKind::player &&
+           (relic_wearers.contains(candidate.owner_life) ||
+            (!healing && aura_players.contains(candidate.owner_life)));
   };
   // Different poison sources in the same interval share each Lotus's finite
   // DPS budget. Cotton and Lotus are visited in active-loadout order below.
@@ -1933,24 +1944,33 @@ void WorldInstance::apply_health_changes() {
       }
     }
 
-    // Connection transfers damage, not the hit's debuffs or a second chain.
-    // Split before each recipient's armor, Sponge and other absorption. The
-    // explicit marker prevents cycles even when several wearers overlap.
-    if (change.amount < 0 && !change.psionic_shared && connected(*value) &&
-        change.cause != "sponge-repayment" && change.cause != "sponge-destroyed" &&
-        change.cause != "salt-reflect") {
+    // Use the existing bounded, non-transitive link. Damage is split before
+    // armor/Sponge; healing is split before each recipient's debuff/HP cap.
+    // Secondary events carry only this installment and cannot fan out again.
+    const bool healing_link = combat_rules_.relic_wearer_healing && change.amount > 0 &&
+                              relic_wearers.size() > 1;
+    const bool damage_link = change.amount < 0 && change.cause != "sponge-repayment" &&
+                             change.cause != "sponge-destroyed" && change.cause != "salt-reflect";
+    if ((damage_link || healing_link) && !change.psionic_shared && connected(*value, healing_link)) {
       const double radius = value->kind == EntityKind::mob
           ? behavior(value->mob).mechanic("psionicRadius", 2000) : 2000;
       psionic_neighbors.clear();
-      index_psionics();
-      entity_index_.query(core::aabb_around(target->position, radius), psionic_candidates);
-      for (const auto slot : psionic_candidates) {
-        const auto* other = store_.find_slot(slot);
+      const auto consider = [&](const auto* other) {
         const auto* candidate = other ? profile(other->id) : nullptr;
         if (!other || other->id == target->id || !other->alive || !candidate ||
-            candidate->health <= 0 || !connected(*candidate) || !allied(*value, *candidate) ||
-            (other->position - target->position).squared_length() > radius * radius) continue;
+            candidate->health <= 0 || !connected(*candidate, healing_link) ||
+            !allied(*value, *candidate) ||
+            (other->position - target->position).squared_length() > radius * radius) return;
         psionic_neighbors.push_back(other->id);
+      };
+      if (healing_link) {
+        // A continuous Leaf heal need not rebuild/query the entire mob index.
+        for (const auto life : relic_wearers)
+          if (const auto* player = players_.find_life(life)) consider(store_.find(player->body));
+      } else {
+        index_psionics();
+        entity_index_.query(core::aabb_around(target->position, radius), psionic_candidates);
+        for (const auto slot : psionic_candidates) consider(store_.find_slot(slot));
       }
       if (!psionic_neighbors.empty()) {
         change.amount /= static_cast<double>(psionic_neighbors.size() + 1);
@@ -1971,8 +1991,9 @@ void WorldInstance::apply_health_changes() {
           split.psionic_shared = true;
           followups.push_back(split);
         }
-        record("psionic-split", target->id, target->life, target->position, -change.amount,
-               "connection", change.attacker, change.owner, change.attacker_life);
+        record("psionic-split", target->id, target->life, target->position, std::abs(change.amount),
+               healing_link ? "healing-connection" : "connection",
+               change.attacker, change.owner, change.attacker_life);
       }
     }
 

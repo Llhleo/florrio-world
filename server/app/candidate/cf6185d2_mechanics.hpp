@@ -54,6 +54,7 @@ inline world::CombatRules local_mechanic_rules(
   base.native_missile_durability = true;
   base.calibrated_starfish_recovery = true;
   base.claw_contact_bonus = true;
+  base.relic_wearer_healing = true;
   return base;
 }
 
