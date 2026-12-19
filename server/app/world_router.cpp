@@ -163,9 +163,9 @@ const char* transfer_phase_name(TransferPhase phase) {
 }
 WorldRouter::WorldRouter(world::WorldInstance& primary,
                          std::shared_ptr<const world::WorldCatalog> catalog,
-                         std::size_t simulation_threads)
-    : primary_(primary), catalog_(std::move(catalog)), next_instance_(primary.id().value() + 1),
-      simulation_threads_(simulation_threads) {
+                         std::size_t simulation_threads, ProjectionLookup projection_lookup)
+    : primary_(primary), catalog_(std::move(catalog)), projection_lookup_(projection_lookup),
+      next_instance_(primary.id().value() + 1), simulation_threads_(simulation_threads) {
   if (simulation_threads_ < 1 || simulation_threads_ > 64) {
     throw std::invalid_argument("World threads must be in 1..64");
   }
@@ -343,10 +343,14 @@ TransferOperation WorldRouter::transfer(core::AccountId account, core::Connectio
       break;
     }
   }
-  for (const auto& [operation_id, operation] : operations_) {
-    (void)operation_id;
-    if (operation.account == account && operation.phase == TransferPhase::active) {
-      return reject("transfer-pending");
+  if (projection_lookup_ == ProjectionLookup::active_account) {
+    if (active_transfers_.contains(account)) return reject("transfer-pending");
+  } else {
+    for (const auto& [operation_id, operation] : operations_) {
+      (void)operation_id;
+      if (operation.account == account && operation.phase == TransferPhase::active) {
+        return reject("transfer-pending");
+      }
     }
   }
   auto* target = ensure_world(destination);
@@ -391,11 +395,22 @@ TransferOperation WorldRouter::transfer(core::AccountId account, core::Connectio
   warp_ingress_.erase(account);
   result.destination_life = target->players().find_account(account)->life;
   warp_lives_[account] = result.destination_life;
-  operations_.emplace(identity, result);
+  auto entry = operations_.emplace(identity, result).first;
+  if (projection_lookup_ == ProjectionLookup::active_account)
+    active_transfers_.emplace(account, &entry->second);
   return result;
 }
 void WorldRouter::confirm_projection(core::AccountId account,
                                      const world::WorldInstance& destination) {
+  if (projection_lookup_ == ProjectionLookup::active_account) {
+    const auto active = active_transfers_.find(account);
+    if (active == active_transfers_.end() || world_for(account) != &destination) return;
+    auto& operation = *active->second;
+    if (operation.destination != destination.map().map_id()) return;
+    operation.phase = TransferPhase::completed;
+    active_transfers_.erase(active);
+    return;
+  }
   if (world_for(account) != &destination) {
     return;
   }

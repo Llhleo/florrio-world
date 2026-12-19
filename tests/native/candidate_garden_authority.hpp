@@ -53,7 +53,8 @@ class GardenAuthority {
       };
       initialize(primary);
       if (map_transfers) {
-        router=std::make_unique<app::WorldRouter>(primary,catalog);
+        router=std::make_unique<app::WorldRouter>(primary,catalog,1,
+            app::WorldRouter::ProjectionLookup::active_account);
         router->set_initializer(initialize);
         router->load_maps(root / "data/maps/index.json");
       }

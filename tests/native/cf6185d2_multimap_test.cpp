@@ -12,6 +12,78 @@ using namespace florr;
 void require(bool value, std::string_view message) {
   if (!value) throw std::runtime_error(std::string(message));
 }
+void check_transfer_history(const std::filesystem::path& root) {
+  using app::TransferPhase;
+  const auto a=core::AccountId(1), b=core::AccountId(2);
+  const auto ca=core::ConnectionId(1), cb=core::ConnectionId(2);
+  candidate_test::GardenAuthority first(root,false,true,std::nullopt,true);
+  candidate_test::GardenAuthority second(first.shared_world(),b);
+  auto& router=*first.shared_world()->router;
+  auto& garden=first.world();
+  const auto aLife=first.join(ca).life, bLife=second.join(cb).life;
+  for (unsigned i=0;i<8192;++i) {
+    const auto row=router.transfer(i%2?a:b,core::ConnectionId(99),aLife,"desert",{},
+                                   "history-"+std::to_string(i));
+    require(row.reason=="stale-life-or-controller","transfer history fixture did not retain rejection");
+  }
+  const auto ax=router.transfer(a,ca,aLife,"desert",{},"a-first");
+  const auto bx=router.transfer(b,cb,bLife,"ocean",{},"b-first");
+  require(ax.phase==TransferPhase::active && bx.phase==TransferPhase::active,
+          "independent transfers cannot commit on populated history");
+  auto& desert=first.world();
+  auto& ocean=second.world();
+  const auto replay=[&](core::AccountId id,std::string map,std::string key) {
+    return router.transfer(id,{}, {},std::move(map),{},std::move(key));
+  };
+  require(router.transfer(a,ca,ax.destination_life,"ocean",{},"pending-a").reason=="transfer-pending",
+          "a second transfer started before the receiving scene was acknowledged");
+  router.confirm_projection(a,garden);
+  router.confirm_projection(a,ocean);
+  router.confirm_projection(b,desert);
+  require(replay(a,"desert","a-first").phase==TransferPhase::active &&
+          replay(b,"ocean","b-first").phase==TransferPhase::active,
+          "a stale or wrong-account map completed a transfer");
+  router.confirm_projection(a,desert);
+  router.confirm_projection(a,desert);
+  const auto completed=replay(a,"desert","a-first");
+  require(completed.replayed && completed.phase==TransferPhase::completed &&
+          replay(a,"ocean","a-first").reason=="operation-conflict" &&
+          replay(b,"ocean","b-first").phase==TransferPhase::active,
+          "a valid or duplicate receipt altered unrelated/replayed history");
+
+  const auto secondAx=router.transfer(a,ca,ax.destination_life,"garden",{},"a-retired");
+  require(secondAx.phase==TransferPhase::active,"completed history prevented the next transfer");
+  router.confirm_projection(a,desert);
+  require(replay(a,"garden","a-retired").phase==TransferPhase::active,
+          "the previous destination completed a newer transfer");
+  first.leave(ca);
+  router.retire_persisted_account(a);
+  require(replay(b,"ocean","b-first").phase==TransferPhase::active &&
+          !router.operations().contains({a,"a-retired"}),
+          "retirement kept stale transfer history or lost another guest's operation");
+
+  const auto newConnection=core::ConnectionId(3);
+  const auto freshLife=first.join(newConnection).life;
+  const auto again=router.transfer(a,newConnection,freshLife,"desert",{},"a-first");
+  require(again.phase==TransferPhase::active && !again.replayed,
+          "retired guest's old index blocked a fresh transfer");
+  router.confirm_projection(a,first.world());
+  router.confirm_projection(b,ocean);
+  require(replay(a,"desert","a-first").phase==TransferPhase::completed &&
+          replay(b,"ocean","b-first").phase==TransferPhase::completed,
+          "one of the independent new or outstanding operations did not reconfirm");
+
+  for (unsigned i=0;router.operations().size()<16384;++i) {
+    const auto rejected=router.transfer(core::AccountId(9),{},{},"garden",{},"fill-"+std::to_string(i));
+    require(rejected.reason=="stale-life-or-controller","history failed to reach its original cap");
+  }
+  require(router.transfer(a,newConnection,again.destination_life,"garden",{},"over-cap").reason==
+              "transfer-capacity" &&
+          replay(a,"desert","a-first").phase==TransferPhase::completed &&
+          router.operations().size()==16384,"optimization changed capped history or idempotency");
+  std::cout<<"Indexed candidate transfer checks: mixed history, two owners, stale receipt, retirement and cap\n";
+}
+
 void check_home_picker(const std::filesystem::path& root) {
   namespace cf=wire::candidate::cf6185d2;
   using wire::Writer;
@@ -318,6 +390,7 @@ constexpr std::array<Leg,11> route{{
 int main(int argc,char** argv) {
   if (argc!=2) return 2;
   using namespace florr;
+  check_transfer_history(argv[1]);
   check_home_picker(argv[1]);
   check_voluntary_quit(argv[1]);
   candidate_test::GardenAuthority authority(argv[1],false,true);
@@ -345,6 +418,13 @@ int main(int argc,char** argv) {
     request(wire::Writer{}.varuint(6).varuint(104).u8(1));
   };
   open("");
+  auto& router=*authority.shared_world()->router;
+  for (unsigned i=0;i<8192;++i) {
+    const auto owner=core::AccountId(i%2?1:90);
+    const auto old=router.transfer(owner,core::ConnectionId(99),{},"desert",{},
+                                  "native-history-"+std::to_string(i));
+    require(old.reason=="stale-life-or-controller","native receipt fixture failed to retain route history");
+  }
   const auto advance=[&](unsigned expected_kind,std::string_view destination={}) {
     const auto frames=session.advance();
     require(frames.size()==1,"single player's scene not projected");

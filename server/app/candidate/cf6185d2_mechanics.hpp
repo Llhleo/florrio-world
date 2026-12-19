@@ -58,6 +58,7 @@ inline world::CombatRules local_mechanic_rules(
   base.wild_beetle_undead = true;
   base.crown_bound_summons = true;
   base.blood_stinger_spawn_cost = true;
+  base.calibrated_super_wasp_brood = true;
   return base;
 }
 

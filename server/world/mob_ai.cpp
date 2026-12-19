@@ -569,6 +569,37 @@ void WorldInstance::mob_summon(core::EntityId entity, EntityProfile& mob, MobBra
   if (summon->summon_kind == Mob::none) {
     return;
   }
+  const bool recorded_wasp = combat_rules_.calibrated_super_wasp_brood &&
+      mob.mob == Mob::wasp && mob.rarity == Rarity::super && !mob.owner.valid();
+  if (recorded_wasp) {
+    if (!brain.egg_pending &&
+        (!brain.target.valid() || brain.special_until > 0 || brain.shot_release_at > 0 ||
+         elapsed_ + 1e-9 < brain.shot_recovery_until)) return;
+    std::erase_if(brain.summons, [this](core::EntityId child) {
+      const auto* value = profile(child);
+      return !value || value->health <= 0;
+    });
+    if (!brain.egg_pending) {
+      // The interval is upstream's bounded scheduling choice; the 0.8 s
+      // pre-birth state is measured. Do not start it when the brood is full.
+      brain.summon_timer = elapsed_ + 5;
+      if (brain.summons.size() >= 2) return;
+      brain.egg_pending = true;
+      brain.lay_pause_until = elapsed_ + .8;
+      brain.movement_velocity = {};
+      return;
+    }
+    // Death/invalid target already cancels laying in targeting. Ordinary
+    // range loss should not postpone a begun warning into an unseen birth.
+    if (elapsed_ + 1e-9 < brain.lay_pause_until) return;
+    brain.lay_pause_until = 0;
+    brain.egg_pending = false;
+    brain.summon_timer = elapsed_ + 5;
+    if (brain.summons.size() < 2 && mob_definition(Mob::wasp).rarities[Rarity::ultra]) {
+      spawn_child(Mob::wasp, Rarity::ultra, 0, 1);
+    }
+    return;
+  }
   // A capped mother still waits for the next laying attempt. Otherwise every
   // capped Queen scans the entire mob population on each simulation tick.
   if (!brain.egg_pending) {
@@ -803,6 +834,10 @@ void WorldInstance::update_mob_attack(core::EntityId entity, EntityProfile& mob,
     }
     return;
   }
+
+  // The antenna warning is exclusive with both ordinary fire and the spin.
+  // The common laying timer completes or cancels before attacks resume.
+  if (mob.mob == Mob::wasp && brain.egg_pending) return;
 
   if (mob.rarity >= Rarity::super &&
       (mob.mob == Mob::hornet || mob.mob == Mob::wasp || mob.mob == Mob::spider)) {

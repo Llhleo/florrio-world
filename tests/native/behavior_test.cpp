@@ -651,6 +651,96 @@ void queen_eggs_and_hornet_parent_caps() {
         "living bound Hornets prevent further summons independently per mother");
 }
 
+// The upstream Super-Wasp sample saw one replacement after one of two
+// identified Ultra children died. It is not a 35 gameplay capture.
+void isolated_super_wasp_brood() {
+  for (const bool candidate : {false, true}) {
+    auto world = calibration_world();
+    if (candidate) world->set_combat_rules(
+        florr::app::candidate::cf6185d2::local_mechanic_rules(world->combat_rules()));
+    auto* flower = world->profile(player(*world).body);
+    // A targetable synthetic observer must survive a Super's ordinary missile.
+    // Only damage immunity is set; spawn_protected_until would prevent aggro.
+    flower->status.invulnerable_until = 120;
+    const auto wild = world->spawn_mob_from_catalog(w::Mob::wasp, w::Rarity::ultra, {1200, 1200});
+    const auto mother = world->spawn_mob_from_catalog(w::Mob::wasp, w::Rarity::super, {3600, 3000});
+    const auto babies = [&] {
+      std::set<core::EntityId> ids;
+      for (const auto& e : world->visible_entities())
+        if (e.kind == w::EntityKind::mob && e.mob == w::Mob::wasp &&
+            e.rarity == w::Rarity::ultra && e.id != wild) ids.insert(e.id);
+      return ids;
+    };
+    const auto first_size = candidate ? 1U : 5U;
+    int warning_ticks = 0;
+    for (int i = 0; i < 300 && babies().empty(); ++i) {
+      world->step(.05);
+      if (world->view(mother)->mob_state & 2U) ++warning_ticks;
+    }
+    check(candidate ? warning_ticks == 16 : warning_ticks == 0,
+          "native Wasp brood warning lasts 0.8 s before birth on m28 only");
+    check(babies().size() == first_size, "Wasp first brood is single on m28; legacy batch stays five");
+    step(*world, 400);
+    auto offspring = babies();
+    check(offspring.size() == (candidate ? 2U : 5U), "Wasp living brood excludes unrelated wild Ultra");
+    if (!candidate || offspring.size() != 2) continue;
+    const auto lost = *offspring.begin();
+    const auto surviving = *offspring.rbegin();
+    world->profile(lost)->health = 0;
+    step(*world, 1);
+    check(!world->view(lost), "the zero-HP child leaves the live world");
+    step(*world, 400);
+    const auto replenished = babies();
+    check(replenished.size() == 2 && replenished.contains(surviving) && !replenished.contains(lost),
+          "m28 Wasp replaces the lost child without disturbing its sibling");
+    world->spawn_mob_from_catalog(w::Mob::wasp, w::Rarity::super, {3000, 3950});
+    step(*world, 400);
+    check(babies().size() == 4 && world->view(mother) && world->view(wild),
+          "two m28 Super Wasp mothers retain independent living broods");
+  }
+
+  for (bool lose_target : {false, true}) {
+    auto world = calibration_world();
+    world->set_combat_rules(florr::app::candidate::cf6185d2::local_mechanic_rules(
+        world->combat_rules()));
+    auto* flower = world->profile(player(*world).body);
+    // A targetable synthetic observer must survive a Super's ordinary missile.
+    // Only damage immunity is set; spawn_protected_until would prevent aggro.
+    flower->status.invulnerable_until = 120;
+    const auto mother = world->spawn_mob_from_catalog(w::Mob::wasp, w::Rarity::super, {3600, 3000});
+    for (int i = 0; i < 300 && !(world->view(mother)->mob_state & 2U); ++i) world->step(.05);
+    check((world->view(mother)->mob_state & 2U) != 0, "Wasp has begun brood warning");
+    if (lose_target) flower->status.spawn_protected_until = world->elapsed() + 60;
+    else world->profile(mother)->health = 0;
+    step(*world, 100);
+    check(events(*world, "mob-summon") == 0,
+          "no delayed Wasp births after parent death or loss of target during warning");
+  }
+
+  auto world = calibration_world();
+  world->set_combat_rules(florr::app::candidate::cf6185d2::local_mechanic_rules(
+      world->combat_rules()));
+  world->profile(player(*world).body)->status.invulnerable_until = 120;
+  const auto mother = world->spawn_mob_from_catalog(w::Mob::wasp, w::Rarity::super, {3600, 3000});
+  for (int i = 0; i < 300 && !(world->view(mother)->mob_state & 2U); ++i) world->step(.05);
+  check((world->view(mother)->mob_state & 2U) != 0, "Wasp has begun warning before a sight loss");
+  // The empty fixture is smaller than a real Super Wasp's retention distance.
+  // Shrink this test mother's collision radius so only range retention is lost.
+  auto* profile = world->profile(mother);
+  const double real_radius = profile->radius;
+  profile->radius = 8;
+  step(*world, 1);
+  check((world->view(mother)->mob_state & 3U) == 2, "distance drops aggro but retains the active warning");
+  step(*world, 14);
+  check(events(*world, "mob-summon") == 0, "out-of-range brood does not hatch early");
+  step(*world, 1);
+  check(events(*world, "mob-summon") == 1 && !(world->view(mother)->mob_state & 2U),
+        "out-of-range brood hatches on the original 0.8 s tick");
+  profile->radius = real_radius;
+  step(*world, 1);
+  check(events(*world, "mob-summon") == 1, "reacquisition does not trigger a late or duplicate birth");
+}
+
 void queen_laying_and_hatch_positions() {
   auto idle = calibration_world();
   const auto distant = idle->spawn_mob_from_catalog(w::Mob::ant_queen, w::Rarity::common,
@@ -2404,6 +2494,7 @@ int main() {
     ant_hole_lifetime_budget();
     bush_summons_ultra_jungle_mobs();
     queen_eggs_and_hornet_parent_caps();
+    isolated_super_wasp_brood();
     queen_laying_and_hatch_positions();
     worm_surface_cycle();
     buried_worm_does_not_attract_petals();

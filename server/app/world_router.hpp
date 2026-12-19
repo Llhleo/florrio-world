@@ -41,9 +41,11 @@ struct TransferOperation {
 // ownership is independent of physical sockets and survives socket replacement.
 class WorldRouter {
  public:
+  enum class ProjectionLookup { legacy_scan, active_account };
   explicit WorldRouter(world::WorldInstance& primary,
                        std::shared_ptr<const world::WorldCatalog> catalog = nullptr,
-                       std::size_t simulation_threads = 1);
+                       std::size_t simulation_threads = 1,
+                       ProjectionLookup projection_lookup = ProjectionLookup::legacy_scan);
   ~WorldRouter();
   [[nodiscard]] std::size_t simulation_threads() const { return simulation_threads_; }
   [[nodiscard]] std::size_t worker_threads() const;
@@ -76,6 +78,9 @@ class WorldRouter {
     warp_lives_.erase(account);
     warp_ingress_.erase(account);
     pending_levels_.erase(account);
+    // The candidate retires idle persisted guests, so remove the index
+    // entry before erasing its backing history node.
+    active_transfers_.erase(account);
     std::erase_if(operations_,[&](const auto& entry){ return entry.first.first==account; });
   }
   // The authenticated start-page session checks discovery and idle state.
@@ -104,6 +109,9 @@ class WorldRouter {
   std::map<std::string, std::unique_ptr<world::WorldInstance>> owned_;
   std::map<core::AccountId, world::WorldInstance*> owners_;
   std::map<std::pair<core::AccountId, std::string>, TransferOperation> operations_;
+  ProjectionLookup projection_lookup_;
+  // Only the opt-in path populates this index. The history map owns its nodes.
+  std::map<core::AccountId, TransferOperation*> active_transfers_;
   std::map<core::AccountId, bool> warp_armed_;
   std::map<core::AccountId, core::LifeId> warp_lives_;
   struct WarpIngress {

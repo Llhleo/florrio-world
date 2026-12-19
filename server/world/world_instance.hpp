@@ -116,6 +116,8 @@ struct CombatRules {
   bool crown_bound_summons{};
   // Candidate only: Blood Stinger pays its display cost per materialized copy.
   bool blood_stinger_spawn_cost{};
+  // Historical Super Wasp brood evidence, explicitly opted in by m28 only.
+  bool calibrated_super_wasp_brood{};
 };
 
 struct SpongeDamage {
