@@ -52,6 +52,53 @@ struct ReadySeat {
     open(returning);
   }
 };
+void check_session_death_source(const std::filesystem::path& root) {
+  namespace cf=wire::candidate::cf6185d2;
+  auto shared=std::make_shared<candidate_test::GardenAuthority::SharedWorld>(
+      root,false,true,std::nullopt,true);
+  ReadySeat seat(shared,151,false);
+  require(!seat.ready().empty() && seat.garden.player()->alive,"No candidate test victim");
+  const auto player=seat.garden.player().value();
+  auto& world=seat.garden.world();
+  world.enqueue_loadout(player.owner,{});
+  auto* player_profile=world.profile(player.id);
+  player_profile->health=1;
+  player_profile->status.invulnerable_until=0;
+  player_profile->status.spawn_protected_until=0;
+  const auto insect=world.spawn_mob(world::Mob::ladybug,player.position+core::Vec2{25,0},18,50000);
+  world.profile(insect)->damage=50000;
+  const auto packets=seat.advance(true);
+  const auto source=world.profile(player.id)->killer_mob;
+  require(!seat.garden.player()->alive && source &&
+              source->first==world::Mob::ladybug && source->second==world::Rarity::common,
+          "Real collision did not kill the synthetic guest with Ladybug");
+  const auto record=[](bool known) {
+    auto field=wire::Writer{}.u32(cf::fixture_view).u8(156).varuint(1).varuint(83^1);
+    if (known) field.varuint(1).varuint(world::client_mob(world::Mob::ladybug)).u8(0);
+    else field.varuint(0).cstring("");
+    return field.varuint(1).bytes;
+  };
+  const auto seen=[](const auto& frames,const auto& exact) {
+    return std::ranges::any_of(frames,[&](const auto& frame) {
+      return std::search(frame.begin(),frame.end(),exact.begin(),exact.end())!=frame.end();
+    });
+  };
+  require(seen(packets,record(true)),"Actual candidate death did not publish its known mob descriptor");
+  const auto continued=seat.send(wire::Writer{}.varuint(6).varuint(76).varuint(7).varuint(56).u8(2)
+      .varuint(8).varuint(62));
+  require(seen(continued,record(false)),"Continue failed to clear its previous known death source");
+  world.erase_entity(insect);
+  (void)seat.ready(9);
+  for (int i=0;i<4 && !seat.garden.player()->alive;++i) (void)seat.advance(true);
+  const auto fresh=seat.garden.player().value();
+  require(fresh.alive && fresh.life!=player.life,"A named death interrupted the new life");
+  seat.garden.world().enqueue_kill(fresh.life);
+  const auto unknown=seat.advance(true);
+  require(!seat.garden.player()->alive && !seen(unknown,record(true)),
+          "A later source-less death inherited a dead player's prior killer");
+  std::cout<<"Candidate source: real Ladybug contact; native view, Continue clear, and unknown death passed\n";
+}
+
 void check_public_fresh_ready_uses_existing_world_step(const std::filesystem::path& root) {
   auto shared=std::make_shared<candidate_test::GardenAuthority::SharedWorld>(
       root,true,true,std::nullopt,true,true);
@@ -504,9 +551,15 @@ constexpr std::array<Leg,11> route{{
 }};
 }
 int main(int argc,char** argv) {
+  if (argc==3 && std::string_view(argv[2])=="--death-source-only") {
+    try { check_session_death_source(argv[1]); }
+    catch (const std::exception& error) { std::cerr<<error.what()<<"\n"; return 1; }
+    return 0;
+  }
   if (argc!=2) return 2;
   using namespace florr;
   try {
+    check_session_death_source(argv[1]);
     check_public_fresh_ready_uses_existing_world_step(argv[1]);
     check_fresh_ready_cancellation_and_legacy(argv[1]);
   } catch (const std::exception& error) {

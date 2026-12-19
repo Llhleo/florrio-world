@@ -118,6 +118,21 @@ void native_slot() {
   rejects([]{WorldProjection(1,5,6).active_petal_slot(handle,10,255,65535,false,{});});
 }
 
+void native_death_source() {
+  const auto source=std::pair{world::Mob::wasp,world::Rarity::super};
+  const auto data=WorldProjection(1,5,6).death_source(camera,source).death_source(camera,{}).packet();
+  auto in=block(data,5,6);
+  check(in.u32()==0,"Death display must not delete a mob or viewer entity");
+  sparse(in,camera);
+  check(in.varuint()==(83u^1u) && in.varuint()==1 && in.varuint()==56 && in.u8()==7 &&
+        in.varuint()==1,"Death view must use the mob variant with the Super Wasp descriptor");
+  sparse(in,camera);
+  check(in.varuint()==(83u^1u) && in.varuint()==0 && in.cstring().empty() &&
+        in.varuint()==1,"Clear the death view with the original empty text fallback");
+  end_block(in);
+  rejects([&]{WorldProjection(1,5,6).death_source(camera,std::pair{world::Mob::none,world::Rarity::super});});
+}
+
 void spawn_and_move() {
   world::WorldEntityView p;
   p.kind = world::EntityKind::player;
@@ -332,6 +347,7 @@ int main() {
   map_seed();
   spawn_and_move();
   native_slot();
+  native_death_source();
   mana_changes();
   combat();
   status_and_loot();

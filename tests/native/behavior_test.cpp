@@ -2019,6 +2019,65 @@ void candidate_super_wasp_stinger_spin() {
             " ordinary tail changed=" + std::to_string(attached(w::Rarity::super)!=tail));
 }
 
+void candidate_wasp_shooter_death_attribution() {
+  for (const unsigned mode : {0U, 1U, 2U, 3U}) {
+    // Super's ordinary shot, special while present, special after mother
+    // deletion, and a detached old-server shot with the same target.
+    auto instance=calibration_world();
+    if (mode!=3) instance->set_combat_rules(
+        florr::app::candidate::cf6185d2::local_mechanic_rules(instance->combat_rules()));
+    const auto flower=player(*instance).body;
+    instance->enqueue_loadout(player(*instance).account,{});
+    instance->profile(flower)->status.spawn_protected_until=0;
+    instance->profile(flower)->status.invulnerable_until=120;
+    const auto mother=instance->spawn_mob_from_catalog(w::Mob::wasp,w::Rarity::super,{4100,3800});
+    const auto rank=(mode==0 || mode==3)?w::Rarity::super:w::Rarity::ultra;
+    core::EntityId shot;
+    for (unsigned i=0; i<700 && !shot.valid(); ++i) {
+      instance->step(.05);
+      for (const auto& item:instance->visible_entities()) {
+        if (item.kind==w::EntityKind::projectile && item.native_projectile_type==7 &&
+            !item.projectile_attached && item.projectile_source==mother && item.rarity==rank) {
+          shot=item.id;
+          break;
+        }
+      }
+    }
+    check(shot.valid(),"Wasp attribution fixture needs the chosen genuine launched missile mode="+
+                       std::to_string(mode));
+    if (!shot.valid()) continue;
+    if (mode==2) {
+      check(instance->erase_entity(mother),"Wasp test must remove the original mother");
+      check(instance->view(shot).has_value() && !instance->view(mother),
+            "a released Wasp missile must outlive its original mother");
+    }
+    for (const auto& item:instance->visible_entities()) {
+      if (item.id==shot || item.id==mother || item.id==flower) continue;
+      instance->erase_entity(item.id);
+    }
+    // Put the synthetic flower on the server's projected next flight segment.
+    const auto* payload=instance->profile(shot);
+    auto* target=instance->profile(flower);
+    target->health=1;
+    target->status.invulnerable_until=0;
+    target->status.spawn_protected_until=0;
+    auto* flower_body=instance->bodies().find(flower);
+    flower_body->position=instance->view(shot)->position+payload->velocity*.025;
+    step(*instance,1);
+    const auto killed=std::ranges::find_if(instance->events(),[&](const auto& event) {
+      return event.type=="death" && event.entity==flower && event.attacker==shot &&
+             event.cause=="projectile-contact";
+    });
+    check(killed!=instance->events().end(),"only the selected Wasp shot caused death mode="+
+                                          std::to_string(mode));
+    const auto actual=instance->profile(flower)->killer_mob;
+    const std::optional<std::pair<w::Mob,w::Rarity>> expected=mode==3
+        ? std::nullopt : std::optional{std::pair{w::Mob::wasp,w::Rarity::super}};
+    check(actual==expected,"actual lethal Wasp shot attributes its original Super shooter only on m28; mode="+
+                           std::to_string(mode));
+  }
+}
+
 void centipede_follow_speed_and_rock_ejection() {
   auto chain = calibration_world();
   const auto head = chain->spawn_mob_from_catalog(w::Mob::centipede, w::Rarity::epic, {2600, 3000});
@@ -2755,6 +2814,7 @@ int main() {
     super_mob_spin_attacks();
     candidate_super_hornet_stinger_spin();
     candidate_super_wasp_stinger_spin();
+    candidate_wasp_shooter_death_attribution();
     centipede_follow_speed_and_rock_ejection();
     bumble_pollen_properties();
     underground_target_selection();

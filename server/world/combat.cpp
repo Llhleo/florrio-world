@@ -1491,6 +1491,7 @@ void WorldInstance::resolve_contacts(double dt) {
       hit.amount = exchange ? -damage : -contact_damage(*first_profile, damage);
       if (exchange) { hit.contact_petal = first->id; hit.contact_mob = second->id; }
       hit.native_missile_contact = durable_missile;
+      if (projectile) hit.projectile_death_source = first_profile->projectile_death_source;
       hit.kind = first_profile->petal == Petal::mjolnir || first_profile->petal == Petal::blueberries ? DamageKind::lightning : DamageKind::physical;
       if (first_profile->petal == Petal::blueberries) {
         record("lightning-arc", target, second->life, second->position, -hit.amount,
@@ -2478,6 +2479,8 @@ void WorldInstance::apply_health_changes() {
         if (const auto* attacker = profile(change.attacker);
             attacker && attacker->kind == EntityKind::mob && attacker->mob != Mob::none) {
           value->killer_mob.emplace(attacker->mob, attacker->rarity);
+        } else if (change.projectile_death_source) {
+          value->killer_mob = change.projectile_death_source;
         }
       }
     }

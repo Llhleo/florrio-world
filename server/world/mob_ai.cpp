@@ -211,7 +211,11 @@ core::EntityId WorldInstance::spawn_mob_projectile(core::EntityId source, Entity
     if (mob.mob == Mob::scorpion) projectile.native_projectile_type = 3;
     if (mob.mob == Mob::dandelion) projectile.native_projectile_type = 1;
     if (mob.mob == Mob::mantis) projectile.native_projectile_type = 6;
-    if (mob.mob == Mob::wasp) projectile.native_projectile_type = 7;
+    if (mob.mob == Mob::wasp) {
+      projectile.native_projectile_type = 7;
+      if (combat_rules_.calibrated_stinger_type(mob.mob, mob.rarity, mob.owner) == 7)
+        projectile.projectile_death_source.emplace(mob.mob, mob.rarity);
+    }
     if (mob.mob == Mob::shell) projectile.native_projectile_type = 8;
     projectile.projectile_heading = aim;
     if (ability.kind == MobAbilityKind::curved_missile) {

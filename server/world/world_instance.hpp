@@ -180,6 +180,9 @@ struct EntityProfile {
   double lifetime{};
   double next_action_time{};
   std::optional<std::pair<Mob, Rarity>> killer_mob;
+  // Immutable display provenance for candidate Super Wasp missiles. The
+  // shooter can die before the independent projectile hits a flower.
+  std::optional<std::pair<Mob, Rarity>> projectile_death_source{};
   std::optional<std::size_t> spawn_area;  // Set for mobs counted in a spawn area's population.
   core::Vec2 birth_position;  // Immutable admin diagnostics, never a movement constraint.
   bool admin_spawned{};
@@ -480,6 +483,8 @@ struct DamageEvent {
   bool psionic_shared{};
   // Single-use projectile entities can expire before queued HP settlement.
   std::optional<AttackType> projectile_attack{};
+  // Kept with the queued hit even if the missile is spent before settlement.
+  std::optional<std::pair<Mob, Rarity>> projectile_death_source{};
   bool native_missile_contact{};
   // A source-owned cost may reach shields/absorbers, but not other players
   // or the last 1 HP; deferred Sponge installments retain this property.

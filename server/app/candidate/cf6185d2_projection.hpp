@@ -74,6 +74,22 @@ class WorldProjection {
     return append(fields);
   }
 
+  // The pinned CF view reads field 83 as a tagged death-source descriptor.
+  // A mob uses its native kind/rank, not a living or retained entity handle.
+  WorldProjection& death_source(
+      std::uint32_t view_handle, std::optional<std::pair<world::Mob,world::Rarity>> source) {
+    Sparse fields(view_handle);
+    if (source) {
+      const auto kind=world::client_mob(source->first);
+      const auto rarity=world::client_rarity(source->second);
+      if (!kind || kind>84 || rarity>=10) throw std::invalid_argument("Invalid candidate death source");
+      fields.tag(83).varuint(1).varuint(kind).u8(static_cast<std::uint8_t>(rarity));
+    } else {
+      fields.tag(83).varuint(0).cstring("");
+    }
+    return append(fields);
+  }
+
   // Full geometry is valid only when introducing a new handle. A second
   // full record after appearance would consume *all* installed components.
   WorldProjection& entity(std::uint32_t handle, std::uint32_t parent,

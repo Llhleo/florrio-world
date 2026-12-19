@@ -133,6 +133,7 @@ class LocalProofSession {
     camera_tick_=0;
     camera_shift_={};
     death_published_=false;
+    projected_death_source_.reset();
     dead_controls_pending_=false;
     reordered_open_=false;
     home_choice_.reset();
@@ -251,6 +252,7 @@ class LocalProofSession {
         interest_.clear(wait);
         clear_native_slots(wait);
         wait.erase(player_handle());
+        clear_death_source(wait);
         return {codec_.encode_server(wait.view(fixture_view,0,actor->position,1,true).packet())};
       }
       if (batch.contains_stale_camera) {
@@ -630,6 +632,7 @@ class LocalProofSession {
       projected_world_=&current;
     }
     clock(wait);
+    clear_death_source(wait);
     return {codec_.encode_server(wait.view(fixture_view,0,current.map().spawn_point(),1,true).packet())};
   }
 
@@ -1011,6 +1014,12 @@ class LocalProofSession {
     }
   }
 
+  void clear_death_source(WorldProjection& out) {
+    if (!projected_death_source_) return;
+    out.death_source(fixture_view,{});
+    projected_death_source_.reset();
+  }
+
   Codec::Bytes project(const world::WorldEntityView& actor,bool spawn) {
     // Bound disk syncs to 4 Hz, plus the first Ready and a committed map
     // transition. The snapshot always reflects the server, never coordinates
@@ -1073,6 +1082,13 @@ class LocalProofSession {
     if (spawn) out.entity(player,region,actor);
     else if (!actor.alive) out.status(player,actor);
     else out.move(player,actor).status(player,actor);
+    if (actor.alive) {
+      clear_death_source(out);
+    } else if (const auto* profile=current.profile(actor.id);
+               profile && profile->killer_mob!=projected_death_source_) {
+      out.death_source(fixture_view,profile->killer_mob);
+      projected_death_source_=profile->killer_mob;
+    }
     if (spawn) garden_.bind_journal(journal_);
     if ((spawn || applied_page) && equipment_presets_.active)
       out.equipment_page(player,*equipment_presets_.active);
@@ -1138,6 +1154,7 @@ class LocalProofSession {
   core::ConnectionId connection_;
   bool continued_{};
   bool death_published_{};
+  std::optional<std::pair<world::Mob,world::Rarity>> projected_death_source_;
   bool dead_controls_pending_{};
   bool reordered_open_{};
   std::optional<unsigned> home_choice_;
