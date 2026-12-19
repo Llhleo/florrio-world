@@ -38,6 +38,15 @@ forced-rank Crystal combat, unlock or reward. The latest 35 client was not
 connected to this fixture. Do not put this test registration into a public
 router or use it as evidence of normal official entry.
 
+## Current saved CF source: `ff78ba9180a935738e9e5ac7ec76eb5baed3d768`
+
+This is the exact combined runtime for local CF checks only. It adds a new-server-only transfer-confirmation index and Super Wasp brood behavior ported from upstream historical evidence. A wild Super Wasp gives a 0.8 s warning, spawns one offspring per completion, and maintains at most two living direct offspring. Mere range departure does not reset an active warning; invalidation such as death or protection cancels it. This distinction follows the upstream reconstruction and is not a 35 official-server observation.
+
+- Six local native CTest suites passed, including 11 candidate route stages, nine-map lifecycle, multiplayer saves, behavior, combat and the legacy `world_transfer` regression.
+- Two genuine CF browser guests passed two separate local runs: active movement/chat and reboot rejoin (35.21 s), and concurrent Ready followed by Garden → Desert → Garden (44.52 s). Four cross-map chat messages did not leak. Both sockets stayed intact across map transfers; after gateway restart both guests resumed their original identities, movement and two-way chat. A separate sequential-Ready attempt did not establish initial mutual visibility; it is not counted as a successful route.
+- **Nine-player gate not requalified.** Both nine-browser attempts on the transfer-only intermediary missed one client's 4.5-second movement assertion, despite observing nine online. The exact combined build did not run a completed nine-player case. The successful previous `64348b8` result below cannot clear this gate.
+- On the latest normal public recheck, [florr.io](https://florr.io/) still offered client `35adb4f`, and the normal guest click remained at Connecting without a world session. New upstream [`676ffbc`](https://github.com/xcx0902/florrio-world/commit/676ffbce19aa7b6da96ee091482ead4eed5dc6b4) adds behavior and performance work, not a verified matching 35 guest/world deployment. No Hong Kong service was changed.
+
 ## CF-compatible handoff: `64348b8`
 
 **Eligible for isolated CF staging only. Not deployed, not 35adb4f.**
