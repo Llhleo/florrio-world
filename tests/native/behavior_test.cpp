@@ -1778,6 +1778,149 @@ void super_mob_spin_attacks() {
   }
 }
 
+void candidate_super_hornet_stinger_spin() {
+  for (const int ending : {0, 1, 2}) {
+    auto world = calibration_world();
+    world->set_combat_rules(florr::app::candidate::cf6185d2::local_mechanic_rules(
+        world->combat_rules()));
+    const auto flower = player(*world).body;
+    world->profile(flower)->status.invulnerable_until = 60;
+    world->enqueue_loadout(player(*world).account, {});
+    const auto hornet = world->spawn_mob_from_catalog(w::Mob::hornet, w::Rarity::super, {4100, 3800});
+    const auto attached = [&](w::Rarity rarity) {
+      std::vector<core::EntityId> result;
+      for (const auto& e : world->visible_entities()) {
+        if (e.kind == w::EntityKind::projectile && e.native_projectile_type == 2 &&
+            e.projectile_source == hornet && e.projectile_attached && e.rarity == rarity)
+          result.push_back(e.id);
+      }
+      return result;
+    };
+    const auto count_travel_hits = [&](core::EntityId seed) {
+      return std::ranges::count_if(world->events(), [&](const auto& event) {
+        return (event.type == "health-change" || event.type == "damage-blocked") && event.attacker == seed;
+      });
+    };
+    const auto own_releases = [&] {
+      return std::ranges::count_if(world->events(), [&](const auto& event) {
+        return event.type == "mob-attack" && event.entity == hornet;
+      });
+    };
+    const auto angle_between = [](core::Vec2 x, core::Vec2 y) {
+      return std::atan2(x.x * y.y - x.y * y.x, x.dot(y));
+    };
+    for (int i = 0; i < 700 && !(world->view(hornet)->mob_state & 4U); ++i) world->step(.05);
+    const auto view = world->view(hornet);
+    if (!view || !(view->mob_state & 4U)) {
+      check(false, "m28 wild Super Hornet projects a native spin warning; legacy has no bit 4");
+      return;
+    }
+    if (ending == 2) {
+      // Warning and launch are quantized to simulation ticks, not an embedded
+      // fixed-rate catch-up loop: a slow tick still emits at most one stinger.
+      world->step(.2);
+      check((world->view(hornet)->mob_state & 4U) != 0, "slow-tick spin keeps telegraph up");
+    }
+    const double start = world->elapsed();
+    const auto normal = attached(w::Rarity::super);
+    check(normal.size() == 1 && world->view(normal.front())->radius == 143,
+          "one regular Super tail precedes the special stingers");
+    if (normal.empty()) return;
+    const auto before_warning = world->view(hornet)->facing;
+    if (ending == 2) {
+      step(*world, 35);
+    } else {
+      step(*world, 39);
+    }
+    check((world->view(hornet)->mob_state & 4U) != 0 && attached(w::Rarity::ultra).empty() &&
+              attached(w::Rarity::super) == normal &&
+              std::abs(angle_between(before_warning, world->view(hornet)->facing)) < 1e-8,
+          "Hornet holds heading and ordinary tail throughout the two-second warning");
+    // The legacy brood exists before the spin. Clear other bodies near the
+    // mother to measure this shot's impulse, not the collision solver's
+    // simultaneous overlap displacement from her earlier summons.
+    for (const auto& body : world->visible_entities())
+      if (body.mob == w::Mob::hornet && body.id != hornet) world->erase_entity(body.id);
+    world->bodies().find(flower)->position = {2500, 2500};
+    world->profile(hornet)->knockback = {};
+    const auto before_birth = *world->view(hornet);
+    const auto before_birth_releases = own_releases();
+    step(*world, 1);
+    const auto seeds = attached(w::Rarity::ultra);
+    check(seeds.size() == 1 && !(world->view(hornet)->mob_state & 4U) &&
+              attached(w::Rarity::super) == normal &&
+              std::abs(world->elapsed() - start - (ending == 2 ? 1.8 : 2.0)) < 1e-8,
+          "one Ultra stinger appears at 2.0s without consuming the regular Super tail");
+    if (seeds.size() != 1) return;
+    const auto first = seeds.front();
+    const auto mounted = *world->view(first);
+    check(std::abs(mounted.radius - 88) < 1e-8 &&
+              (mounted.projectile_offset - core::Vec2{-260, 0}).length() < 1e-8 &&
+              count_travel_hits(first) == 0 && own_releases() == before_birth_releases &&
+              // The recorded movement can retain tiny solver displacement;
+              // first recoil would move 16–20 units at 50 ms, not under two.
+              (world->view(hornet)->position - before_birth.position).length() < 2,
+          "stage radius=" + std::to_string(mounted.radius) + " offset=" +
+              std::to_string(mounted.projectile_offset.x) + " hit=" +
+              std::to_string(count_travel_hits(first)) + " moved=" +
+              std::to_string((world->view(hornet)->position - before_birth.position).length()));
+    const auto before_release = *world->view(hornet);
+    step(*world, 1);
+    const auto next = attached(w::Rarity::ultra);
+    const auto released = world->view(first);
+    const auto after_release = *world->view(hornet);
+    const auto rear = after_release.facing * -1;
+    const double decay = std::pow(.992, 50);
+    const double flight = 600 * .05 + 1400 * .125 * (1 - decay);
+    const auto expected = before_release.position + rear * (1.2 * before_release.radius + 88 + flight);
+    const auto impulse = world->profile(hornet)->knockback.dot(after_release.facing) / decay;
+    check(released && !released->projectile_attached &&
+              (released->position - expected).length() < 1e-6 &&
+              released->facing.dot(rear) > .999999,
+          "the same Ultra handle leaves from the prior centre's rear muzzle and follows native flight");
+    check(next.size() == 1 && next.front() != first && attached(w::Rarity::super) == normal &&
+              std::abs(angle_between(before_release.facing, after_release.facing) - .15) < 1e-8 &&
+              impulse >= 400 && impulse <= 480,
+          "second sweep next=" + std::to_string(next.size()) + " same normal=" +
+              std::to_string(attached(w::Rarity::super) == normal) + " turn=" +
+              std::to_string(angle_between(before_release.facing, after_release.facing)) +
+              " impulse=" + std::to_string(impulse));
+    if (next.size() != 1) return;
+
+    if (ending == 0) {
+      world->profile(flower)->status.spawn_protected_until = world->elapsed() + 4;
+      step(*world, 1);
+      check(!world->view(next.front()) && world->view(first) && attached(w::Rarity::super) == normal,
+            "invalidating the target clears the unfired seed, not the ordinary tail or airborne shot");
+    } else if (ending == 1) {
+      world->profile(hornet)->health = 0;
+      step(*world, 1);
+      check(!world->view(hornet) && !world->view(next.front()) && world->view(first),
+            "mother death removes the unfired seed without deleting an already airborne shot");
+    } else {
+      const double activation = world->elapsed() - .05;
+      core::EntityId last = next.front();
+      while (world->elapsed() + .2 < activation + 5 - 1e-9) {
+        const auto prior_releases = own_releases();
+        world->step(.2);
+        const auto remaining = attached(w::Rarity::ultra);
+        const auto previous = world->view(last);
+        check(remaining.size() == 1 && remaining.front() != last &&
+                  own_releases() == prior_releases + 1 &&
+                  (!previous || !previous->projectile_attached),
+              "slow ticks still advance at most one mounted stinger per simulation step");
+        if (remaining.size() != 1) return;
+        last = remaining.front();
+      }
+      world->step(activation + 5 - world->elapsed());
+      const auto final = world->view(last);
+      check(attached(w::Rarity::ultra).empty() && final && !final->projectile_attached &&
+                attached(w::Rarity::super) == normal,
+            "spin ends at five seconds, releases its last seed, and retains the ordinary Super tail");
+    }
+  }
+}
+
 void centipede_follow_speed_and_rock_ejection() {
   auto chain = calibration_world();
   const auto head = chain->spawn_mob_from_catalog(w::Mob::centipede, w::Rarity::epic, {2600, 3000});
@@ -2512,6 +2655,7 @@ int main() {
     garden_centipede_slow_idle_curve();
     bumble_continuous_sine_flight();
     super_mob_spin_attacks();
+    candidate_super_hornet_stinger_spin();
     centipede_follow_speed_and_rock_ejection();
     bumble_pollen_properties();
     underground_target_selection();

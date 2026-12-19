@@ -215,6 +215,128 @@ void personal_dummy_numbers(const char* root) {
             watch.flashes.contains(target), "Spectator should get only the shared dummy hit reaction");
 }
 
+void hornet_stinger_interest(const char* root) {
+  candidate_test::GardenAuthority garden(root);
+  const auto viewer = garden.join(core::ConnectionId(10));
+  auto& map = garden.world();
+  map.profile(viewer.id)->status.invulnerable_until = 60;
+  map.enqueue_loadout(viewer.owner, {});
+  const auto hornet = map.spawn_mob_from_catalog(world::Mob::hornet, world::Rarity::super,
+                                                   viewer.position+core::Vec2{900,100});
+  const auto common = map.spawn_mob_from_catalog(world::Mob::hornet, world::Rarity::common,
+                                                   viewer.position+core::Vec2{700,-400});
+  auto attached = [&](core::EntityId source, world::Rarity rank) {
+    for (const auto& e : map.visible_entities())
+      if (e.projectile_attached && e.projectile_source == source &&
+          e.kind == world::EntityKind::projectile && e.native_projectile_type == 2 &&
+          e.rarity == rank) return e.id;
+    return core::EntityId{};
+  };
+  const auto pattern_count = [](const cf::Codec::Bytes& haystack,const cf::Codec::Bytes& needle) {
+    auto from=haystack.begin();
+    std::size_t count=0;
+    while ((from=std::search(from,haystack.end(),needle.begin(),needle.end()))!=haystack.end()) {
+      ++count;
+      ++from;
+    }
+    return count;
+  };
+  unsigned tick=2;
+  auto focus=viewer.position;
+  const auto near_mother=[&] {
+    auto observer=*garden.player();
+    if (const auto parent=map.view(hornet)) focus=parent->position-core::Vec2{500,0};
+    // Test the publication radius without depending on the synthetic
+    // flower keeping its ground through earlier ordinary shot knockback.
+    observer.position=focus;
+    return observer;
+  };
+  auto sample=[&](auto& scene,const auto& who) {
+    cf::WorldProjection frame(1,tick++,6);
+    scene.append(frame,map,who);
+    return frame;
+  };
+  candidate_test::GardenInterest scene, distant, legacy;
+  garden.tick();
+  const auto main = attached(hornet,world::Rarity::super);
+  const auto other = attached(common,world::Rarity::common);
+  check(main.valid() && other.valid(), "fixture needs actual calibration and control tail entities");
+  const auto previous = map.combat_rules();
+  auto legacy_rules = previous;
+  legacy_rules.calibrated_super_hornet_spin=false;
+  map.set_combat_rules(legacy_rules);
+  (void)sample(legacy,near_mother());
+  check(!legacy.handle(main) && !legacy.handle(other), "legacy exclusion unexpectedly changed");
+  map.set_combat_rules(previous);
+  const auto frame = sample(scene,near_mother()).packet();
+  const auto main_wire = scene.handle(main), mother_wire=scene.handle(hornet);
+  check(main_wire && mother_wire && !scene.handle(other),
+        "CF interest omitted the real Super mother's attached tail or exposed unrelated attachments");
+  const auto mount_fields=[&](std::uint32_t owner) {
+    // The native full appearance sends existing 68/69 link tags following
+    // vitality's field 26, then existing type 2. Never repurpose map parent.
+    return wire::Writer{}.varuint((68-26)^1).u32(owner)
+        .varuint((69-68)^1).u32(owner).varuint((87-69)^1).u8(0)
+        .varuint((88-87)^1).varuint(2).varuint(1).bytes;
+  };
+  check(pattern_count(frame,mount_fields(*mother_wire))==1,
+        "the original Super tail's appearance must install the published mother link once");
+  auto outside=*garden.player();
+  outside.position += core::Vec2{-7500,-7500};
+  (void)sample(distant,outside);
+  check(!distant.handle(hornet) && !distant.handle(main),
+        "attached tail must not expose an invisible mother outside the viewer's interest");
+
+  for (int i=0;i<750 && !(map.view(hornet)->mob_state&4);++i) garden.tick();
+  check((map.view(hornet)->mob_state&4)!=0,"the authority did not start its original warning");
+  // The ordinary shooter may reload several distinct tails before starting
+  // the spin. Pin the actual handle at the warning, not during its first life.
+  const auto warning_tail=attached(hornet,world::Rarity::super);
+  (void)sample(scene,near_mother());
+  const auto warning_wire=scene.handle(warning_tail);
+  check(warning_wire && scene.handle(hornet)==mother_wire,
+        "the warning did not project its ordinary tail beside the same mother");
+  core::EntityId seed;
+  for (int i=0;i<60 && !seed.valid();++i) {
+    garden.tick();
+    seed=attached(hornet,world::Rarity::ultra);
+  }
+  check(seed.valid(),"the authority did not create the independently mounted spin projectile");
+  const auto staged = sample(scene,near_mother()).packet();
+  const auto seed_wire = scene.handle(seed);
+  check(seed_wire && scene.handle(warning_tail)==warning_wire && scene.handle(hornet)==mother_wire,
+        "short-mounted spin stinger did not coexist with a stable ordinary tail and mother");
+  check(pattern_count(staged,mount_fields(*mother_wire))==1,
+        "the newly staged spin stinger must install the same native mother link");
+  garden.tick();
+  check(map.view(seed) && !map.view(seed)->projectile_attached,
+        "the same authority ID must be airborne after the next simulation tick");
+  const auto released = sample(scene,near_mother()).packet();
+  check(scene.handle(seed)==seed_wire && scene.handle(warning_tail)==warning_wire,
+        "the detached shot must retain its existing viewer handle without replacing the ordinary tail");
+  const auto clear=wire::Writer{}.u32(*seed_wire).u8(156).varuint(1).varuint(68^1).u32(0)
+      .varuint((69-68)^1).u32(0).varuint(1).bytes;
+  check(pattern_count(released,clear)==1, "detach must clear native attachment/owner once on the original handle");
+  const auto next=attached(hornet,world::Rarity::ultra);
+  check(next.valid() && scene.handle(next).has_value() && scene.handle(next)!=seed_wire,
+        "the next staged stinger must use its own native handle");
+
+  check(map.erase_entity(hornet), "fixture could not remove test mother");
+  map.step(.05); // Stock orphan cleanup expires the ordinary attached tail.
+  const auto closed=sample(scene,near_mother());
+  const auto done=read(closed,tick-1);
+  check(!scene.handle(hornet) && !scene.handle(warning_tail) && !scene.handle(next) &&
+          std::ranges::count(done.deleted,*warning_wire)==1 &&
+          std::ranges::count(done.deleted,*mother_wire)==1 &&
+          scene.handle(seed)==seed_wire,
+        "mother retirement clears attached entities, not the existing airborne one");
+  cf::WorldProjection crossing(1,tick,6);
+  scene.clear(crossing);
+  check(!scene.handle(seed) && std::ranges::count(read(crossing,tick).deleted,*seed_wire)==1,
+        "map/projection swap must retire the old zone's flight handle exactly once");
+  std::cout << "Projected Super Hornet links, same-handle flight and separate-zone cleanup passed" << std::endl;
+}
+
 void feedback(const char* root) {
   candidate_test::GardenAuthority garden(root);
   auto& map=garden.world();
@@ -651,6 +773,7 @@ int main(int argc,char** argv) {
   feedback(argv[1]);
   sustained_interest(argv[1]);
   segment_walk_native_parity(argv[1]);
+  hornet_stinger_interest(argv[1]);
   functional_petals(argv[1]);
   const auto fail=[](bool ok,const char* note){if (!ok) throw std::runtime_error(note);};
   candidate_test::GardenAuthority garden(argv[1]);

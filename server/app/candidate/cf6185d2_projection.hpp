@@ -224,6 +224,17 @@ class WorldProjection {
     return append(fields);
   }
 
+  // Same native projectile after launch. The transform's map parent never
+  // changes: the attachment link, not the map parent, selects local space.
+  // Clear the former source owner as well to avoid a lingering viewer link
+  // after the mother leaves interest, then publish the usual world move.
+  WorldProjection& release_mob_projectile(std::uint32_t handle) {
+    Sparse fields(handle);
+    fields.tag(68).u32(0);
+    fields.tag(69).u32(0);
+    return append(fields);
+  }
+
   WorldProjection& status(std::uint32_t handle, const world::WorldEntityView& actor,
                           std::uint32_t leader_handle = 0) {
     if (leader_handle) check_handle(leader_handle);

@@ -118,6 +118,7 @@ struct CombatRules {
   bool blood_stinger_spawn_cost{};
   // Historical Super Wasp brood evidence, explicitly opted in by m28 only.
   bool calibrated_super_wasp_brood{};
+  bool calibrated_super_hornet_spin{};
 };
 
 struct SpongeDamage {
@@ -310,6 +311,7 @@ struct MobBrain {
   double special_cooldown{};
   core::Vec2 spin_center;
   int special_shots{};
+  core::EntityId hornet_spin_stinger;
   int fired_projectiles{};
   bool dandelion_seeded{};
   bool dandelion_firing{};
@@ -788,7 +790,7 @@ class WorldInstance {
                   MobPlacementIndex* placement = nullptr);
   core::EntityId spawn_mob_projectile(core::EntityId source, EntityProfile& mob,
                                       const MobAbility& ability, core::Vec2 direction,
-                                      core::EntityId reuse = {});
+                                      core::EntityId reuse = {}, bool hornet_spin = false);
   bool spawn_lightning(core::EntityId source, core::AccountId owner, core::LifeId life,
                        core::Vec2 position, double damage, int bounces, double radius,
                        double shock_seconds, core::EntityId first_target = {});
@@ -822,6 +824,14 @@ class WorldInstance {
   bool hatch_ant_egg(core::EntityId egg, MobPlacementIndex* placement = nullptr);
   void initialize_dandelion_missiles(core::EntityId entity, EntityProfile& mob, MobBrain& brain);
   void initialize_mounted_missile(core::EntityId entity, EntityProfile& mob, MobBrain& brain);
+  [[nodiscard]] bool calibrated_hornet_spin(const EntityProfile& mob) const {
+    return combat_rules_.calibrated_super_hornet_spin && mob.mob == Mob::hornet &&
+           mob.rarity == Rarity::super && !mob.owner.valid();
+  }
+  core::EntityId stage_hornet_spin_stinger(core::EntityId entity, const EntityProfile& mob);
+  void cancel_hornet_spin(MobBrain& brain);
+  void advance_hornet_spin(core::EntityId entity, EntityProfile& mob, MobBrain& brain,
+                           MobPlacementIndex& placement, double dt);
   void release_dandelion_missiles(core::EntityId entity, EntityProfile& mob, MobBrain& brain,
                                  bool all);
   void provoke_mobs(core::EntityId source, core::AccountId owner, core::LifeId life, core::Vec2 pos,

@@ -42,8 +42,8 @@ class GardenInterest {
     world_=&world;
     life_=viewer.life;
     event_cursor_=world.event_cursor();
-    auto visible=world.entities_in_interest(
-        viewer.position,1200 / authoritative_view_zoom(world,viewer),segment_walk_);
+    const double radius=1200 / authoritative_view_zoom(world,viewer);
+    auto visible=world.entities_in_interest(viewer.position,radius,segment_walk_);
     std::sort(visible.begin(),visible.end(),[&](const auto& a,const auto& b){
       const auto da=(a.position-viewer.position).squared_length();
       const auto db=(b.position-viewer.position).squared_length();
@@ -54,21 +54,30 @@ class GardenInterest {
     // head-to-tail order even when a tail is closest to the player, without
     // exceeding the frame budget or referring to a stale handle.
     std::map<core::EntityId,const world::WorldEntityView*> segments;
-    for (const auto& actor:visible) if (actor.segmented) segments.emplace(actor.id,&actor);
+    std::multimap<core::EntityId,const world::WorldEntityView*> hornet_tails;
+    for (const auto& actor:visible) {
+      if (actor.segmented) segments.emplace(actor.id,&actor);
+      if (world.combat_rules().calibrated_super_hornet_spin && actor.kind==projectile &&
+          actor.native_projectile_type==2 && actor.projectile_attached && !actor.owner.valid() &&
+          (actor.rarity==world::Rarity::super || actor.rarity==world::Rarity::ultra))
+        hornet_tails.emplace(actor.projectile_source,&actor);
+    }
     std::set<core::EntityId> now;
     constexpr std::size_t limit=96;
-    const auto publish=[&](const auto& self,const world::WorldEntityView& actor,std::size_t depth) -> void {
-      if (now.size()>=limit || depth>=limit || (actor.segmented && now.contains(actor.id))) return;
+    const auto publish=[&](const auto& self,const world::WorldEntityView& actor,std::size_t depth,
+                           std::uint32_t carrier=0) -> void {
+      if (now.size()>=limit || depth>=limit || now.contains(actor.id)) return;
       if (!actor.id.valid() || !actor.alive || actor.id==viewer.id ||
           (!multiplayer && actor.kind==player) ||
           (multiplayer && actor.kind==drop && actor.owner_life.valid() && actor.owner_life!=viewer.life) ||
           (actor.map_object!=world::MapObjectKind::none &&
            actor.map_object!=world::MapObjectKind::target_dummy) ||
-          actor.projectile_attached || !actor.position.finite() || !(actor.radius>0)) return;
+          (actor.projectile_attached != (carrier!=0)) ||
+          !actor.position.finite() || !(actor.radius>0)) return;
       if (actor.kind!=player && actor.kind!=petal && actor.kind!=mob && actor.kind!=drop && actor.kind!=projectile) return;
       const auto native=actor.native_projectile_type;
-      // Detached threats can use a native stinger/seed descriptor instead
-      // of a petal ID. Unrecognized kinds still stay outside the snapshot.
+      // Native threats use original stinger/seed descriptors. Only the
+      // explicit calibrated Hornet-child path may carry an attachment link.
       if (actor.kind==projectile && native && native!=1 && native!=2 && native!=3 &&
           native!=5 && native!=6 && native!=7 && native!=8) return;
       if (actor.kind!=player && !(actor.kind==projectile && native) &&
@@ -83,8 +92,11 @@ class GardenInterest {
       }
       const auto previous=handles_.find(actor.id);
       if (previous!=handles_.end()) {
+        if (previous->second.attached_hornet_tail && !carrier)
+          out.release_mob_projectile(previous->second.handle);
         out.move(previous->second.handle,actor).status(previous->second.handle,actor,leader);
         previous->second.max_health=actor.max_health;
+        previous->second.attached_hornet_tail=carrier!=0;
       } else {
         const auto slot=take_handle();
         if (!slot) return;
@@ -92,11 +104,19 @@ class GardenInterest {
         if (!owner && multiplayer && actor.owner_life.valid() && (actor.kind==petal || actor.kind==projectile))
           if (const auto* remote=world.players().find_life(actor.owner_life); remote && now.contains(remote->body))
             owner=handles_.at(remote->body).handle;
-        out.entity(*slot,region,actor,owner,leader);
+        out.entity(*slot,region,actor,carrier ? carrier : owner,leader);
         handles_.emplace(actor.id,TrackedEntity{*slot,actor.kind,actor.max_health,
-            actor.map_object==world::MapObjectKind::target_dummy});
+            actor.map_object==world::MapObjectKind::target_dummy,carrier!=0});
       }
       now.insert(actor.id);
+      // Only the current visible wild Super Hornet may publish its actual
+      // attached children, after publishing its own generation on this map.
+      if (actor.kind==mob && actor.mob==world::Mob::hornet && actor.rarity==world::Rarity::super &&
+          !actor.owner.valid() && (actor.position-viewer.position).length()<=radius+actor.radius) {
+        const auto [first,last]=hornet_tails.equal_range(actor.id);
+        const auto owner=handles_.at(actor.id).handle;
+        for (auto it=first;it!=last;++it) self(self,*it->second,depth+1,owner);
+      }
     };
     if (multiplayer) for (const auto& actor:visible)
       if (actor.kind==player) publish(publish,actor,0);
@@ -191,6 +211,7 @@ class GardenInterest {
     world::EntityKind kind;
     double max_health;
     bool training_dummy{};
+    bool attached_hornet_tail{};
     double retiring_until{};
   };
   std::map<core::EntityId,TrackedEntity> handles_;
