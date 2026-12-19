@@ -3247,6 +3247,11 @@ std::deque<WorldEvent>::const_iterator WorldInstance::events_after(std::uint64_t
 }
 
 std::string WorldInstance::digest() const {
+  // Diagnostics must not depend on legacy-client acceptance of a candidate
+  // petal. Do not use this local conversion for network output.
+  const auto digest_petal = [](Petal kind) {
+    return kind == trial_crystal_shard.kind ? trial_crystal_shard.client_id : client_petal(kind);
+  };
   std::ostringstream out;
   out << std::setprecision(17);
   out << "world.instance-digest/3\n";
@@ -3266,7 +3271,9 @@ std::string WorldInstance::digest() const {
         << (value ? value->orbit_phase : 0) << '\n';
     if (value) {
       out << "profile " << value->owner.value() << ' ' << value->owner_life.value() << ' '
-          << client_entity_type(value->kind, value->petal, value->mob, value->map_object) << ' '
+          << (value->kind != EntityKind::mob && value->map_object == MapObjectKind::none
+              ? digest_petal(value->petal)
+              : client_entity_type(value->kind, value->petal, value->mob, value->map_object)) << ' '
           << client_rarity(value->rarity) << ' ' << value->radius << ' ' << value->display_radius
           << ' ' << value->max_health << ' ' << value->damage << ' ' << value->speed << ' '
           << value->aggro_radius << ' ' << value->velocity.x << ' ' << value->velocity.y << ' '
@@ -3278,7 +3285,7 @@ std::string WorldInstance::digest() const {
   }
   for (const auto& slot : petal_slots_) {
     out << "petal " << slot.owner_life.value() << ' ' << slot.entity.slot << ' '
-        << slot.entity.generation << ' ' << client_petal(slot.kind) << ' '
+        << slot.entity.generation << ' ' << digest_petal(slot.kind) << ' '
         << client_rarity(slot.rarity) << ' ' << slot.phase << ' ' << slot.reload_remaining << ' '
         << slot.active_seconds << '\n';
     for (const auto entity : slot.summons) {
@@ -3286,7 +3293,7 @@ std::string WorldInstance::digest() const {
     }
   }
   for (const auto& drop : drops_) {
-    out << "drop " << drop.key << ' ' << client_petal(drop.kind) << ' '
+    out << "drop " << drop.key << ' ' << digest_petal(drop.kind) << ' '
         << client_rarity(drop.rarity) << ' ' << drop.count << '\n';
   }
   for (const auto& [entity, contribution] : contributions_) {

@@ -101,6 +101,8 @@ static_assert(!detail::from_client(mob_registry, trial_scarab.client_id) &&
   return detail::from_sid(rarity_registry, sid);
 }
 [[nodiscard]] constexpr std::string_view petal_sid(Petal kind) {
+  // Catalog/debug labels are not wire IDs. Legacy input and output remain closed.
+  if (kind == trial_crystal_shard.kind) return trial_crystal_shard.sid;
   if (kind == preview_fossil.kind) return preview_fossil.sid;
   return detail::identity(petal_registry, kind).sid;
 }

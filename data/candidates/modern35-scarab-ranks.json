@@ -1,0 +1,30 @@
+{
+  "schema": "m28.modern35.scarab-public-ranks/1",
+  "clientBuild": "35adb4f26da97ae97769676c24d3f4136108e638",
+  "displayWasmSha256": "4bebcfe64deec65a1920bc1e42aa45f7c3bb971c9f712cf671f9e6496e0084d2",
+  "mobIds": [
+    85,
+    86
+  ],
+  "columns": [
+    "displaySlot",
+    "health",
+    "damage",
+    "armor"
+  ],
+  "bodyType": "armored",
+  "damageType": "normal",
+  "authorityThroughDisplaySlot": 7,
+  "ranks": [
+    [0, 20, 10, 1],
+    [1, 75, 30, 2],
+    [2, 270, 90, 7],
+    [3, 1080, 270, 22],
+    [4, 6480, 810, 65],
+    [5, 63180, 2430, 194],
+    [6, 2916000, 7290, 583],
+    [7, 87480000, 21870, 583],
+    [8, 524880000, 65610, 583]
+  ],
+  "emptyDisplaySlot": 9
+}

@@ -42,16 +42,18 @@ CombatTypes lookup(Kind kind, Rarity rarity, const std::array<LabelsByRarity, Si
 }  // namespace
 
 CombatTypes catalog_combat_types(Petal kind, Rarity rarity) {
-  // The legacy generated table intentionally excludes the candidate item.
-  // The same pinned CSV labels its nine observed tiers normal / normal.
-  if (kind == preview_fossil.kind && client_rarity(rarity) <= client_rarity(Rarity::eternal))
+  // Both pinned candidate displays label nine numeric tiers normal / normal.
+  // Neither item is admitted by the default legacy input registry.
+  if ((kind == preview_fossil.kind || kind == trial_crystal_shard.kind) &&
+      client_rarity(rarity) <= client_rarity(Rarity::eternal))
     return {AttackType::normal, BodyType::normal};
   return lookup(kind, rarity, petal_labels);
 }
 CombatTypes catalog_combat_types(Mob kind, Rarity rarity) {
-  // The stock 35 preview only certifies these Common rows here; no default
-  // server catalog can create the QA identities.
-  if (rarity == Rarity::common && (kind == trial_scarab.kind || kind == trial_scarab_golden.kind))
+  // These types were observed in every numerical Common..Super stock 35 row.
+  // A default server catalog still cannot instantiate either trial identity.
+  if (client_rarity(rarity) <= client_rarity(Rarity::super) &&
+      (kind == trial_scarab.kind || kind == trial_scarab_golden.kind))
     return {AttackType::normal, BodyType::armored};
   return lookup(kind, rarity, mob_labels);
 }

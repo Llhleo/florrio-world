@@ -4,6 +4,8 @@
 #include "app/candidate/cf6185d2_local_save.hpp"
 #include "app/candidate/cf6185d2_projection.hpp"
 #include "app/candidate/modern_progress_store.hpp"
+#include "app/candidate/modern35_crystal_catalog.hpp"
+#include "app/candidate/modern35_scarab_ranks.hpp"
 #include "core/json.hpp"
 #include "world/world_instance.hpp"
 
@@ -20,7 +22,8 @@
 
 namespace florr::world {
 struct ScarabAuthorityFixture {
-  static void attach(WorldCatalog& c, const core::JsonValue& manifest) {
+  static void attach(WorldCatalog& c, const core::JsonValue& manifest,
+                     const RarityTable<MobRarityRules>& verifiedRanks) {
     if (manifest.at("targetBuild").as_string()!="35adb4f26da97ae97769676c24d3f4136108e638" ||
         manifest.at("canActivate").as_bool() || c.find_mob(trial_scarab.kind) ||
         c.find_mob(trial_scarab_golden.kind) || c.find_petal(trial_crystal_shard.kind))
@@ -44,29 +47,17 @@ struct ScarabAuthorityFixture {
       // not a claim about the actual mob's movement or hitbox.
       m.ai=MobAI::stationary;
       m.simulation_radius=m.simulation_radius_min=m.simulation_radius_max=22;
-      MobRarityRules base;
-      base.rarity=Rarity::common;base.exported=true;
-      base.health=r.at("commonHp").as_number();base.damage=r.at("commonDamage").as_number();
-      base.armor=r.at("commonArmor").as_number();
-      m.rarities[Rarity::common]=base;
+      const auto& common = verifiedRanks[Rarity::common];
+      if (!common || common->health!=r.at("commonHp").as_number() ||
+          common->damage!=r.at("commonDamage").as_number() ||
+          common->armor!=r.at("commonArmor").as_number())
+        throw std::logic_error("Scarab rank evidence disagrees with the pinned Common row");
+      m.rarities=verifiedRanks;
       c.mob_by_kind_.emplace(m.kind,c.mobs_.size());
       c.mobs_.push_back(std::move(m));  // No drop rate, rarity roll, or AI guessed.
     }
 
-    const auto& item=types.at("crystalShard");
-    if(item.at("id").as_integer()!=trial_crystal_shard.client_id ||
-       item.at("sid").as_string()!=trial_crystal_shard.sid ||
-       item.at("commonHp").as_number()!=5 || item.at("commonDamage").as_number()!=10 ||
-       item.at("commonCooldownMs").as_number()!=2500)
-      throw std::logic_error("Unverified Crystal identity");
-    PetalDefinition shard;
-    shard.kind=trial_crystal_shard.kind;shard.name=item.at("name").as_string();
-    PetalRarityRules base;
-    base.rarity=Rarity::common;base.exported=true;
-    base.health=5;base.damage=10;base.reload_seconds=2.5;
-    shard.rarities[Rarity::common]=base;
-    c.petal_by_kind_.emplace(shard.kind,c.petals_.size());
-    c.petals_.push_back(std::move(shard));
+    Modern35CrystalCatalogOverlay::add_crystal(c,manifest);
   }
 };
 }
@@ -121,6 +112,110 @@ struct Pick {
   std::uint32_t quantity{};
   auto payload() const {return modern::SelectedCrystalDrop{key,120,0,quantity};}
 };
+// The raw values below are independent frozen display expectations; synthetic
+// actors verify the selected server catalog actually reaches the combat loop.
+void check_shard_authority(const fs::path& root, std::shared_ptr<const world::WorldCatalog> catalog) {
+  const auto shard=world::trial_crystal_shard.kind;
+  constexpr std::array hp{5,15,45,135,405,1215,3645,10935,32805};
+  constexpr std::array damage{10,30,90,270,810,2430,7290,21870,65610};
+  const auto& entry=catalog->petal(shard);
+  check(!entry.rarities[world::Rarity::unique] && !world::petal_from_client(120) &&
+        !world::petal_from_sid("crystal"),"unexpected Unique tier or legacy input");
+  for(std::size_t i=0;i<hp.size();++i) {
+    const auto rank=world::rarity_registry.at(i).kind;
+    const auto& row=entry.rarities[rank];
+    check(row && row->health==hp[i] && row->damage==damage[i] && row->reload_seconds==2.5,
+          "missing or wrong authoritative Crystal Shard rank");
+  }
+  const auto map=std::make_shared<world::GardenMap>(world::GardenMap::load(root/"data/maps/world/garden.compiled.json"));
+  for(std::size_t i=0;i<hp.size();++i) {
+    const auto rank=world::rarity_registry.at(i).kind;
+    const auto types=world::catalog_combat_types(shard,rank);
+    check(types.attack==world::AttackType::normal && types.body==world::BodyType::normal,
+          "shard did not use normal attack and body");
+    world::WorldInstance scene(core::WorldInstanceId(17),map,73,catalog);
+    scene.enqueue_fixture("empty");
+    world::Loadout gear{};gear[0]={shard,rank};
+    scene.enqueue_loadout(owner,gear);
+    scene.enqueue_join(owner,owner_socket);
+    scene.step(.05);
+    const auto states=scene.petal_states();
+    check(states.size()==1 && states[0].kind==shard && states[0].reload_seconds==2.5,
+          "equipped shard has absent or wrong slot");
+    const auto id=states[0].entity;
+    const auto* profile=scene.profile(id);
+    check(profile && profile->petal==shard && profile->rarity==rank &&
+          profile->health==hp[i] && profile->max_health==hp[i] && profile->damage==damage[i],
+          "spawned shard body disagrees with visible stats");
+    check(!scene.digest().empty(),"cannot snapshot equipped shard");
+    rejects([&]{cf::WorldProjection(1,2,2).entity(32775,32771,scene.view(id).value());});
+    gear[0]={shard,world::Rarity::unique};
+    rejects([&]{scene.enqueue_loadout(owner,gear);});
+    if(i)continue;
+    // One ordinary contact, no injected damage. Let orbit settle first;
+    // pin the controlled target only at the contact tick.
+    for(int step=0;step<20;++step)scene.step(.05);
+    const auto mob=scene.spawn_mob_from_catalog(world::trial_scarab.kind,
+        world::Rarity::common,scene.view(id)->position);
+    const auto cursor=scene.event_cursor();
+    scene.step(.05);
+    const auto received=std::find_if(scene.events_after(cursor),scene.events().end(),[&](const auto& e){
+      return e.entity==mob && e.attacker==id && e.owner==owner && e.type=="health-change" &&
+             e.attack_type==world::AttackType::normal && e.body_type==world::BodyType::armored &&
+             e.value==-9 && e.health_after==11;
+    });
+    check(received!=scene.events().end(),"actual shard did not deal 10 minus 1 armor");
+    check(!scene.view(id),"Common shard did not break on actual contact");
+    check(scene.erase_entity(mob),"could not clear synthetic target");
+    const auto broken=scene.elapsed();
+    for(int step=1;step<=54;++step) {
+      scene.step(.05);
+      const auto slot=scene.petal_states().at(0);
+      if(scene.profile(slot.entity)) {
+        const auto elapsed=scene.elapsed()-broken;
+        check(elapsed>=2.45-1e-8 && elapsed<=2.55+1e-8 &&
+              scene.profile(slot.entity)->health==5,"invalid shard reload/recovery");
+        break;
+      }
+      check(step!=54,"broken shard never reappeared");
+    }
+  }
+}
+void verify_unusual_contact(const fs::path& root,
+                             const std::shared_ptr<const world::WorldCatalog>& catalog) {
+  for (const auto kind : {world::trial_scarab.kind,world::trial_scarab_golden.kind}) {
+    for (const auto petal : {world::Petal::basic,world::trial_crystal_shard.kind}) {
+      // Basic is the control; Crystal tests both 35 additions in one real
+      // collision, independent of the persisted Common pickup trial.
+      world::WorldInstance arena(core::WorldInstanceId(9),world::GardenMap::load(
+        root/"data/maps/world/garden.compiled.json"),73,catalog);
+      arena.enqueue_fixture("empty");
+      world::Loadout equipped{};
+      equipped[0]={petal,world::Rarity::common};
+      arena.enqueue_loadout(owner,equipped);
+      arena.enqueue_join(owner,owner_socket);
+      for (int i=0;i<5;++i) arena.step(.05);
+      const auto petals=arena.petal_states();
+      const auto attacker=std::find_if(petals.begin(),petals.end(),[&](const auto& item){
+        return item.kind==petal && item.entity.valid() && arena.view(item.entity);
+      });
+      check(attacker!=petals.end(),"expected contact petal did not launch");
+      const auto where=arena.view(attacker->entity)->position;
+      const auto cursor=arena.event_cursor();
+      const auto mob=arena.spawn_mob_from_catalog(kind,world::Rarity::unusual,where);
+      arena.step(.016);
+      const auto hit=std::find_if(arena.events_after(cursor),arena.events().end(),[&](const auto& e){
+        return e.entity==mob && e.attacker==attacker->entity && e.owner==owner &&
+               e.type=="health-change" && e.value<0;
+      });
+      check(hit!=arena.events().end() && hit->attack_type==world::AttackType::normal &&
+            hit->body_type==world::BodyType::armored && hit->value==-8 && hit->health_after==67,
+            "Unusual Scarab contact with Basic or Crystal did not resolve 10 minus 2 armor");
+    }
+  }
+  std::cout<<"Both Unusual Scarabs: real Normal versus Armored Basic and Crystal hits, -8 HP, 75 -> 67.\n";
+}
+
 void exercise(const fs::path& root){
   Scratch tmp;
   const auto owner_profile=tmp.dir/"owner",other_profile=tmp.dir/"other";
@@ -131,9 +226,28 @@ void exercise(const fs::path& root){
   auto stock=world::WorldCatalog::load(root/"data/catalog/catalog.json");
   check(!stock.find_mob(world::trial_scarab.kind) && !stock.find_mob(world::trial_scarab_golden.kind) &&
         !stock.find_petal(world::trial_crystal_shard.kind),"ordinary host catalog unexpectedly changed");
-  world::ScarabAuthorityFixture::attach(stock,manifest);
+  // Ordinary worlds must still reject #120 at the authority, not just at display.
+  {
+    world::WorldInstance unchanged(core::WorldInstanceId(17),world::GardenMap::load(
+      root/"data/maps/world/garden.compiled.json"),73,std::make_shared<world::WorldCatalog>(stock));
+    world::Loadout gear{};gear[0]={world::trial_crystal_shard.kind,world::Rarity::common};
+    rejects([&]{unchanged.enqueue_loadout(owner,gear);});
+  }
+  const auto target=manifest.at("targetBuild").as_string();
+  rejects([&]{world::Modern35CrystalCatalogOverlay::add_crystal(stock,core::parse_json(
+       R"({"targetBuild":"not-the-pinned-client","canActivate":false})"));});
+  rejects([&]{world::Modern35CrystalCatalogOverlay::add_crystal(stock,core::parse_json(
+       "{\"targetBuild\":\""+target+"\",\"canActivate\":true}"));});
+  check(!stock.find_petal(world::trial_crystal_shard.kind),"failed candidate guard mutated default catalog");
+  const auto ranks = cand::modern35::load_scarab_combat_ranks(
+      root/"data/candidates/modern35-scarab-ranks.json");
+  world::ScarabAuthorityFixture::attach(stock,manifest,ranks);
+  rejects([&]{world::Modern35CrystalCatalogOverlay::add_crystal(stock,manifest);});
+  const auto catalog = std::make_shared<const world::WorldCatalog>(std::move(stock));
+  check_shard_authority(root,catalog);
+  verify_unusual_contact(root,catalog);
   world::WorldInstance scene(core::WorldInstanceId(7),world::GardenMap::load(
-    root/"data/maps/world/garden.compiled.json"),73,std::make_shared<world::WorldCatalog>(std::move(stock)));
+    root/"data/maps/world/garden.compiled.json"),73,catalog);
   auto rules=scene.combat_rules();
   rules.personal_drops=true;
   scene.set_combat_rules(rules);
@@ -160,6 +274,28 @@ void exercise(const fs::path& root){
     check(good_reserve(at),"actor staging is not clear");
     scene.bodies().find(who)->position=at;
   };
+
+  // Exercise the full kept ladder through real spawned profiles and keep both
+  // unbound high-rank policy slots out of the authority layer.
+  for (const auto kind : {world::trial_scarab.kind, world::trial_scarab_golden.kind}) {
+    const auto& table=scene.catalog()->mob(kind).rarities;
+    check(!table[world::Rarity::eternal] && !table[world::Rarity::unique],
+          "unbound stock display slot leaked into an authority rank");
+    for (const auto tier : {world::Rarity::common,world::Rarity::unusual,world::Rarity::rare,
+                            world::Rarity::epic,world::Rarity::legendary,world::Rarity::mythic,
+                            world::Rarity::ultra,world::Rarity::super}) {
+      const auto& row=ranks[tier];
+      check(row.has_value(),"pinned 35 Scarab authority is still Common-only (no Unusual or Super rows)");
+      const auto entity=scene.spawn_mob_from_catalog(kind,tier,reserve);
+      const auto* p=scene.profile(entity);
+      const auto types=world::catalog_combat_types(kind,tier);
+      check(p && p->health==row->health && p->max_health==row->health && p->damage==row->damage &&
+            p->armor==row->armor && types.attack==world::AttackType::normal &&
+            types.body==world::BodyType::armored,"retained Scarab combat rank drift");
+      rejects([&]{cf::WorldProjection(1,2,2).entity(32775,32771,scene.view(entity).value());});
+      check(scene.erase_entity(entity),"failed to erase rank profile isolated fixture");
+    }
+  }
 
   {
     modern::Store progress(mode,owner_profile);
@@ -293,7 +429,27 @@ void exercise(const fs::path& root){
 }
 }
 int main(int argc,char** argv){
-  try{check(argc==2,"expected project root");exercise(argv[1]);}
+  try{
+    check(argc==2||argc==3,"expected project root and optional staged candidate directory");
+    const fs::path root=argv[1];
+    exercise(root);
+    if(argc==3){
+      // Optional real staged base: no changes on disk or to the ordinary CF catalog.
+      const auto cf_baseline=cand::cf6185d2::load_staged_catalog(root,argv[2]);
+      check(cf_baseline.petal_count()==119 && !cf_baseline.find_petal(world::trial_crystal_shard.kind),
+            "ordinary CF gained a modern-only shard");
+      const auto manifest=core::load_json(root/"data/candidates/modern35-sync.json");
+      auto upgraded=cf_baseline;
+      const auto ranks=cand::modern35::load_scarab_combat_ranks(
+          root/"data/candidates/modern35-scarab-ranks.json");
+      world::ScarabAuthorityFixture::attach(upgraded,manifest,ranks);
+      const auto catalog=std::make_shared<const world::WorldCatalog>(upgraded);
+      check_shard_authority(root,catalog);
+      verify_unusual_contact(root,catalog);
+      check(upgraded.petal_count()==120 && upgraded.find_petal(world::preview_fossil.kind) &&
+            cf_baseline.petal_count()==119,"staged 35 extension altered or lost old CF entries");
+    }
+  }
   catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
-  std::cout<<"Real Scarab combat -> personal ground shard -> SQLite (1/10 and no selected loot); CF rejects 85/86/120\n";
+  std::cout<<"Crystal Shard: 9 authoritative equips, contact, break/reload; real Scarab combat -> personal ground shard -> SQLite (1/10 and no selected loot); CF rejects 85/86/120\n";
 }

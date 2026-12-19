@@ -46,3 +46,33 @@ transport. This test does not add a golden replacement, enable the Pyramid
 spawn table, set a live loot policy, or change the ordinary CF entry. The
 [community Scarab description](https://florrio.wiki.gg/wiki/Scarab)
 is context for future comparison, not used as an authoritative timing/odds source.
+
+## 35 public display rarity slice
+
+This addition uses the public stock binary's display catalogue only, not
+an official session. [35adb4f JavaScript](https://static.florr.io/35adb4f26da97ae97769676c24d3f4136108e638/client.js)
+and [Wasm](https://static.florr.io/35adb4f26da97ae97769676c24d3f4136108e638/client.wasm)
+are pinned by SHA-256 in a static-only browser test. The test serves four
+loopback files, rejects all other requests and sockets, and calls the
+stock display catalogue export for IDs 85 and 86 only. Both display the
+same nine numeric rows, all Normal damage against Armored bodies.
+For example, Unusual is **75 HP / 30 contact damage / 2 armor** and Super
+is **87,480,000 / 21,870 / 583**. Display slot 8 is preserved as evidence;
+slot 9 has no numeric tooltip. Neither is mapped to Eternal or Unique
+in this isolated authority without better evidence.
+
+The experimental native catalogue now instantiates both mobs at
+Common through Super, not just Common. Tests check all 16 real actor
+profiles and the unsupported CF projection for each. Both freshly
+spawned Unusual mobs take a real normal Basic collision for 8 HP
+(75 to 67), while the separate original Common combat, selected 1/10
+personal pickup, receipt replay and SQLite failure rollback still run.
+No rate, AI timer, hitbox radius, wild spawning, XP or alternate-rarity
+settlement is assigned. No project launcher uses this private fixture.
+
+```sh
+WORLD_MODERN35_ASSETS=/path/to/35adb4f WORLD_BROWSER=/path/to/chromium \
+  node --test tests/candidate/modern35-scarab-static-display.browser.test.mjs
+cmake --build build/world/native --target world_m28_scarab_world_test world_m28_modern_progress_test
+ctest --test-dir build/world/native -R 'world_m28_(scarab_world|modern_progress)$' --output-on-failure
+```

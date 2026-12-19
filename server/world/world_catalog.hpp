@@ -135,6 +135,7 @@ class WorldCatalog {
  private:
   friend class BehaviorLoader;
   friend struct Cf6185d2CatalogOverlay;
+  friend struct Modern35CrystalCatalogOverlay;
   friend struct ScarabAuthorityFixture;  // Constructed only by the isolated native QA executable.
   std::string schema_;
   std::string version_;
