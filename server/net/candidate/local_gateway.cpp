@@ -365,6 +365,7 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
       [&member](const auto& presets){member.save->record_equipment_presets(presets);});
     if (multiplayer()) member.session->enable_team_play(
       [this,&member](const auto& chat) { relay_chat(member,chat); });
+    if (public_multiplayer_) member.session->enable_scheduled_fresh_ready();
   }
   Member& guest(std::string_view token) {
     namespace fs=std::filesystem;

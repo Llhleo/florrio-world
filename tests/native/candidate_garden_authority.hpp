@@ -30,6 +30,9 @@ class GardenAuthority {
     world::WorldInstance primary;
     std::unique_ptr<app::WorldRouter> router;
     std::map<core::AccountId,std::weak_ptr<app::candidate::PreviewJournal>> journals;
+    // Public m28 holds a fresh Ready here until the existing shared clock
+    // actually runs. A closed lobby has no queued WorldInstance command.
+    std::map<core::AccountId,core::ConnectionId> fresh_ready;
     std::optional<app::candidate::TimedSuper> timed_super;
     SharedWorld(const std::filesystem::path& root, bool natural_ecology, bool map_transfers,
                 const std::optional<std::filesystem::path>& stage, bool multiplayer,
@@ -135,6 +138,26 @@ class GardenAuthority {
     next_spawn_=world::JoinSpawn::respawn;
   }
 
+  bool queue_scheduled_fresh_ready(core::ConnectionId connection) {
+    if (!connection.valid() || connection_.valid() || pending_resume_ ||
+        next_spawn_!=world::JoinSpawn::regular || &world()!=&shared_->primary ||
+        world().players().find_account(account_))
+      return false;
+    if (!shared_->fresh_ready.emplace(account_,connection).second) return false;
+    connection_=connection;
+    last_sequence_=0;
+    return true;
+  }
+  [[nodiscard]] bool fresh_ready_waiting(core::ConnectionId connection) const {
+    const auto item=shared_->fresh_ready.find(account_);
+    return item!=shared_->fresh_ready.end() && item->second==connection;
+  }
+  void cancel_scheduled_fresh_ready(core::ConnectionId connection) {
+    if (connection_!=connection || !fresh_ready_waiting(connection)) return;
+    shared_->fresh_ready.erase(account_);
+    connection_={};
+  }
+
   world::WorldEntityView join(core::ConnectionId connection) {
     if (!connection.valid() || connection_.valid())
       throw std::invalid_argument("Fixture requires a fresh connection");
@@ -222,8 +245,21 @@ class GardenAuthority {
     if (!current || !current->body.valid()) return std::nullopt;
     return world().view(current->body);
   }
-  void tick() {
+  void tick(bool scheduled=false) {
     if (shared_->router) {
+      if (scheduled) {
+        auto& pending=shared_->fresh_ready;
+        for (auto it=pending.begin();it!=pending.end();) {
+          try {
+            shared_->primary.enqueue_join(it->first,it->second);
+          } catch (const std::invalid_argument&) {
+            // Both IDs were validated on admission. The world's own
+            // bounded join queue is full: preserve the remaining tickets.
+            break;
+          }
+          it=pending.erase(it);
+        }
+      }
       shared_->router->step(.05,true);
       if (shared_->timed_super)
         shared_->timed_super->poll(app::candidate::TimedSuper::Clock::now(),shared_->router->worlds());

@@ -86,6 +86,7 @@ class LocalProofSession {
   using Frames=std::vector<Codec::Bytes>;
   using RelayChat=std::function<void(const CandidateChat&)>;
   void enable_team_play(RelayChat relay) { relay_chat_=std::move(relay); }
+  void enable_scheduled_fresh_ready() { schedule_fresh_ready_=true; }
   void refresh_admin_talents() { journal_->dirty=true; }
   static bool valid_notice(std::string_view text) {
     return !text.empty() && text.size()<=240 && text.find_first_not_of(' ')!=text.npos && valid_chat_text(text);
@@ -156,6 +157,9 @@ class LocalProofSession {
   Frames receive(core::ConnectionId connection,std::span<const std::uint8_t> incoming) {
     if (!connection_.valid() || connection_!=connection || incoming.empty() || incoming.size()>8192) return {};
     const auto logical=codec_.decode_client(incoming);
+    // The shared clock may already have assigned the body. Wait for
+    // the first native projection before processing later input for it.
+    if (fresh_ready_deferred_ && !garden_.fresh_ready_waiting(connection_)) return {};
     using Kind=BootstrapObservation::Kind;
     if (fixed_clock_updates_ && (phase_==Phase::lobby || phase_==Phase::respawn_lobby) &&
         garden_.home_map_mask()) return home_input(logical);
@@ -454,6 +458,10 @@ class LocalProofSession {
   }
   void close(core::ConnectionId connection) {
     if (connection_!=connection || !connection.valid()) return;
+    if (fresh_ready_deferred_) {
+      garden_.cancel_scheduled_fresh_ready(connection);
+      fresh_ready_deferred_=false;
+    }
     auto snapshot=current_saved_actor();
     const bool check_death=active() && save_death_ && !death_published_;
     garden_.leave(connection);
@@ -474,8 +482,17 @@ class LocalProofSession {
   // The gateway supplies one call per fixed 50 ms clock edge, never one
   // per received browser package in clocked mode.
   Frames advance(bool step=true) {
+    if (fresh_ready_deferred_) {
+      if (step) garden_.tick(true);
+      if (garden_.fresh_ready_waiting(connection_)) return {};
+      const auto actor=garden_.player();
+      if (!actor || !garden_.world().players().find_connection(connection_))
+        throw std::runtime_error("Scheduled Ready did not assign a player");
+      fresh_ready_deferred_=false;
+      return activate_home_ready(*actor);
+    }
     if (!active()) {
-      if (step && relay_chat_) garden_.tick();
+      if (step && relay_chat_) garden_.tick(true);
       return {};
     }
     // Never apply an unacknowledged edit on a disconnect/leave tick.
@@ -510,7 +527,7 @@ class LocalProofSession {
       pending_loadout_.reset();
       pending_talents_.reset();
     }
-    if (step) garden_.tick();
+    if (step) garden_.tick(true);
     ++tick_;
     const auto actor=garden_.player();
     if (!actor) return {};
@@ -627,7 +644,7 @@ class LocalProofSession {
     auto next=home_choice_;
     auto preferences=preferences_;
     const std::string* requested_name=nullptr;
-    bool ready=false;
+    bool ready=false, cancel_fresh_ready=false;
     for (const auto& item:batch.records) {
       if (item.epoch!=1) return {};
       const auto n=item.tick_or_sequence;
@@ -644,6 +661,7 @@ class LocalProofSession {
         // to lobby. ACK the cancellation; never treat it as permission to
         // enter, and never let it block a later deliberate 104/1.
         ready=false;
+        cancel_fresh_ready=true;
       } else if (item.kind==Kind::ready_request) {
         if (ready || n<5) return {};
         ready=true;
@@ -676,6 +694,10 @@ class LocalProofSession {
     // malformed retry must not overwrite a previous map, position or gear.
     Frames responses;
     const auto* target=next ? garden_.home_map(*next) : nullptr;
+    if (fresh_ready_deferred_ && (cancel_fresh_ready || (target && target->map_id()!="garden"))) {
+      garden_.cancel_scheduled_fresh_ready(connection_);
+      fresh_ready_deferred_=false;
+    }
     const auto& before=home_choice_ ? *garden_.home_map(*home_choice_) : garden_.world().map();
     if (!ready || (target && before.map_id()!=target->map_id())) {
       WorldProjection lobby(1,++tick_,ready ? latest_accepted_ : cursor);
@@ -693,6 +715,7 @@ class LocalProofSession {
     home_choice_=next;
     if (!ready) return responses;
     ready_sequence_=cursor;
+    if (fresh_ready_deferred_) return responses; // another Ready for the same pending body
     const auto dead=phase_==Phase::respawn_lobby ? garden_.player() : std::nullopt;
     if (phase_==Phase::respawn_lobby && (!dead || dead->alive)) return {};
     if (next) garden_.start_selected(connection_,*next);
@@ -703,14 +726,21 @@ class LocalProofSession {
       phase_=Phase::respawn_pending;
       return responses;
     }
-    const auto actor=garden_.join(connection_);
+    if (schedule_fresh_ready_ && !continued_ && phase_==Phase::lobby &&
+        garden_.queue_scheduled_fresh_ready(connection_)) {
+      fresh_ready_deferred_=true;
+      return responses;
+    }
+    auto packets=activate_home_ready(garden_.join(connection_));
+    for (auto& p:packets) responses.push_back(std::move(p));
+    return responses;
+  }
+  Frames activate_home_ready(const world::WorldEntityView& actor) {
     phase_=Phase::active;
     continued_=true;
     death_published_=!actor.alive;
     destination_tick_=++tick_;
-    auto packets=publish(actor,true);
-    for (auto& p:packets) responses.push_back(std::move(p));
-    return responses;
+    return publish(actor,true);
   }
   void update_preferences(const SettingsPreferences& value) {
     if (preferences_==value) return;
@@ -1111,6 +1141,8 @@ class LocalProofSession {
   bool dead_controls_pending_{};
   bool reordered_open_{};
   std::optional<unsigned> home_choice_;
+  bool schedule_fresh_ready_{};
+  bool fresh_ready_deferred_{};
   Phase phase_{Phase::profile};
   Codec codec_;
   std::uint32_t tick_{};

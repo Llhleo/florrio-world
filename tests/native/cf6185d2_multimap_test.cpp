@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 
@@ -11,6 +12,121 @@ namespace {
 using namespace florr;
 void require(bool value, std::string_view message) {
   if (!value) throw std::runtime_error(std::string(message));
+}
+struct ReadySeat {
+  core::ConnectionId connection;
+  candidate_test::GardenAuthority garden;
+  candidate_test::LocalProofSession session;
+  wire::candidate::cf6185d2::Codec client;
+  ReadySeat(const std::shared_ptr<candidate_test::GardenAuthority::SharedWorld>& shared,
+      unsigned account,bool opt_in=true)
+    : connection(account),garden(shared,core::AccountId(account)),session(garden,true) {
+    session.enable_team_play([](const auto&){});
+    if (opt_in) session.enable_scheduled_fresh_ready();
+    open(false);
+  }
+  auto decode(candidate_test::LocalProofSession::Frames frames) {
+    for (auto& frame:frames)frame=client.decode_server(frame);
+    return frames;
+  }
+  auto send(wire::Writer inner) {
+    wire::candidate::cf6185d2::transform_reliable_payload(inner.bytes);
+    return decode(session.receive(connection,client.encode_client(wire::Writer{}.u8(1).varuint(1)
+        .append(inner.bytes).bytes)));
+  }
+  auto ready(unsigned seq=5,bool activate=true) {
+    return send(wire::Writer{}.varuint(seq).varuint(104).u8(activate?1:0));
+  }
+  auto advance(bool step) { return decode(session.advance(step)); }
+  void open(bool returning) {
+    namespace cf=wire::candidate::cf6185d2;
+    client.reset();
+    (void)decode(session.open(connection,wire::Writer{}.u8(48).cstring(cf::protocol_version)
+        .cstring(returning?"cf-test-guest":"").cstring(cf::resource_build).bytes));
+    require(send(wire::Writer{}.varuint(1).varuint(30)).size()==1,"no initial map request");
+    require(send(wire::Writer{}.varuint(2).varuint(83).u8(1).u8(1).cstring("test").cstring("").cstring("en")).size()==1,
+        "no initial home frame");
+  }
+  void reconnect(unsigned id,bool returning) {
+    connection=core::ConnectionId(id);
+    open(returning);
+  }
+};
+void check_public_fresh_ready_uses_existing_world_step(const std::filesystem::path& root) {
+  auto shared=std::make_shared<candidate_test::GardenAuthority::SharedWorld>(
+      root,true,true,std::nullopt,true,true);
+  ReadySeat a(shared,101), b(shared,102), c(shared,103);
+  auto& garden=a.garden.world();
+  const auto before=garden.tick();
+  const auto r1=a.ready(), r2=b.ready(), r3=c.ready();
+  require(garden.tick()==before,"three Ready requests inserted "+std::to_string(garden.tick()-before)+
+      " world steps instead of waiting for the next scheduled edge");
+  require(r1.empty()&&r2.empty()&&r3.empty()&&!a.garden.player()&&!b.garden.player()&&!c.garden.player(),
+      "fresh native Ready must not publish or materialize a body before the designated step");
+  require(a.ready().empty()&&b.ready(6).empty(),"Ready replay or repeat published two initial bodies");
+  require(b.advance(false).empty()&&garden.tick()==before,"a non-clock owner's timer re-stepped the world");
+  require(!a.advance(true).empty()&&garden.tick()==before+1,"designated scheduled step did not create a native player");
+  require(!b.advance(false).empty()&&!c.advance(false).empty()&&garden.tick()==before+1,
+      "one shared step did not materialize all three native initial projections");
+  require(a.garden.player()&&b.garden.player()&&c.garden.player()&&
+      a.garden.player()->id!=b.garden.player()->id&&b.garden.player()->id!=c.garden.player()->id&&
+      a.garden.player()->id!=c.garden.player()->id,"all three followed accounts need one distinct living body");
+  for (ReadySeat* seat:{&a,&b,&c}) {
+    const auto player=seat->garden.player().value();
+    const auto* profile=garden.profile(player.id);
+    require(player.alive&&profile&&profile->status.spawn_protected_until>=garden.elapsed()+4.9&&
+        profile->status.spawn_protected_until<=garden.elapsed()+5.1,
+        "batched first life changed ordinary five-second protection");
+  }
+  const auto life=a.garden.player()->life;
+  a.session.close(a.connection);
+  a.reconnect(104,true);
+  const auto reconnect_now=garden.tick();
+  require(!a.ready().empty()&&garden.tick()==reconnect_now+1&&a.garden.player()->alive&&
+      a.garden.player()->life==life,"an existing living account was incorrectly delayed or recreated");
+  std::cout<<"Fresh Ready: three requests, zero extra world steps, three initial frames on one scheduled step\n";
+}
+void check_fresh_ready_cancellation_and_legacy(const std::filesystem::path& root) {
+  auto shared=std::make_shared<candidate_test::GardenAuthority::SharedWorld>(
+      root,true,true,std::nullopt,true,true);
+  ReadySeat driver(shared,201,false), canceled(shared,202), disconnected(shared,203), unpublished(shared,204),
+      other_map(shared,205);
+  auto& garden=driver.garden.world();
+  const auto before=garden.tick();
+  require(!driver.ready().empty()&&garden.tick()==before+1&&driver.garden.player()->alive,
+      "default synchronous/legacy Ready path changed");
+  require(canceled.ready().empty()&&disconnected.ready().empty()&&unpublished.ready().empty(),
+      "new fresh pending players leaked an initial scene");
+  const auto queued=garden.tick();
+  require(!canceled.ready(6,false).empty()&&garden.tick()==queued,"native Ready cancel advanced the world");
+  disconnected.session.close(disconnected.connection);
+  require(garden.tick()==queued&&!canceled.garden.player()&&!disconnected.garden.player(),
+      "disconnect or cancel left an early body or inserted a step");
+  require(!driver.advance(true).empty()&&garden.tick()==queued+1&&!canceled.garden.player()&&
+      !disconnected.garden.player()&&unpublished.garden.player()->alive,
+      "canceled/disconnected queue created a ghost at the next shared step");
+  unpublished.session.close(unpublished.connection);
+  require(!garden.players().find_connection(unpublished.connection),
+      "disconnect after assignment but before first projection retained a controlled ghost");
+  disconnected.reconnect(208,false);
+  require(canceled.ready(7).empty()&&disconnected.ready().empty(),
+      "cancel or socket replacement prevented a new deliberate Ready");
+  require(!driver.advance(true).empty()&&!canceled.advance(false).empty()&&
+       !disconnected.advance(false).empty(),"fresh subsequent requests did not become playable");
+  require(other_map.send(wire::Writer{}.varuint(3).varuint(45).varuint(1)).size()==1,
+      "native Desert selection failed");
+  require(!other_map.ready().empty()&&other_map.garden.player()->alive&&
+      other_map.garden.world().map().map_id()=="desert","non-Garden entry changed its existing path");
+  const auto old=canceled.garden.player().value();
+  garden.enqueue_kill(old.life);
+  require(!driver.advance(true).empty()&&!canceled.advance(false).empty()&&!canceled.garden.player()->alive,
+      "ordinary death did not publish for the opted-in guest");
+  require(!canceled.send(wire::Writer{}.varuint(8).varuint(76).varuint(9).varuint(56).u8(2)
+               .varuint(10).varuint(62)).empty(),"ordinary Continue did not return to picker");
+  (void)canceled.ready(11);
+  require(!driver.advance(true).empty()&&!canceled.advance(false).empty()&&canceled.garden.player()->alive&&
+      canceled.garden.player()->life!=old.life,"ordinary respawn was changed by fresh Ready batching");
+  std::cout<<"Fresh Ready: cancellation, before/after assignment disconnect, route/respawn and legacy checked\n";
 }
 void check_transfer_history(const std::filesystem::path& root) {
   using app::TransferPhase;
@@ -390,6 +506,13 @@ constexpr std::array<Leg,11> route{{
 int main(int argc,char** argv) {
   if (argc!=2) return 2;
   using namespace florr;
+  try {
+    check_public_fresh_ready_uses_existing_world_step(argv[1]);
+    check_fresh_ready_cancellation_and_legacy(argv[1]);
+  } catch (const std::exception& error) {
+    std::cerr<<error.what()<<"\n";
+    return 1;
+  }
   check_transfer_history(argv[1]);
   check_home_picker(argv[1]);
   check_voluntary_quit(argv[1]);
