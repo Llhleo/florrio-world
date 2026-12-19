@@ -38,7 +38,15 @@ forced-rank Crystal combat, unlock or reward. The latest 35 client was not
 connected to this fixture. Do not put this test registration into a public
 router or use it as evidence of normal official entry.
 
-## Current saved CF source: `ff78ba9180a935738e9e5ac7ec76eb5baed3d768`
+## Latest saved CF runtime: `75c986902d2eb78776daccb116bf2c18f807fc37`
+
+The pending public m28 fresh-Garden Ready queue shares the next existing authority step. In local native regressions three fresh Ready requests inserted zero extra world steps instead of three; all three entered on one shared step with first-life protection. Cancellation, disconnect, living reconnect, respawn, non-Garden entry and the legacy default path were covered. Two actual CF guests separately passed local movement, two-way nearby chat and same-account restart/rejoin. This is not a wall-clock latency guarantee, and does not alter the 50 ms simulation budget, ecology or the legacy route.
+
+- Hornet `5236a5b` and Wasp `6e53896` separately passed actual local CF projectile sampling (7 and 12 consecutive attach-to-detach observations, respectively). The normal tail projectile stayed; canvas footage did not confirm the warning tail animation. Neither result is official 35 play.
+- **Latest nine-player gate unverified.** The earlier Hornet head `5236a5b` passed one complete nine-client run, including movement, chat and ninth-client rejoin; an earlier timing run on that head failed. On `6e53896`, all nine moved within 4.5 s and shared one living snapshot, but the chat input did not open before timeout, so no text was sent and the ninth-client rejoin was not reached. That is not proof of a chat delivery defect. Nine clients have not yet been requalified on the Ready-queue head.
+- For the delay investigation, the local 1/3-client authority probe found that warm three-client normal simulation plus projection was already at about 52–54 ms p95 in its 250% Garden fixture. This is not a production or browser benchmark. The Ready change removes extra synchronous steps on fresh admission; sustained-load performance is still unverified. No Hong Kong service or route was changed, and official 35 guest/world acceptance remains blocked.
+
+## Earlier saved CF source: `ff78ba9180a935738e9e5ac7ec76eb5baed3d768`
 
 This is the exact combined runtime for local CF checks only. It adds a new-server-only transfer-confirmation index and Super Wasp brood behavior ported from upstream historical evidence. A wild Super Wasp gives a 0.8 s warning, spawns one offspring per completion, and maintains at most two living direct offspring. Mere range departure does not reset an active warning; invalidation such as death or protection cancels it. This distinction follows the upstream reconstruction and is not a 35 official-server observation.
 
