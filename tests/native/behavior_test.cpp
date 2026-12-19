@@ -1921,6 +1921,104 @@ void candidate_super_hornet_stinger_spin() {
   }
 }
 
+// Direct calibration: Super-Wasp, captured in historical b7216fcf, not the live 35 service.
+void candidate_super_wasp_stinger_spin() {
+  auto world = calibration_world();
+  world->set_combat_rules(florr::app::candidate::cf6185d2::local_mechanic_rules(world->combat_rules()));
+  const auto flower = player(*world).body;
+  world->profile(flower)->status.invulnerable_until = 120;
+  world->enqueue_loadout(player(*world).account, {});
+  const auto mother = world->spawn_mob_from_catalog(w::Mob::wasp, w::Rarity::super, {4100, 3800});
+  const auto attached = [&](w::Rarity rarity) {
+    std::vector<core::EntityId> result;
+    for (const auto& e : world->visible_entities()) {
+      if (e.kind == w::EntityKind::projectile && e.native_projectile_type == 7 &&
+          e.projectile_source == mother && e.projectile_attached && e.rarity == rarity)
+        result.push_back(e.id);
+    }
+    return result;
+  };
+  const auto strikes = [&] {
+    return std::ranges::count_if(world->events(), [&](const auto& event) {
+      return event.type == "mob-attack" && event.entity == mother;
+    });
+  };
+  const auto turn = [](core::Vec2 from, core::Vec2 to) {
+    return std::atan2(from.x * to.y - from.y * to.x, from.dot(to));
+  };
+  for (int i = 0; i < 700 && !(world->view(mother)->mob_state & 4U); ++i) world->step(.05);
+  if (!(world->view(mother)->mob_state & 4U)) {
+    check(false, "m28 wild Super Wasp exposes the recorded original stinger warning");
+    return;
+  }
+  const auto warning_at = world->elapsed();
+  const auto heading = world->view(mother)->facing;
+  const auto tail = attached(w::Rarity::super);
+  if (tail.size() != 1) {
+    check(false, "Super Wasp warning uses an independent ordinary native type-7 tail");
+    return;
+  }
+  step(*world, 39);
+  check((world->view(mother)->mob_state & 6U) == 4U &&
+            std::abs(turn(heading, world->view(mother)->facing)) < 1e-8 &&
+            attached(w::Rarity::super) == tail && attached(w::Rarity::ultra).empty(),
+        "a full Super Wasp stinger warning holds aim, and never overlaps brood or pre-fires");
+  const auto strike_count = strikes();
+  // Keep the measured first release away from the test player's hitbox.
+  world->bodies().find(flower)->position = {2500, 2500};
+  step(*world, 1);
+  const auto first_seed = attached(w::Rarity::ultra);
+  if (first_seed.size() != 1) {
+    check(false, "Super Wasp stages exactly one native Ultra stinger after its warning");
+    return;
+  }
+  const auto seed = first_seed.front();
+  const auto stage = *world->view(seed);
+  constexpr double delta = .05;
+  constexpr double curve = 300.0 / 240;
+  const auto angle = std::sin(curve * (2 * delta));
+  const double decay = std::pow(.992, delta * 1000);
+  check((world->view(mother)->mob_state & 6U) == 0 &&
+            std::abs(world->elapsed() - warning_at - 2.0) < 1e-8 &&
+            std::abs(stage.radius - 88) < 1e-8 &&
+            (stage.projectile_offset - core::Vec2{-260, 0}).length() < 1e-8 &&
+            std::abs(world->profile(seed)->projectile_age - delta) < 1e-8 &&
+            strikes() == strike_count && attached(w::Rarity::super) == tail,
+        "first rotation tick mounts radius-88 stinger at (-260,0) with no firing or replaced tail");
+  const auto previous = *world->view(mother);
+  step(*world, 1);
+  const auto now = *world->view(mother);
+  const auto release = world->view(seed);
+  const auto next = attached(w::Rarity::ultra);
+  const auto rear = now.facing * -1;
+  const auto muzzle = previous.position + rear * (1.2 * previous.radius + stage.radius);
+  const auto expected_initial = muzzle + rear * (600 * delta + 1400 * .125 * (1 - decay));
+  if (!release) {
+    check(false, "same Wasp stinger ID is released rather than being replaced");
+    return;
+  }
+  const auto* shot = world->profile(seed);
+  check(!release->projectile_attached && (release->position-expected_initial).length()<1e-6 &&
+            std::abs(turn(previous.facing,now.facing)-.15)<1e-8 &&
+            std::abs(shot->projectile_curve_frequency-curve)<1e-8 &&
+            std::abs(shot->projectile_curve_phase-curve*delta)<1e-8 &&
+            strikes() == strike_count + 1 && next.size() == 1 && next.front() != seed,
+        "same Wasp stinger releases at the previous centre and rotates +3 rad/s with Ultra curve phase");
+  if (next.size() != 1) return;
+  world->profile(flower)->status.spawn_protected_until = world->elapsed()+4;
+  step(*world, 1);
+  const auto glide = world->view(seed);
+  const auto driven = core::Vec2{rear.x*std::cos(angle)-rear.y*std::sin(angle),
+                                rear.x*std::sin(angle)+rear.y*std::cos(angle)} * 600.0;
+  const auto expected_glide = release->position + driven * delta + rear * (1400*decay*.125*(1-decay));
+  check(!world->view(next.front()) && glide &&
+            (glide->position-expected_glide).length()<1e-6 && attached(w::Rarity::super)==tail,
+        "target-loss Wasp pending=" + std::to_string(world->view(next.front()).has_value()) +
+            " glide=" + std::to_string(glide.has_value()) + " next-point error=" +
+            std::to_string(glide ? (glide->position-expected_glide).length() : -1) +
+            " ordinary tail changed=" + std::to_string(attached(w::Rarity::super)!=tail));
+}
+
 void centipede_follow_speed_and_rock_ejection() {
   auto chain = calibration_world();
   const auto head = chain->spawn_mob_from_catalog(w::Mob::centipede, w::Rarity::epic, {2600, 3000});
@@ -2656,6 +2754,7 @@ int main() {
     bumble_continuous_sine_flight();
     super_mob_spin_attacks();
     candidate_super_hornet_stinger_spin();
+    candidate_super_wasp_stinger_spin();
     centipede_follow_speed_and_rock_ejection();
     bumble_pollen_properties();
     underground_target_selection();

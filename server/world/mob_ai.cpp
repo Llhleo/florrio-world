@@ -136,16 +136,16 @@ double WorldInstance::mob_speed_for(const MobBrain& brain, const EntityProfile& 
 
 core::EntityId WorldInstance::spawn_mob_projectile(core::EntityId source, EntityProfile& mob,
                                                   const MobAbility& ability, core::Vec2 direction,
-                                                  core::EntityId reuse, bool hornet_spin) {
+                                                  core::EntityId reuse, bool stinger_spin) {
   const auto* source_body = store_.find(source);
   const bool mantis_pea = mob.mob == Mob::mantis && ability.kind == MobAbilityKind::pea;
   // Jungle-2 type-6 first points resolve the previous body centre, before
   // this tick's shooter movement, without a forward muzzle offset.
-  const auto origin = mantis_pea || hornet_spin ? mob.previous_position :
+  const auto origin = mantis_pea || stinger_spin ? mob.previous_position :
       source_body ? source_body->position : mob.previous_position;
   if (store_.size() >= maximum_entities && !profile(reuse)) return {};
   const auto& definition = mob_definition(mob.mob);
-  const auto rarity = hornet_spin ? Rarity::ultra : mob.rarity;
+  const auto rarity = stinger_spin ? Rarity::ultra : mob.rarity;
   const auto& rules = definition.rarities[rarity];
   const char* damage_key = ability.kind == MobAbilityKind::dandelion_missile
                                ? "dandelion_damage" : ability.kind == MobAbilityKind::pea
@@ -160,7 +160,7 @@ core::EntityId WorldInstance::spawn_mob_projectile(core::EntityId source, Entity
                                       : mob.damage;
   const double damage = ability.damage > 0 ? ability.damage : attribute_damage;
   const double speed = ability.speed > 0 ? ability.speed : default_missile_speed;
-  const int count = hornet_spin ? 1 : std::max(1, ability.count);
+  const int count = stinger_spin ? 1 : std::max(1, ability.count);
   const double spread = count > 1 ? tau / static_cast<double>(count) : 0;
   const double base_angle = std::atan2(direction.y, direction.x);
   core::EntityId first;
@@ -198,7 +198,7 @@ core::EntityId WorldInstance::spawn_mob_projectile(core::EntityId source, Entity
     if (!first.valid()) first = entity;
     auto& projectile = profiles_.at(entity);
     if (entity == reuse) {
-      const double offset = hornet_spin ? 1.2 * mob.radius + projectile.radius :
+      const double offset = stinger_spin ? 1.2 * mob.radius + projectile.radius :
           mob.radius * (mob.mob == Mob::scorpion ? 0.2875 : 47.0 / 30.0);
       store_.find(entity)->position = origin + aim * offset;
       projectile.previous_position = store_.find(entity)->position;
@@ -217,10 +217,13 @@ core::EntityId WorldInstance::spawn_mob_projectile(core::EntityId source, Entity
     if (ability.kind == MobAbilityKind::curved_missile) {
       const auto& behavior = catalog_->mob_behavior(mob.mob);
       // Jungle/Jungle-2 resolve a one-radian curve whose clock starts while
-      // the missile is mounted. Larger Wasps have proportionally slower waves.
+      // the missile is mounted. The special's clock follows its own lower
+      // tier's body scale, not the Super mother's (Super-Wasp recording).
+      const double curve_body_radius = stinger_spin
+          ? mob_radius_for_rarity(mob.mob, definition.simulation_radius, rarity) : mob.radius;
       projectile.projectile_curve_amplitude = behavior.mechanic("missileCurveAmplitude", 1);
       projectile.projectile_curve_frequency = behavior.mechanic("missileCurveFrequency", 10) *
-          definition.simulation_radius / mob.radius;
+          definition.simulation_radius / curve_body_radius;
       projectile.projectile_curve_phase =
           projectile.projectile_age * projectile.projectile_curve_frequency;
     }
@@ -325,13 +328,12 @@ void WorldInstance::initialize_mounted_missile(core::EntityId entity, EntityProf
   brain.mounted_projectile = missile;
 }
 
-core::EntityId WorldInstance::stage_hornet_spin_stinger(core::EntityId entity,
-                                                        const EntityProfile& mob) {
+core::EntityId WorldInstance::stage_spin_stinger(core::EntityId entity, const EntityProfile& mob) {
   const auto* body = store_.find(entity);
   if (!body || store_.size() >= maximum_entities) return {};
   const auto facing = core::normalized_or(body->facing, {1, 0}, 1e-9);
   const auto offset = mob.radius * 2.0 / 3.0;
-  const auto& definition = mob_definition(Mob::hornet);
+  const auto& definition = mob_definition(mob.mob);
   const double radius = radius_for_rarity(definition.simulation_radius * 11.0 / 30.0, Rarity::ultra);
   const auto id = spawn_effect_petal(Petal::missile, Rarity::ultra, mob.name,
       body->position - facing * offset, radius, {}, default_missile_lifetime,
@@ -339,7 +341,7 @@ core::EntityId WorldInstance::stage_hornet_spin_stinger(core::EntityId entity,
   if (!id.valid()) return {};
   auto& projectile = profiles_.at(id);
   projectile.projectile_source = entity;
-  projectile.native_projectile_type = 2;
+  projectile.native_projectile_type = combat_rules_.calibrated_stinger_type(mob.mob, mob.rarity, mob.owner);
   projectile.projectile_attached = true;
   projectile.projectile_offset = {-offset, 0};
   projectile.hostile = true;
@@ -351,21 +353,21 @@ core::EntityId WorldInstance::stage_hornet_spin_stinger(core::EntityId entity,
   return id;
 }
 
-void WorldInstance::cancel_hornet_spin(MobBrain& brain) {
+void WorldInstance::cancel_stinger_spin(MobBrain& brain) {
   brain.special_until = 0;
-  if (brain.hornet_spin_stinger.valid()) erase_entity(brain.hornet_spin_stinger);
-  brain.hornet_spin_stinger = {};
+  if (brain.spin_stinger.valid()) erase_entity(brain.spin_stinger);
+  brain.spin_stinger = {};
 }
 
-void WorldInstance::advance_hornet_spin(core::EntityId entity, EntityProfile& mob, MobBrain& brain,
-                                        MobPlacementIndex& placement, double dt) {
+void WorldInstance::advance_stinger_spin(core::EntityId entity, EntityProfile& mob, MobBrain& brain,
+                                         MobPlacementIndex& placement, double dt) {
   if (mob.health <= 0 || elapsed_ + 1e-9 < brain.special_started) return;
-  if (const auto* missile = brain.behavior->ability(MobAbilityKind::missile);
-      missile && profile(brain.hornet_spin_stinger)) {
+  const auto kind = mob.mob == Mob::wasp ? MobAbilityKind::curved_missile : MobAbilityKind::missile;
+  if (const auto* missile = brain.behavior->ability(kind); missile && profile(brain.spin_stinger)) {
     const auto facing = core::normalized_or(store_.find(entity)->facing, {1, 0}, 1e-9);
-    if (spawn_mob_projectile(entity, mob, *missile, facing * -1, brain.hornet_spin_stinger, true)
+    if (spawn_mob_projectile(entity, mob, *missile, facing * -1, brain.spin_stinger, true)
             .valid()) {
-      // The observed range is 400–480; a uniform draw is the upstream local fit.
+      // Hornet provides the measured recoil range; using it on Wasp is the upstream local fit.
       const auto impulse = facing * (400 + 80 * rng_.unit(core::RngStream::ecology));
       const double retention = std::pow(.992, dt * 1000);
       auto* body = store_.find(entity);
@@ -377,11 +379,11 @@ void WorldInstance::advance_hornet_spin(core::EntityId entity, EntityProfile& mo
       mob.knockback += impulse * retention;
     }
   }
-  if (const auto* pending = profile(brain.hornet_spin_stinger);
-      pending && pending->projectile_attached) erase_entity(brain.hornet_spin_stinger);
-  brain.hornet_spin_stinger = {};
+  if (const auto* pending = profile(brain.spin_stinger);
+      pending && pending->projectile_attached) erase_entity(brain.spin_stinger);
+  brain.spin_stinger = {};
   if (elapsed_ + 1e-9 < brain.special_until) {
-    brain.hornet_spin_stinger = stage_hornet_spin_stinger(entity, mob);
+    brain.spin_stinger = stage_spin_stinger(entity, mob);
     return;
   }
   brain.special_until = 0;
@@ -903,9 +905,9 @@ void WorldInstance::update_mob_attack(core::EntityId entity, EntityProfile& mob,
   // The common laying timer completes or cancels before attacks resume.
   if (mob.mob == Mob::wasp && brain.egg_pending) return;
 
-  const bool calibrated_spin = calibrated_hornet_spin(mob);
+  const bool calibrated_spin = has_calibrated_stinger_spin(mob);
   if (calibrated_spin && brain.special_until > 0) {
-    advance_hornet_spin(entity, mob, brain, placement, dt);
+    advance_stinger_spin(entity, mob, brain, placement, dt);
     return;
   }
   if (calibrated_spin && mob.health > 0 && has_target &&
@@ -915,7 +917,8 @@ void WorldInstance::update_mob_attack(core::EntityId entity, EntityProfile& mob,
     brain.special_until = brain.special_started + 5;
     brain.special_cooldown = brain.special_until + 10 + 5 * rng_.unit(core::RngStream::ecology);
     brain.movement_velocity = {};
-    record("mob-special-start", entity, mob.owner_life, origin, 0, "hornet-spin");
+    record("mob-special-start", entity, mob.owner_life, origin, 0,
+           mob.mob == Mob::wasp ? "wasp-spin" : "hornet-spin");
     return;
   }
   if (!calibrated_spin && mob.rarity >= Rarity::super &&
@@ -1878,7 +1881,7 @@ void WorldInstance::update_mobs(double dt) {
         brain.fled = false;
         brain.sampled_target = {};
         brain.dash_until = 0;
-        if (calibrated_hornet_spin(mob)) cancel_hornet_spin(brain);
+        if (has_calibrated_stinger_spin(mob)) cancel_stinger_spin(brain);
         else brain.special_until = 0;
         brain.lay_pause_until = 0;
         brain.egg_pending = false;
@@ -1887,7 +1890,7 @@ void WorldInstance::update_mobs(double dt) {
       }
     }
     if (!target && brain.target.valid()) {
-      if (calibrated_hornet_spin(mob)) cancel_hornet_spin(brain);
+      if (has_calibrated_stinger_spin(mob)) cancel_stinger_spin(brain);
       brain.target = {};
       brain.aggro = false;
       brain.provoked = false;
@@ -2093,7 +2096,7 @@ void WorldInstance::update_mobs(double dt) {
       continue;
     }
 
-    if (calibrated_hornet_spin(mob) && brain.special_until > 0) {
+    if (has_calibrated_stinger_spin(mob) && brain.special_until > 0) {
       brain.movement_velocity = {};
       if (elapsed_ + 1e-9 >= brain.special_started && elapsed_ + 1e-9 < brain.special_until)
         body->facing = rotate(body->facing, 3 * dt);

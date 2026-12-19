@@ -60,6 +60,7 @@ inline world::CombatRules local_mechanic_rules(
   base.blood_stinger_spawn_cost = true;
   base.calibrated_super_wasp_brood = true;
   base.calibrated_super_hornet_spin = true;
+  base.calibrated_super_wasp_spin = true;
   return base;
 }
 

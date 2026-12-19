@@ -54,13 +54,15 @@ class GardenInterest {
     // head-to-tail order even when a tail is closest to the player, without
     // exceeding the frame budget or referring to a stale handle.
     std::map<core::EntityId,const world::WorldEntityView*> segments;
-    std::multimap<core::EntityId,const world::WorldEntityView*> hornet_tails;
+    std::multimap<core::EntityId,const world::WorldEntityView*> stinger_tails;
     for (const auto& actor:visible) {
       if (actor.segmented) segments.emplace(actor.id,&actor);
-      if (world.combat_rules().calibrated_super_hornet_spin && actor.kind==projectile &&
-          actor.native_projectile_type==2 && actor.projectile_attached && !actor.owner.valid() &&
+      const auto native=actor.native_projectile_type;
+      if (actor.kind==projectile && actor.projectile_attached && !actor.owner.valid() &&
+          ((native==2 && world.combat_rules().calibrated_super_hornet_spin) ||
+           (native==7 && world.combat_rules().calibrated_super_wasp_spin)) &&
           (actor.rarity==world::Rarity::super || actor.rarity==world::Rarity::ultra))
-        hornet_tails.emplace(actor.projectile_source,&actor);
+        stinger_tails.emplace(actor.projectile_source,&actor);
     }
     std::set<core::EntityId> now;
     constexpr std::size_t limit=96;
@@ -77,7 +79,7 @@ class GardenInterest {
       if (actor.kind!=player && actor.kind!=petal && actor.kind!=mob && actor.kind!=drop && actor.kind!=projectile) return;
       const auto native=actor.native_projectile_type;
       // Native threats use original stinger/seed descriptors. Only the
-      // explicit calibrated Hornet-child path may carry an attachment link.
+      // explicit calibrated mother/child path may carry an attachment link.
       if (actor.kind==projectile && native && native!=1 && native!=2 && native!=3 &&
           native!=5 && native!=6 && native!=7 && native!=8) return;
       if (actor.kind!=player && !(actor.kind==projectile && native) &&
@@ -92,11 +94,11 @@ class GardenInterest {
       }
       const auto previous=handles_.find(actor.id);
       if (previous!=handles_.end()) {
-        if (previous->second.attached_hornet_tail && !carrier)
+        if (previous->second.attached_mob_stinger && !carrier)
           out.release_mob_projectile(previous->second.handle);
         out.move(previous->second.handle,actor).status(previous->second.handle,actor,leader);
         previous->second.max_health=actor.max_health;
-        previous->second.attached_hornet_tail=carrier!=0;
+        previous->second.attached_mob_stinger=carrier!=0;
       } else {
         const auto slot=take_handle();
         if (!slot) return;
@@ -109,13 +111,14 @@ class GardenInterest {
             actor.map_object==world::MapObjectKind::target_dummy,carrier!=0});
       }
       now.insert(actor.id);
-      // Only the current visible wild Super Hornet may publish its actual
-      // attached children, after publishing its own generation on this map.
-      if (actor.kind==mob && actor.mob==world::Mob::hornet && actor.rarity==world::Rarity::super &&
-          !actor.owner.valid() && (actor.position-viewer.position).length()<=radius+actor.radius) {
-        const auto [first,last]=hornet_tails.equal_range(actor.id);
+      // Only the current visible calibrated wild Super shooter may publish
+      // its real native stingers, after publishing its own map generation.
+      const auto stinger=world.combat_rules().calibrated_stinger_type(actor.mob,actor.rarity,actor.owner);
+      if (actor.kind==mob && stinger && (actor.position-viewer.position).length()<=radius+actor.radius) {
+        const auto [first,last]=stinger_tails.equal_range(actor.id);
         const auto owner=handles_.at(actor.id).handle;
-        for (auto it=first;it!=last;++it) self(self,*it->second,depth+1,owner);
+        for (auto it=first;it!=last;++it)
+          if (it->second->native_projectile_type==stinger) self(self,*it->second,depth+1,owner);
       }
     };
     if (multiplayer) for (const auto& actor:visible)
@@ -211,7 +214,7 @@ class GardenInterest {
     world::EntityKind kind;
     double max_health;
     bool training_dummy{};
-    bool attached_hornet_tail{};
+    bool attached_mob_stinger{};
     double retiring_until{};
   };
   std::map<core::EntityId,TrackedEntity> handles_;

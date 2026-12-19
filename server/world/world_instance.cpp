@@ -2408,7 +2408,7 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
       (brain != mob_brains_.end() ? brain->second.underground : value->mob == Mob::worm);
   if (brain != mob_brains_.end()) {
     segment_leader = brain->second.leader;
-    const bool spin_warning = calibrated_hornet_spin(*value) && brain->second.special_until > 0 &&
+    const bool spin_warning = has_calibrated_stinger_spin(*value) && brain->second.special_until > 0 &&
         elapsed_ + 1e-9 < brain->second.special_started;
     mob_state = static_cast<std::uint8_t>((brain->second.aggro ? 1 : 0) |
         (brain->second.lay_pause_until > elapsed_ || brain->second.defensive ? 2 : 0) |
@@ -2589,14 +2589,14 @@ std::vector<WorldEntityView> WorldInstance::entities_in_interest(
       return;
     }
     selected.push_back(body.id);
-    // A wild Super Hornet's two candidate tails are bounded by its visible
-    // mother, including a tail just beyond the geometric interest edge.
-    if (calibrated_hornet_spin(*value)) {
+    // A calibrated wild Super shooter's two native tails are bounded by its
+    // visible mother, including a tail just beyond the geometric interest edge.
+    if (const auto type = combat_rules_.calibrated_stinger_type(value->mob, value->rarity, value->owner); type) {
       if (const auto brain = mob_brains_.find(body.id); brain != mob_brains_.end()) {
-        for (const auto id : {brain->second.mounted_projectile, brain->second.hornet_spin_stinger}) {
+        for (const auto id : {brain->second.mounted_projectile, brain->second.spin_stinger}) {
           const auto* tail = profile(id);
           if (tail && tail->projectile_attached && tail->projectile_source == body.id &&
-              tail->kind == EntityKind::projectile && tail->native_projectile_type == 2 &&
+              tail->kind == EntityKind::projectile && tail->native_projectile_type == type &&
               !tail->owner.valid() && tail->health > 0)
             selected.push_back(id);
         }
@@ -2972,7 +2972,7 @@ bool WorldInstance::erase_entity(core::EntityId entity) {
     if (const auto parent = mob_brains_.find(brain->second.summoner); parent != mob_brains_.end()) {
       std::erase(parent->second.summons, entity);
     }
-    const auto pending_spin = brain->second.hornet_spin_stinger;
+    const auto pending_spin = brain->second.spin_stinger;
     mob_brains_.erase(brain);
     if (pending_spin.valid()) erase_entity(pending_spin);
   }

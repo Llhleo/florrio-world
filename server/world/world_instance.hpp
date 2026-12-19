@@ -119,6 +119,15 @@ struct CombatRules {
   // Historical Super Wasp brood evidence, explicitly opted in by m28 only.
   bool calibrated_super_wasp_brood{};
   bool calibrated_super_hornet_spin{};
+  bool calibrated_super_wasp_spin{};
+
+  // Only the two observed wild Super shooters opt in, and only on m28.
+  [[nodiscard]] std::uint8_t calibrated_stinger_type(Mob mob, Rarity rarity, core::AccountId owner) const {
+    if (rarity != Rarity::super || owner.valid()) return 0;
+    if (mob == Mob::hornet && calibrated_super_hornet_spin) return 2;
+    if (mob == Mob::wasp && calibrated_super_wasp_spin) return 7;
+    return 0;
+  }
 };
 
 struct SpongeDamage {
@@ -311,7 +320,7 @@ struct MobBrain {
   double special_cooldown{};
   core::Vec2 spin_center;
   int special_shots{};
-  core::EntityId hornet_spin_stinger;
+  core::EntityId spin_stinger;
   int fired_projectiles{};
   bool dandelion_seeded{};
   bool dandelion_firing{};
@@ -790,7 +799,7 @@ class WorldInstance {
                   MobPlacementIndex* placement = nullptr);
   core::EntityId spawn_mob_projectile(core::EntityId source, EntityProfile& mob,
                                       const MobAbility& ability, core::Vec2 direction,
-                                      core::EntityId reuse = {}, bool hornet_spin = false);
+                                      core::EntityId reuse = {}, bool stinger_spin = false);
   bool spawn_lightning(core::EntityId source, core::AccountId owner, core::LifeId life,
                        core::Vec2 position, double damage, int bounces, double radius,
                        double shock_seconds, core::EntityId first_target = {});
@@ -824,13 +833,12 @@ class WorldInstance {
   bool hatch_ant_egg(core::EntityId egg, MobPlacementIndex* placement = nullptr);
   void initialize_dandelion_missiles(core::EntityId entity, EntityProfile& mob, MobBrain& brain);
   void initialize_mounted_missile(core::EntityId entity, EntityProfile& mob, MobBrain& brain);
-  [[nodiscard]] bool calibrated_hornet_spin(const EntityProfile& mob) const {
-    return combat_rules_.calibrated_super_hornet_spin && mob.mob == Mob::hornet &&
-           mob.rarity == Rarity::super && !mob.owner.valid();
+  [[nodiscard]] bool has_calibrated_stinger_spin(const EntityProfile& mob) const {
+    return combat_rules_.calibrated_stinger_type(mob.mob, mob.rarity, mob.owner) != 0;
   }
-  core::EntityId stage_hornet_spin_stinger(core::EntityId entity, const EntityProfile& mob);
-  void cancel_hornet_spin(MobBrain& brain);
-  void advance_hornet_spin(core::EntityId entity, EntityProfile& mob, MobBrain& brain,
+  core::EntityId stage_spin_stinger(core::EntityId entity, const EntityProfile& mob);
+  void cancel_stinger_spin(MobBrain& brain);
+  void advance_stinger_spin(core::EntityId entity, EntityProfile& mob, MobBrain& brain,
                            MobPlacementIndex& placement, double dt);
   void release_dandelion_missiles(core::EntityId entity, EntityProfile& mob, MobBrain& brain,
                                  bool all);
