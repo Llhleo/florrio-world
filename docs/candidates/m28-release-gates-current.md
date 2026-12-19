@@ -38,23 +38,42 @@ forced-rank Crystal combat, unlock or reward. The latest 35 client was not
 connected to this fixture. Do not put this test registration into a public
 router or use it as evidence of normal official entry.
 
-## Evidence status
+## CF-compatible handoff: `64348b8`
 
-| Gate | Verified | Release condition still open |
+**Eligible for isolated CF staging only. Not deployed, not 35adb4f.**
+Use source `64348b8f77da3b8e29a12ade5c875174f379e5ad` and verified
+client assets for `cf6185d2dc13ee53eb001bc77cf608c2106c6e61`.
+Treat each line below as scoped evidence, not a blanket release pass.
+
+| Gate | Observed and repeatable | What it does not clear |
 | --- | --- | --- |
-| Public original and upstream | Dec 18 UTC direct official visit confirmed the 35adb4f home asset, showed the official canvas changelog, and remained at Connecting after ordinary Play as guest. GitHub upstream remains a0abfa70 with its older declared application generation. | Normal permitted guest/profile/world pairing for 35, and distribution permission/configuration for the intended host. A static asset hash or older server protocol is not an entrance. |
-| Genuine compatible gameplay | Existing six-map native lifecycle and separate Hel; actual CF controls on Pyramid and Crystal Room reach their test routers and return. Pyramid walls/seed validated; two separate saved members reopen on the same checked seed. [Local two-browser map chat and exit](m28-native-multiplayer-map-chat.md) covers selector transitions and the compact Abandon fix. | 35 first real match and every required map; deployed party/instance allocation and original door access are not inferred. |
-| Corruption and summon ownership | [Actual two-owner egg combat and native CF projections](m28-corruption-summon-ownership.md) verify Garden cooperation, neutral and enemy tiers, and Hel. Candidate Crown removal deletes only its own real summons from both streams. | Official current damage rules and a genuine 35 game session are separate. |
-| Equipment and new settlement | CF equipment↔talent preset changes, existing 5-second protection, local Relic heal sharing, initial heal charge, mounted missiles, Mummy/Pharaoh, and actual offline Scarab defeat, personal pickups and reopen have focused tests. | Live 35 wire and match rules, Scarab AI/exact official drop probabilities, hosted client compatibility and 35 native in-match sound. [CF audio play audit](m28-native-match-audio.md) found no original CF in-match sound to port. |
-| Public multiplayer | [Nine native local players](m28-local-public-player-count.md) were simultaneously in a playable Garden. Pausing new admission rejected one new request without kicking existing players; one guest left and rejoined the same save. | Real HK capacity, sustained production load and supported 35 gameplay are not inferred. |
-| Web and production | [CF Chromium touch and Linux WebKit](m28-mobile-client-check.md) independently use temporary guests; both reach Desert and return on one native connection. The candidate segment-only visibility optimization does not change authoritative tick timing. [Two-service local upgrade/rollback](m28-local-release-rehearsal.md) preserves the old live socket and byte-identical old database. | Supported Android/iOS/browser entrance (physical Safari specifically untested), separate disposable HK staging process/store/configuration, monitored rollback and unchanged old-service verification. |
+| Native CF routes and saves | Earlier pinned [native portal matrix](m28-native-portal-matrix.md) covers six routes; separate real Desert/Hel exits and the [initial-entry lifecycle checks](m28-first-entry-protection.md) cover a living return to Garden, protection expiry and rejoin. Two actual CF guests on the same gateway runtime also moved, shared nearby chat and restored independent saves after process restart using the [active-pair test](../../tests/candidate/native-multiplayer.browser.test.mjs). | Not 35 gameplay, a physical Safari pass, or proof that private Pyramid/Crystal test routes are enabled on the public router. |
+| Exact-head public CF play | At clean `64348b8`, nine distinct guest saves, nine moving living flowers in one native Garden snapshot, 9/9 own-client live reads within 22ms, then a real ninth-tab close (server roster 8) and same-account return. The first two game sockets stayed open and nearby chat worked in both directions before and after. Full TAP and the temporary replay driver are retained in the candidate evidence bundle (32.835s test duration). | Short local window, not sustained nine-user load in Hong Kong. The [older admission-pause/capacity matrix](m28-local-public-player-count.md) is separate and was not rerun on this head. |
+| Candidate mechanics | See the scoped [Corruption/Crown](m28-corruption-summon-ownership.md), [Blood Stinger](m28-blood-stinger-evidence.md), [Scarab](modern35-scarab-world.md) and [audio](m28-native-match-audio.md) checks. | Tooltip and isolated authority tests do not prove current official hitboxes, enemy AI/drop rates, mitigation order or audible 35 gameplay. |
+| Go/no-go on the intended host | Apply the [dual-service checklist](cf6185d2-hong-kong.md#发布前) on a separately authorized HK staging route first. Require the expected build, asset pins and service role; working TLS and gameplay WebSocket; then genuine guest → Ready → living native scene, movement/chat, exit and restart/rejoin with the same save. Compare the old endpoint's version and working socket independently. | **HTTP 200, a title, or even a Ready button alone must never promote a build.** The [rehearsal](m28-local-release-rehearsal.md) deliberately rejected HTTP 200 with the wrong single-guest role. Do not expose the loopback test gateway or its admin routes as a production service. |
+| Independent backup and rollback | Before any cutover, record separate executable/config/route pins, process users/ports, state roots and backup destinations for both services. Back up each applicable owner and guest database consistently via SQLite's online backup API, not by copying a live main file. Check backup integrity and hashes, then restore and rejoin on disposable copies. If new validation fails, close the new entry; revert **only the new** route, binary/config and verified matching snapshot into an isolated state root. Reopen the new entry only after its smoke passes. Leave old service, route and data untouched. | The [two-service local rehearsal](m28-local-release-rehearsal.md) preserved the old live socket and old database while recovering one CF owner; it did not rehearse all guest stores or a real HK cutover. |
+| 35adb4f release stop | The [historical normal-entry check](modern35-normal-entry.md) observed the native 35adb4f title and Connecting, not a match; upstream [a0abfa70](https://github.com/xcx0902/florrio-world/commit/a0abfa70a45b0aff070b3277db6d0ec4998b8ddf) did not provide a matched guest/world implementation. | Require approved distribution/configuration, a normal supported matching guest/profile/world path, real first-match input and play, and native regression evidence on that build. No imported identity or protocol substitution can clear this gate. |
 
-Existing known build-pair supported entry remains a release stop; see
-[normal guest gate](modern35-normal-entry.md). No latest-build authentication
-bypass, imported player identity, or production change belongs in this audit.
+### Re-run locally, with disposable profiles only
+
+Use [the repository prerequisites](../../INSTALLATION.md), a local Chromium,
+and the verified CF assets. Treat skipped cases as unverified.
 
 ```sh
-WORLD_BROWSER=/path/to/chromium WORLD_CANDIDATE_ASSETS=/path/to/cf6185d2 \
-WORLD_CANDIDATE_AUTHORITY_BINARY=/path/to/world_cf6185d2_authority_replay \
-node --test tests/candidate/native-crystal-room-authority.browser.test.mjs
+B=build/cf-candidate
+cmake -S . -B "$B" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DWORLD_ENABLE_CF6185D2_LOCAL_GATEWAY=ON
+cmake --build "$B" --target world_cf6185d2_local_gateway \
+  world_cf6185d2_multimap_test world_cf6185d2_local_save_test world_cf6185d2_lifecycle_test
+ctest --test-dir "$B" -R '^world_cf6185d2_(multimap|local_save|lifecycle)$' --output-on-failure
+
+export WORLD_BROWSER=/path/to/chromium WORLD_CANDIDATE_ASSETS=/path/to/verified-cf6185d2
+export WORLD_CANDIDATE_GATEWAY_BINARY="$PWD/$B/world_cf6185d2_local_gateway"
+WORLD_CANDIDATE_ACTIVE_PAIR=1 node --test tests/candidate/native-multiplayer.browser.test.mjs
+node --test tests/candidate/native-voluntary-quit.browser.test.mjs
+# Temporarily place the exact-head nine-guest driver from the evidence bundle here:
+node --test --test-reporter=tap tests/candidate/m28-nine-living-native.browser.test.mjs
 ```
+
+Use the [local rehearsal invocation](m28-local-release-rehearsal.md#repeat-on-a-local-development-computer)
+for the distinct old/new rollback check. These are local validation commands,
+not a deployment procedure.
