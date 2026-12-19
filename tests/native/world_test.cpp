@@ -57,8 +57,18 @@ void swept_collision() {
     "playableRegion":{"minX":0,"minY":0,"maxX":160,"maxY":160},"spawn":[10,20],
     "collision":[[[80.25,0],[80.3,0],[80.3,90],[80.25,90]],
                  [[10,100],[20,101],[19,110],[10,110]]],
-    "spawnAreas":[],"checkpoints":[],"warps":[],"respawnAreas":[]
+    "spawnAreas":[],"checkpoints":[],"warps":[],"respawnAreas":[],
+    "disablePetals":[
+      {"bounds":{"minX":112,"minY":96,"maxX":143,"maxY":152},"center":[125,124],
+       "shape":{"kind":"polygon","points":[[110,96],[140,96],[143,151],[110,152]]}}
+    ]
   })");
+  const auto mob = map.resolve_mob_move({80, 122}, {10, 0}, 25);
+  check(mob.x > 86.9999 && mob.x <= 87 && mob.y == 122,
+        "mob-only authored bounds remain authoritative even when vertices extend past them");
+  check(map.resolve_move({80, 122}, {10, 0}, 25) == core::Vec2{90, 122},
+        "flower sweeps still ignore the mob-only trigger");
+
   const auto point = map.resolve_move({10, 20}, {140, 0}, 0);
   check(point.x <= 80.25 && point.x > 80.24, "point sweep stops at a sub-unit wall");
   for (const double radius : {0.01, 4.0, 18.0}) {
