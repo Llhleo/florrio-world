@@ -88,6 +88,9 @@ struct CombatRules {
   // Opt-in: include rescues, indirect targeting, status payloads and the native
   // health flag in the existing fresh-life window. Legacy hosts keep their policy.
   bool full_respawn_guard{};
+  // Candidate gateway opt-in: a genuinely new life gets the same bounded
+  // spawn guard on its first ordinary Ready as it does after respawn.
+  bool initial_join_protection{};
   // Keep legacy hosts on their existing Bubble/magic activation policy.
   bool bubble_controls{};
   bool precise_magic_petals{};

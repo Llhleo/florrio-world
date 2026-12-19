@@ -108,7 +108,8 @@ class Gateway : public std::enable_shared_from_this<Gateway> {
         ++guest_count_;
       }
     }
-    owner_.garden=std::make_unique<GardenAuthority>(root_,true,true,stage,multiplayer());
+    owner_.garden=std::make_unique<GardenAuthority>(root_,true,true,stage,multiplayer(),
+                                                     /*initial_join_protection=*/true);
     using Timer = florr::app::candidate::TimedSuper;
     owner_.garden->shared_world()->timed_super.emplace(
         Timer::Clock::now(), Timer::interval_from(std::getenv("FLORR_CANDIDATE_SUPER_MINUTES")));

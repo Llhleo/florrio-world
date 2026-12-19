@@ -32,20 +32,22 @@ class GardenAuthority {
     std::map<core::AccountId,std::weak_ptr<app::candidate::PreviewJournal>> journals;
     std::optional<app::candidate::TimedSuper> timed_super;
     SharedWorld(const std::filesystem::path& root, bool natural_ecology, bool map_transfers,
-                const std::optional<std::filesystem::path>& stage, bool multiplayer)
+                const std::optional<std::filesystem::path>& stage, bool multiplayer,
+                bool initial_join_protection=false)
         : catalog(std::make_shared<const world::WorldCatalog>(
               stage ? app::candidate::cf6185d2::load_staged_catalog(root,*stage)
                     : world::WorldCatalog::load(root / "data/catalog/catalog.json"))),
           primary(core::WorldInstanceId(1),
                   world::GardenMap::load((root / "data/maps/world/garden.compiled.json").string()),
                   42,catalog) {
-      const auto initialize = [natural_ecology,multiplayer,rate=drop_multiplier,
+      const auto initialize = [natural_ecology,multiplayer,initial_join_protection,rate=drop_multiplier,
                                density=high_zone_density](world::WorldInstance& instance) {
         instance.set_high_zone_density_handler([density]{return *density;});
         instance.set_base_drop_multiplier_handler([rate]{return *rate;});
         namespace cf = app::candidate::cf6185d2;
         auto rules=cf::local_mechanic_rules(instance.combat_rules(),cf::LocalContactGeometry::diagram_preview);
         rules.personal_drops=multiplayer;
+        rules.initial_join_protection=initial_join_protection;
         instance.set_combat_rules(rules);
         if (!natural_ecology) instance.enqueue_fixture("empty");
       };
@@ -60,8 +62,10 @@ class GardenAuthority {
 
   explicit GardenAuthority(const std::filesystem::path& root, bool natural_ecology=false,
                            bool map_transfers=false,
-                           const std::optional<std::filesystem::path>& stage=std::nullopt,bool multiplayer=false)
-      : GardenAuthority(std::make_shared<SharedWorld>(root,natural_ecology,map_transfers,stage,multiplayer),
+                           const std::optional<std::filesystem::path>& stage=std::nullopt,bool multiplayer=false,
+                           bool initial_join_protection=false)
+      : GardenAuthority(std::make_shared<SharedWorld>(root,natural_ecology,map_transfers,stage,multiplayer,
+                                                      initial_join_protection),
                         core::AccountId(1)) {}
 
   GardenAuthority(std::shared_ptr<SharedWorld> shared,core::AccountId account)

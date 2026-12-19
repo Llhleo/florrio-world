@@ -802,7 +802,7 @@ void WorldInstance::apply_join(const JoinQueueEntry& entry) {
       unrevivable_until_.erase(old);
     profile_value.owner = entry.account;
     profile_value.owner_life = result.life;
-    if (entry.spawn != JoinSpawn::regular) {
+    if (entry.spawn != JoinSpawn::regular || (new_life && combat_rules_.initial_join_protection)) {
       profile_value.status.spawn_protected_until =
           profile_value.status.invulnerable_until = elapsed_ + combat_rules_.respawn_protection;
     }

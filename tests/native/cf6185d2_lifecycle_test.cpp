@@ -73,20 +73,23 @@ void check_map(const std::filesystem::path& root,const core::JsonValue& entry,
 }
 // Exercise the gateway's actual candidate rules, not a hand-written timer.
 // Empty equipment isolates the flower from interception by orbiting petals.
-void check_spawn_guard(const std::filesystem::path& root) {
-  candidate_test::GardenAuthority game(root,false,false,std::nullopt,true);
+void check_spawn_guard(const std::filesystem::path& root,bool first_ready) {
+  candidate_test::GardenAuthority game(root,false,false,std::nullopt,true,first_ready);
   auto& map=game.world();
   const core::ConnectionId socket(1), reconnect(2);
   map.enqueue_loadout(core::AccountId(1),{});
   const auto first=game.join(socket);
-  map.enqueue_kill(first.life);
-  game.tick();
-  check(game.queue_respawn(socket,first.life),"could not request a fresh life");
-  game.tick();
+  if (!first_ready) {
+    check(!first.invulnerable,"initial protection must stay opt-in, not alter the legacy default");
+    map.enqueue_kill(first.life);
+    game.tick();
+    check(game.queue_respawn(socket,first.life),"could not request a fresh life");
+    game.tick();
+  }
   const auto fresh=game.player().value();
   const auto start=map.elapsed();
   const auto* body=map.profile(fresh.id);
-  check(body && fresh.alive && fresh.life!=first.life && fresh.invulnerable &&
+  check(body && fresh.alive && (fresh.life==first.life)==first_ready && fresh.invulnerable &&
         std::abs(body->status.invulnerable_until-start-5)<1e-9 &&
         std::abs(body->status.spawn_protected_until-start-5)<1e-9 &&
         body->status.second_chance_until==0,"new life must show 5s protection without using Second Chance");
@@ -113,6 +116,16 @@ void check_spawn_guard(const std::filesystem::path& root) {
   check(map.profile(incoming) && map.profile(incoming)->velocity.x==0,
         "hostile homing locked onto a protected flower");
   map.erase_entity(incoming);
+  const auto committed=projectile(game.player()->position + core::Vec2{-50,0});
+  map.profile(committed)->velocity={1000,0};
+  map.profile(committed)->damage=20;
+  map.profile(committed)->poison_on_hit=8;
+  map.profile(committed)->poison_seconds=6;
+  game.tick();
+  check(body->health==fresh.health && !body->status.poisoned(map.elapsed()),
+        "an already flying hostile impact bypassed the guard or applied poison");
+  map.erase_entity(committed);
+
   const auto debuff=[&] {
     const auto id=projectile(game.player()->position);
     auto& shot=*map.profile(id);
@@ -419,7 +432,8 @@ int main(int argc,char** argv) try {
   check_transfer_camera_input(root);
   check_death_projection(root,false);
   check_death_projection(root,true);
-  check_spawn_guard(root);
+  check_spawn_guard(root,false);
+  check_spawn_guard(root,true);
   const auto index=core::load_json(root/"data/maps/index.json",8*1024*1024);
   const auto catalog=std::make_shared<const world::WorldCatalog>(
       world::WorldCatalog::load(root/"data/catalog/catalog.json"));
