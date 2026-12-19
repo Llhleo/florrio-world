@@ -525,6 +525,7 @@ void WorldInstance::update_statuses(double dt) {
           // repayments bypass armor/evasion and cannot charge another Sponge.
           event.kind = debt.lightning ? DamageKind::lightning : DamageKind::true_damage;
           event.cause = "sponge-repayment";
+          event.nonlethal_self_cost = debt.nonlethal_self_cost;
           apply_damage(event);
         }
       }
@@ -616,6 +617,7 @@ void WorldInstance::release_petal_effects(core::EntityId entity) {
     event.amount = -debt.remaining;
     event.kind = debt.lightning ? DamageKind::lightning : DamageKind::true_damage;
     event.cause = "sponge-destroyed";
+    event.nonlethal_self_cost = debt.nonlethal_self_cost;
     apply_damage(event);
   }
   // Clearing before erasure also makes nested cleanup idempotent.
@@ -1719,7 +1721,7 @@ void WorldInstance::apply_health_changes() {
   std::set<core::LifeId> relic_wearers, aura_players;
   std::vector<core::LifeId> relic_auras;
   const bool has_damage = std::ranges::any_of(changes, [](const auto& change) {
-    return change.amount < 0 && !change.psionic_shared;
+    return change.amount < 0 && !change.psionic_shared && !change.nonlethal_self_cost;
   });
   const bool has_wearer_heal = combat_rules_.relic_wearer_healing &&
       std::ranges::any_of(changes, [&](const auto& change) {
@@ -1962,7 +1964,8 @@ void WorldInstance::apply_health_changes() {
     // Secondary events carry only this installment and cannot fan out again.
     const bool healing_link = combat_rules_.relic_wearer_healing && change.amount > 0 &&
                               relic_wearers.size() > 1;
-    const bool damage_link = change.amount < 0 && change.cause != "sponge-repayment" &&
+    const bool damage_link = change.amount < 0 && !change.nonlethal_self_cost &&
+                             change.cause != "sponge-repayment" &&
                              change.cause != "sponge-destroyed" && change.cause != "salt-reflect";
     if ((damage_link || healing_link) && !change.psionic_shared && connected(*value, healing_link)) {
       const double radius = value->kind == EntityKind::mob
@@ -2136,7 +2139,7 @@ void WorldInstance::apply_health_changes() {
         }
         petal_profile_value->sponge_damage.push_back(
             {absorbed, absorbed / std::max(0.001, period),
-             change.kind == DamageKind::lightning});
+             change.kind == DamageKind::lightning, change.nonlethal_self_cost});
         petal_profile_value->petal_counter += absorbed;
         amount = 0;
         record("damage-absorbed", slot.entity, target->life, petal_body->position, absorbed,
@@ -2434,6 +2437,10 @@ void WorldInstance::apply_health_changes() {
           }
         }
       }
+    }
+    if (change.nonlethal_self_cost) {
+      amount = std::min(amount, std::max(0.0, before - 1.0));
+      if (amount <= 0) continue;
     }
     if (value->kind == EntityKind::player && amount >= before) {
       const auto talent = talent_stats(value->owner);

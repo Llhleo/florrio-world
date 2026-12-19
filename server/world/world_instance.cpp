@@ -1465,6 +1465,24 @@ core::EntityId WorldInstance::materialize_petal(PetalSlot& slot) {
     const auto found = rules->attributes.find(std::string(key));
     return found == rules->attributes.end() ? fallback : found->second;
   };
+  if (combat_rules_.blood_stinger_spawn_cost && slot.kind == Petal::blood_stinger &&
+      !slot.mimic) {
+    // The raw catalog inherits sparse rarity fields. Charge once per actual
+    // copy, never on input, break, an empty slot, or failed materialization.
+    const double cost = attribute("self_damage", 0);
+    if (cost > 0) {
+      DamageEvent event;
+      event.target = player->body;
+      event.attacker = entity;
+      event.owner = player->account;
+      event.attacker_life = player->life;
+      event.amount = -cost;
+      event.kind = DamageKind::true_damage;
+      event.cause = "blood-stinger-spawn";
+      event.nonlethal_self_cost = true;
+      apply_damage(event);
+    }
+  }
   if (slot.kind == Petal::battery || slot.kind == Petal::nazar) {
     slot.charges = std::max(1, static_cast<int>(attribute("charges", 3)));
   }

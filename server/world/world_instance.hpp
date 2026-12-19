@@ -111,12 +111,15 @@ struct CombatRules {
   bool wild_beetle_undead{};
   // Candidate only: Crown-created Mummies belong to the worn source slot.
   bool crown_bound_summons{};
+  // Candidate only: Blood Stinger pays its display cost per materialized copy.
+  bool blood_stinger_spawn_cost{};
 };
 
 struct SpongeDamage {
   double remaining{};
   double per_second{};
   bool lightning{};
+  bool nonlethal_self_cost{};
 };
 
 struct EntityProfile {
@@ -462,6 +465,9 @@ struct DamageEvent {
   // Single-use projectile entities can expire before queued HP settlement.
   std::optional<AttackType> projectile_attack{};
   bool native_missile_contact{};
+  // A source-owned cost may reach shields/absorbers, but not other players
+  // or the last 1 HP; deferred Sponge installments retain this property.
+  bool nonlethal_self_cost{};
 };
 
 enum class JoinSpawn { regular, respawn, garden_respawn };

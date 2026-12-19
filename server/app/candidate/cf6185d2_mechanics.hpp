@@ -57,6 +57,7 @@ inline world::CombatRules local_mechanic_rules(
   base.relic_wearer_healing = true;
   base.wild_beetle_undead = true;
   base.crown_bound_summons = true;
+  base.blood_stinger_spawn_cost = true;
   return base;
 }
 

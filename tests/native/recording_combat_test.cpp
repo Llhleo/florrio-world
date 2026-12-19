@@ -7,6 +7,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <tuple>
 
 namespace core = florr::core;
 namespace sim = florr::sim;
@@ -419,6 +420,165 @@ void sewers_bulb_exported_radius_and_activation() {
         return event.type == "provoked" && event.entity == moth &&
                near(event.value, attr(w::Petal::bulb, w::Rarity::ultra, "radius"));
       }), "Ultra Bulb uses its exported 2100-unit radius rather than the Common radius");
+}
+
+void blood_stinger_charges_on_materialization() {
+  using florr::app::candidate::cf6185d2::local_mechanic_rules;
+  using P = w::Petal;
+  using R = w::Rarity;
+  const core::AccountId account(1);
+  const auto enable = [](w::WorldInstance& world) {
+    world.set_combat_rules(local_mechanic_rules(world.combat_rules()));
+  };
+  const auto wait_for = [](w::WorldInstance& world, std::size_t index) {
+    for (unsigned tick = 0; tick < 900 && !equipped(world, index).valid(); ++tick)
+      world.step(.05);
+    return equipped(world, index);
+  };
+  for (const auto [candidate, expected] : {std::pair{false, 200.0}, {true, 195.0}}) {
+    auto world = make_world();
+    if (candidate) enable(*world);
+    const auto flower = player(*world).body;
+    world->profile(flower)->health = 200;
+    w::Loadout loadout{};
+    loadout[0] = {P::blood_stinger, R::common};
+    world->enqueue_loadout(account, loadout);
+    world->step(.05);
+    check(!equipped(*world, 0).valid() && near(world->profile(flower)->health, 200),
+          "Blood Stinger does not charge for an unfilled equipment slot");
+    const auto first = wait_for(*world, 0);
+    check(first.valid() && near(world->view(flower)->health, expected),
+          "Common Blood Stinger spends exactly 5 authoritative HP on appearance, candidate only");
+    if (!candidate || !first.valid()) continue;
+    for (unsigned i = 0; i < 10; ++i) world->step(.05);
+    check(near(world->profile(flower)->health, expected),
+          "an orbiting Stinger cannot charge again each tick");
+
+    // Break the actual worn petal in a real world contact, not a synthetic HP
+    // event. While it progresses through cooldown the flower must not pay.
+    const auto mob = dummy(*world, world->bodies().find(first)->position);
+    world->profile(mob)->damage = 1000;
+    world->step(.05);
+    check(!world->profile(first) && !equipped(*world, 0).valid() &&
+          near(world->profile(flower)->health, expected),
+          "petal collision breaks the 1-HP Stinger without charging until it materializes");
+    world->erase_entity(mob);
+    const auto second = wait_for(*world, 0);
+    check(second.valid() && second != first && near(world->profile(flower)->health, expected - 5),
+          "ordinary 7.5-second recharge costs 5 HP exactly once on next generation");
+    world->enqueue_loadout(account, {});
+    world->step(.05);
+    check(!world->profile(second) && near(world->profile(flower)->health, expected - 5),
+          "unequipping a Stinger neither costs health nor leaves the old copy");
+  }
+
+  // The Mythic tooltip inherits the complete Legendary row; Ultra changes it.
+  for (const auto [rank, copies, per_copy] :
+       {std::tuple{R::mythic, 3U, 405.0}, {R::ultra, 5U, 420.8883361816406}}) {
+    auto world = make_world();
+    enable(*world);
+    const auto flower = player(*world).body;
+    world->profile(flower)->health = 4000;
+    w::Loadout loadout{};
+    loadout[0] = {P::blood_stinger, rank};
+    world->enqueue_loadout(account, loadout);
+    const auto mark = world->event_cursor();
+    check(wait_for(*world, 0).valid(), "multi-copy Stinger completes real equipment cooldown");
+    const auto charges = std::count_if(world->events_after(mark), world->events().end(),
+        [&](const auto& event) { return event.entity == flower && event.type == "health-change" &&
+            event.cause == "blood-stinger-spawn" && near(event.value, -per_copy); });
+    check(charges == copies && near(world->profile(flower)->health, 4000 - copies * per_copy),
+          "Mythic/Ultra cost is the exact inherited tooltip times three/five materialized copies");
+  }
+
+  auto world = make_world();
+  enable(*world);
+  world->enqueue_talents(account, {68});
+  for (unsigned i = 0; i < 220; ++i) world->step(.05);
+  const auto flower = player(*world).body;
+  const auto flower_life = player(*world).life;
+  const auto materialize = [&](P kind, R rarity = R::common) {
+    const auto spawned = world->spawn_petal_from_catalog(flower_life, kind, rarity,
+                                                         center(*world), 65, 0);
+    check(spawned.valid(), "real catalog materialization succeeds");
+    return spawned;
+  };
+  world->profile(flower)->health = 2;
+  world->profile(flower)->status.invulnerable_until = world->elapsed() + 1;
+  materialize(P::blood_stinger);
+  world->step(.05);
+  check(near(world->profile(flower)->health, 2), "existing invulnerability prevents self cost");
+  world->profile(flower)->status.invulnerable_until = 0;
+  materialize(P::blood_stinger);
+  materialize(P::blood_stinger);
+  world->step(.05);
+  check(near(world->profile(flower)->health, 1) &&
+        world->profile(flower)->status.second_chance_until == 0,
+        "multiple self costs are nonlethal and do not consume ready Second Chance");
+
+  // Use the regular Cotton/Sponge materializer and the ordinary settlement
+  // path. Both repayment and early removal must retain the nonlethal property.
+  {
+    w::Loadout loadout{};
+    loadout[0] = {P::cotton, R::unusual};
+    auto padded = make_world(loadout);
+    enable(*padded);
+    const auto body = player(*padded).body;
+    const auto cotton = equipped(*padded, 0);
+    padded->profile(body)->health = 2;
+    const auto cotton_health = padded->profile(cotton)->health;
+    padded->spawn_petal_from_catalog(player(*padded).life, P::blood_stinger, R::common,
+                                    center(*padded), 65, 0);
+    padded->step(.05);
+    check(near(padded->profile(body)->health, 2) &&
+          near(padded->profile(cotton)->health, cotton_health - 5),
+          "Cotton covers the self cost without draining flower HP");
+  }
+
+  for (const bool remove : {false, true}) {
+    w::Loadout loadout{};
+    loadout[0] = {P::sponge, R::unusual};
+    auto deferred = make_world(loadout);
+    enable(*deferred);
+    const auto body = player(*deferred).body;
+    const auto sponge = equipped(*deferred, 0);
+    deferred->profile(body)->health = 2;
+    deferred->spawn_petal_from_catalog(player(*deferred).life, P::blood_stinger, R::common,
+                                       center(*deferred), 65, 0);
+    deferred->step(.05);
+    check(near(deferred->profile(sponge)->petal_counter, 5) &&
+          near(deferred->profile(body)->health, 2), "Sponge defers the full self cost");
+    if (remove) deferred->enqueue_loadout(account, {});
+    for (unsigned i = 0; i < 70; ++i) deferred->step(.05);
+    check(player(*deferred).phase == sim::PlayerPhase::alive &&
+          near(deferred->profile(body)->health, 1),
+          "deferred and early-released self cost both preserve the 1-HP floor");
+  }
+
+  hostile_hit(*world, 100);
+  world->step(.05);
+  check(player(*world).phase == sim::PlayerPhase::alive &&
+        world->profile(flower)->status.second_chance_until > world->elapsed(),
+        "real hostile damage can still trigger Second Chance after Stinger");
+
+  w::Loadout linked_gear{};
+  linked_gear[0] = {P::relic, R::common};
+  auto linked = make_world(linked_gear);
+  enable(*linked);
+  const core::AccountId second_account(2);
+  linked->enqueue_loadout(second_account, linked_gear);
+  linked->enqueue_join(second_account, core::ConnectionId(2));
+  linked->step(.05);
+  const auto& wearer = player(*linked);
+  const auto& ally = *linked->players().find_account(second_account);
+  const auto health = linked->profile(wearer.body)->health;
+  const auto allied_health = linked->profile(ally.body)->health;
+  linked->spawn_petal_from_catalog(wearer.life, P::blood_stinger, R::common,
+                                  center(*linked), 65, 0);
+  linked->step(.05);
+  check(near(linked->profile(wearer.body)->health, health - 5) &&
+        near(linked->profile(ally.body)->health, allied_health),
+        "self cost is not redirected to a second connected Relic wearer");
 }
 
 void sewers_second_chance_and_sponge_swap() {
@@ -1609,6 +1769,7 @@ int main() {
   sewers_talisman_equipped_evasion();
   sewers_nazar_three_charges();
   sewers_bulb_exported_radius_and_activation();
+  blood_stinger_charges_on_materialization();
   sewers_second_chance_and_sponge_swap();
   second_chance_ten_second_enable_gate();
   sequential_contacts();
