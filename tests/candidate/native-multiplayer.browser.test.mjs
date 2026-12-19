@@ -15,17 +15,21 @@ const assets=process.env.WORLD_CANDIDATE_ASSETS, binary=process.env.WORLD_CANDID
 const executablePath=process.env.WORLD_BROWSER;
 // The test hostname stays on the reserved .localhost loopback domain. The
 // native startup compatibility is required for both IP and domain names.
-const scenarios=[['localhost',false],['127.0.0.1',true],['m28.localhost',true]];
-if(process.env.WORLD_CANDIDATE_CAPACITY==='1') scenarios.push(['m28.localhost',true,true]);
+const activePair=process.env.WORLD_CANDIDATE_ACTIVE_PAIR==='1';
+const scenarios=activePair
+  ? [['m28.localhost',true]]
+  : [['localhost',false],['127.0.0.1',true],['m28.localhost',true]];
+if(!activePair && process.env.WORLD_CANDIDATE_CAPACITY==='1') scenarios.push(['m28.localhost',true,true]);
 for (const [host,publicAccess,exerciseCapacity] of scenarios)
   test((publicAccess?'Public '+host:'Invited')+
-    (exerciseCapacity?': nine native players coexist through admission pause and reconnect':
+    (activePair?': active pair moves and chats before and after a real gateway restart':
+      exerciseCapacity?': nine native players coexist through admission pause and reconnect':
       ': two isolated native clients meet and chat without replacing either save'), {
   skip:!assets||!binary||!executablePath, timeout:195000,
 }, async t=>{
   // The custom localhost hostname also covers the real native map picker.
-  const exerciseMapIsolation=host==='m28.localhost'&&!exerciseCapacity;
-  const desktop=exerciseMapIsolation||exerciseCapacity;
+  const exerciseMapIsolation=host==='m28.localhost'&&!exerciseCapacity&&!activePair;
+  const desktop=exerciseMapIsolation||exerciseCapacity||activePair;
   const data=await mkdtemp(join(tmpdir(),'cf-multi-'));
   const saveDirectory=join(data,'owner'), guestDirectory=join(data,'guests');
   await mkdir(saveDirectory,{mode:0o700});
@@ -157,6 +161,12 @@ for (const [host,publicAccess,exerciseCapacity] of scenarios)
         await page.waitForTimeout(500);
       }
       await until(()=>Boolean(readFlowers()[0]?.handle),null,'Native Ready did not produce a followed player');
+      if (activePair) {
+        // Wait for the stock client to consume the Ready click before moving
+        // its real steering cursor back to neutral.
+        const {width,height}=page.viewportSize();
+        await page.mouse.move(width/2,height/2);
+      }
       await visible('Lvl 1');
     }
     const world=kind=>until(k=>readMapKind()===k&&readFlowers()[0],kind,'No living flower in map '+kind);
@@ -198,7 +208,13 @@ for (const [host,publicAccess,exerciseCapacity] of scenarios)
     await enter(true);
     return {page,context,name,visible,click,enter,ready,world,abandon,errors,until,connections:()=>gameSockets};
   }
-  const a=await client('Multi_A'), b=await client('Multi_B');
+  const [a,b]=activePair
+    ? await Promise.all([client('Multi_A'),client('Multi_B')])
+    : [await client('Multi_A'),await client('Multi_B')];
+  if (activePair) {
+    assert.ok((await a.world(1)).health>0 && (await b.world(1)).health>0,
+      'both native Ready actions must create living flowers');
+  }
   const identity=player=>player.page.evaluate(async()=>{
     const token=localStorage.getItem('cp6_player_id');
     if (!/^cf6-[0-9a-f]{64}$/.test(token)) return null;
@@ -383,9 +399,23 @@ for (const [host,publicAccess,exerciseCapacity] of scenarios)
   await Promise.all([a.enter(false),b.enter(false)]);
   const resumed=await Promise.all([identity(a),identity(b)]);
   assert.ok(ids.every((id,i)=>id===resumed[i]),'Browser identity changed after restart');
-  await near(a,await own(b));
-  await near(b,await own(a));
-  await send(a,b,'both saves recovered');
+  if (activePair) {
+    const [beforeA,beforeB]=await Promise.all([own(a),own(b)]);
+    await Promise.all([a.page.mouse.move(970,370),b.page.mouse.move(970,370)]);
+    await Promise.all([[a,beforeA],[b,beforeB]].map(([actor,before])=>
+      actor.until(p=>{const at=readFlowers()[0];return at?.health>0 &&
+        Math.hypot(at.x-p.x,at.y-p.y)>20;},before,'Restarted native player did not move while alive',6500)));
+    await Promise.all([a.page.mouse.move(640,360),b.page.mouse.move(640,360)]);
+    // The moving browser views can disagree about the other player's last
+    // coordinate. Successful native nearby delivery proves they're in range.
+    await Promise.all([send(a,b,'both saves recovered'),send(b,a,'乙也恢复了')]);
+    assert.ok((await a.world(1)).health>0 && (await b.world(1)).health>0,
+      'both restarted players must still be alive after nearby delivery');
+  } else {
+    await near(a,await own(b));
+    await near(b,await own(a));
+    await send(a,b,'both saves recovered');
+  }
   assert.equal((await readdir(guestDirectory)).length,publicAccess?2:1);
   assert.deepEqual([...a.errors,...b.errors],[]);
 });
